@@ -1350,13 +1350,15 @@ _EMPTY_REQUIRED_JS = r"""() => {
         const key = el.name || el.id || labelOf(el, doc);
         if (groupsSeen.has(key)) continue;
         groupsSeen.add(key);
-        const group = el.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(g => g.name === el.name) : [el];
+        const group = boxesOf(el, doc);
         const set = el.closest('fieldset');
-        const legend = set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
+        const legend = checkSet(el) && group.length > 1 ? setHead(checkSet(el))
+                     : set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
         // A group is named by its question, not its first option (Lever: "English (ENG)", "Yes").
         const label = type === 'radio' || group.length > 1 ? (legend || headFor(el, group) || labelOf(el, doc))
                                                            : labelOf(el, doc);
-        const required = group.some(markedRequired) || starred(label) || (set && set.getAttribute('aria-required') === 'true');
+        if (checkSet(el)) { if (group[0] !== el) continue; }
+        const required = checkSet(el) && classRequired(checkSet(el).querySelector('[class*=question-title]')) || group.some(markedRequired) || starred(label) || (set && set.getAttribute('aria-required') === 'true');
         if (required && group.some(shown) && !group.some(g => g.checked)) found.push(clean(label));
         continue;
       }

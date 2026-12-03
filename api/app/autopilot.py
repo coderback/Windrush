@@ -724,6 +724,10 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
     questions: list[dict] = []
     try:
         job = await jobs_db.ensure_full_description(job)
+        if earlier and not live and document_problems(earlier["cv"], earlier["letter"], persona, job, earlier.get("research") or ""):
+            # They say something the profile no longer backs (a project taken out since): written again, for the user to
+            # look at. Live, they stay, and hold the form: what goes out is what the user saw.
+            earlier = None
         if earlier:
             state.step = "Using the CV and cover letter from the last run"
             docs = earlier

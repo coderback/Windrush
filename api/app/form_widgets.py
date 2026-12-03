@@ -55,6 +55,26 @@ QUESTION_HEAD_JS = r"""
   const pressed = buttons => buttons.filter(b => b.getAttribute('aria-pressed') === 'true');
   // A label marked as required only by its class.
   const classRequired = node => !!node && /(^|[\s_-])required/i.test(node.className || '');
+  // Ashby's checkbox groups: each box is named by its own option, under a fieldset whose question is a label with no
+  // control, or, for a consent, only the first paragraph of a description.
+  const checkSet = e => e.type === 'checkbox' && e.closest ? e.closest('fieldset[class*=checkbox-group]') : null;
+  const setHead = set => {
+    const words = n => (n && n.textContent || '').replace(/\s+/g, ' ').trim();
+    const legend = words(set.querySelector('legend'));
+    const title = [...set.querySelectorAll('[class*=question-title]')].map(words).find(Boolean);
+    const told = set.querySelector('[class*=description] p') || set.querySelector('[class*=description]');
+    return legend || title || words(told);
+  };
+  const boxesOf = (e, doc) => {
+    const set = checkSet(e);
+    if (set) return [...set.querySelectorAll('input[type=checkbox]')];
+    return e.name ? [...doc.querySelectorAll('input[type=' + e.type + ']')].filter(m => m.name === e.name && !checkSet(m)) : [e];
+  };
+  // A lone box's own heading, when it has one beside its option ("Privacy Policy": "Acknowledge & Confirm").
+  const loneHead = e => {
+    const set = checkSet(e) || e.closest('fieldset');
+    return !set ? '' : checkSet(e) ? setHead(set) : (set.querySelector('legend') ? setHead(set) : '');
+  };
   const pressRequired = e => {
     const entry = e.parentElement.parentElement;
     return !!entry && classRequired(entry.querySelector('label, legend, [class*=label], [class*=Label]'));
@@ -81,11 +101,12 @@ _DESCRIBE_JS = r"""function () {
   else if (tag === 'select') { kind = 'select'; options = [...el.options].map(o => text(o)).filter(Boolean); }
   else if (type === 'checkbox' || type === 'radio') {
     kind = type;
-    const members = el.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el];
+    const members = boxesOf(el, doc);
     options = members.length > 1 ? members.map(m => labelOf(m)) : [];
     const set = el.closest('fieldset');
     group = set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
     // Greenhouse and Lever: the group's question is the heading of the box around the checkboxes.
+    if (!group && checkSet(el)) group = setHead(checkSet(el));
     if (!group && members.length > 1) group = headFor(el, members);
   }
   else if (type === 'file') kind = 'file';
@@ -96,8 +117,7 @@ _DESCRIBE_JS = r"""function () {
   // What the form says with the field besides its label and options, e.g. the statement under Catapult's bare
   // "GDPR Statement": the text in the widest box around it that holds no other question's control.
   const controls = 'input:not([type=hidden]), select, textarea, [contenteditable=true]';
-  const own = new Set(press ? pressBoxes(el) : el.name && (kind === 'checkbox' || kind === 'radio')
-    ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el]);
+  const own = new Set(press ? pressBoxes(el) : kind === 'checkbox' || kind === 'radio' ? boxesOf(el, doc) : [el]);
   let block = el;
   while (block.parentElement && block.parentElement !== doc.body
          && [...block.parentElement.querySelectorAll(controls)].every(c => own.has(c))) block = block.parentElement;
@@ -120,6 +140,7 @@ _DESCRIBE_JS = r"""function () {
   const starred = t => /[*✱]\s*$/.test((t || '').trim());
   const required = [...own].some(c => c.required || c.getAttribute('aria-required') === 'true')
     || starred(group) || starred(labelOf(el)) || (press ? pressRequired(el) : classRequired(el.labels && el.labels[0]))
+    || !!checkSet(el) && classRequired(checkSet(el).querySelector('[class*=question-title]'))
     || !!(el.closest('fieldset') && el.closest('fieldset').getAttribute('aria-required') === 'true');
   return JSON.stringify({kind, press: !!press, label: press ? group : labelOf(el), group, options, details: details.slice(0, 800), required,
     maxLength: el.maxLength > 0 ? el.maxLength : null,
@@ -184,7 +205,7 @@ _SET_CHECKS_JS = r"""function (wanted, single) {
     return JSON.stringify(pressed(press).map(text));
   }
   const type = el.type;
-  const members = el.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el];
+  const members = boxesOf(el, doc);
   const want = JSON.parse(wanted);
   for (const m of members) {
     const on = single ? want === true : want.includes(labelOf(m));
@@ -491,8 +512,9 @@ _CONTROLS_JS = r"""
   };
   const groupOf = (e, doc) => {
     const type = e.type;
-    const members = e.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === e.name) : [e];
+    const members = boxesOf(e, doc);
     if (members.length < 2) return null;
+    if (checkSet(e)) return {label: setHead(checkSet(e)), members};
     const set = e.closest('fieldset');
     if (set && set.querySelector('legend')) return {label: text(set.querySelector('legend')), members};
     return {label: headFor(e, members), members};
@@ -514,10 +536,10 @@ _LABELLED_JS = r"""
       const isBox = el.type === 'checkbox' || el.type === 'radio';
       const group = isBox ? groupOf(el, doc) : null;
       if (group && group.members[0] !== el) continue;
-      const k = key(group ? group.label : labelOf(el, doc));
-      if (!k) continue;
-      if (k === w) exact.push(el);
-      else if (Math.min(k.length, w.length) >= 12 && (k.includes(w) || w.includes(k))) close.push(el);
+      const lone = isBox && !group && !pressOf(el) ? loneHead(el) : '';
+      const names = [group ? group.label : labelOf(el, doc), lone].map(key).filter(Boolean);
+      if (names.includes(w)) exact.push(el);
+      else if (names.some(k => Math.min(k.length, w.length) >= 12 && (k.includes(w) || w.includes(k)))) close.push(el);
     }
     return {exact, close};
   };"""
@@ -562,8 +584,7 @@ _FILLED_JS = "() => {" + _CONTROLS_JS + r"""
         if (on.length) out.push({label: group.label, value: on.join(', ')});
       } else if (el.checked) {
         // A lone box under its own heading ("Privacy Policy": "Acknowledge & Confirm") is that heading's answer.
-        const set = el.closest('fieldset'), head = set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
-        const own = labelOf(el, doc);
+        const head = loneHead(el), own = labelOf(el, doc);
         if (head && own && head !== own) out.push({label: head, value: own, ticked: true});
         else out.push({label: own || head, value: 'checked'});
       }
