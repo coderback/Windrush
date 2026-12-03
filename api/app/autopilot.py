@@ -1,50 +1,70 @@
 """
 Autopilot: applies to jobs from the user's feed on its own, inside the guardrails the user set.
 
-Each run works down the feed, best match first:
-  1. only forms on Greenhouse, Lever, Ashby and Workable, and each job once. LinkedIn and Indeed forbid
-     automated applying, and sites that want an account per employer (Workday) are left to the user;
+Each run first picks up what earlier runs left (_again): forms held on questions the user has since answered, forms
+that only the daily limit held, jobs a lower threshold now takes, and tries that broke. Then it works down the feed,
+best match first:
+  1. only forms on Greenhouse, Lever, Ashby and Workable. LinkedIn and Indeed forbid automated applying, and
+     sites that want an account per employer (Workday) are left to the user;
   2. the fit score must reach the user's threshold, and a stretch in seniority ('reach') is skipped;
-  3. the tailored CV and cover letter are written and fact-checked, as on the job page;
-  4. a browser nobody watches fills the form, and it is sent only if nothing needs the user: every answer
+  3. the form is read before anything is written or opened (form_preview): a job that has closed is dropped, and a
+     form that asks something only the user can answer is parked with its questions, which costs no browser;
+  4. the tailored CV and cover letter are written and fact-checked, as on the job page;
+  5. a browser nobody watches fills the form, and it is sent only if nothing needs the user: every answer
      came from the answer bank or the profile (none drafted, none left blank), no required field is empty,
      neither document claims something the profile doesn't back, and fewer than the daily limit went out
-     in the last 24 hours. In practice mode nothing is sent at all.
+     in the last 24 hours. In practice mode nothing is sent at all. The settings and the tracker are read again at
+     that moment, not taken from the start of the run.
 Whatever is held back goes to the queue with its reasons; the user's answers there are saved, so the next
-form that asks is clean. A sent form keeps two screenshots: the filled form, and the page after sending.
+form that asks is clean, and the held form carries on by itself. A sent form keeps two screenshots: the filled form,
+and the page after sending.
 """
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
 import os
 import re
+import time
 import zipfile
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from . import agent, answers, browser_agent, doc_check, doc_render, jobs_db, pdf_generator, semantic, tracker
+from . import (agent, answers, browser_agent, doc_check, doc_render, form_preview, jobs_db, pdf_generator, semantic,
+               tracker)
 
 logger = logging.getLogger("windrush.autopilot")
 
-DEFAULTS = {"enabled": False, "live": False, "min_fit": 75, "daily_cap": 3}
+# skip_optional: a question the form doesn't require and Windrush has no answer to is left blank, instead of holding it.
+DEFAULTS = {"enabled": False, "live": False, "min_fit": 75, "daily_cap": 3, "skip_optional": False}
 MIN_FIT = (50, 100)
 DAILY_CAP = (1, 10)
 
 # Applicant tracking systems whose forms take an application without an account: host (and its subdomains).
 ATS_HOSTS = {"greenhouse.io": "Greenhouse", "lever.co": "Lever", "ashbyhq.com": "Ashby", "workable.com": "Workable"}
 
-_FEED_DEPTH = 60        # feed jobs looked at per run, best match first
-_SCORE_PER_RUN = 15     # fit-scored per run (one model call per 5)
+_FEED_DEPTH = 2000      # feed jobs looked through for ones autopilot can apply to. Most of the feed isn't on a
+                        # supported tracker, and what's been tried stays in it: 60 left 10 of 269 in reach
+_SCORE_PER_RUN = 15     # fit-scored at a time (one model call per 5, at once) …
+_SCORE_MAX = 45         # … and per run, when too few of the first ones fit
 _SCORE_BATCH = 5        # what score_job_fit takes at once
+_PREVIEWS_AT_ONCE = 6
+_PARK_PER_RUN = 10      # forms parked on their questions without being opened, per run
+_RECHECK_PER_RUN = 20   # held forms whose questions are asked again, per run
+_PER_COMPANY = 2        # forms filled for one employer, per run
+_MAX_TRIES = 3          # times autopilot works on a job by itself when tries break
+_RETRY_AFTER = timedelta(hours=6)   # before the second try; twice that before the third
+_TOO_MANY_YEARS = 4     # an ad asking a junior for this many is passed over without scoring
 _EXTRA_FILLS = 2        # forms filled per run: the daily limit plus this many, for ones that get held back
 _MAX_FILLS = 8
 _EVERY = timedelta(hours=6)         # scheduled runs, while autopilot is on
-_TICK_S = 15 * 60
-_DESCRIPTION_CHARS = 1500           # of each ad, for scoring
+_TICK_S = 60
+_NUDGE_AFTER_S = 120                # a scheduled user's new answers are picked up once they've stopped for this long
+_DESCRIPTION_CHARS = 2500           # of each ad, for scoring: what it asks for often comes after who they are
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────────────────────
@@ -56,7 +76,7 @@ def settings(user_id: str) -> dict:
 def clean_settings(raw: dict, strict: bool = True) -> dict:
     """The known settings in `raw`, checked. strict: a bad value raises ValueError, else it is dropped."""
     out: dict = {}
-    for name in ("enabled", "live"):
+    for name in ("enabled", "live", "skip_optional"):
         if name in raw:
             if isinstance(raw[name], bool):
                 out[name] = raw[name]
@@ -105,7 +125,8 @@ def _plural(n: int, word: str) -> str:
 _IF_YES = re.compile(r"^\W*if\s+(?:yes|so)\b", re.I)
 _IF_OTHER = re.compile(r"^\W*if\s+(?:other|you\s+(?:selected|chose|answered)\s+['\"“]?other)\b", re.I)
 _IF_APPLICABLE = re.compile(r"^\W*if\s+applicable\b", re.I)
-_OTHER = re.compile(r"^\W*other\b", re.I)
+_IF_NOT_LISTED = re.compile(r"^\W*if\b[^,?.]{0,80}\b(?:not|isn['’]?t)\s+listed\b", re.I)
+_OTHER = re.compile(r"^\W*(?:other\b|.{0,40}\bnot\s+listed\b|none\s+of\b)", re.I)
 
 
 def _follow_up_applies(questions: list[dict], i: int) -> bool:
@@ -117,12 +138,27 @@ def _follow_up_applies(questions: list[dict], i: int) -> bool:
     before = (questions[i - 1].get("answer") or "").strip() if i > 0 else None
     if _IF_YES.match(text):
         return before is None or answers._polarity(before) is not False
-    if _IF_OTHER.match(text):
+    if _IF_OTHER.match(text) or _IF_NOT_LISTED.match(text):
         return before is None or bool(_OTHER.match(before))
     return True
 
 
-def hold_reasons(filled: dict, document_problems: list[str]) -> list[str]:
+def open_questions(questions: list[dict], skip_optional: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
+    """A form's questions that still need the user, as (blank, drafted, other): ones with no answer, written ones
+    drafted for this job and unread, and answers that came from neither the answer bank nor the profile. A follow-up
+    that doesn't apply needs nobody; with skip_optional, neither does a blank the form itself doesn't require."""
+    unanswered = [(i, q) for i, q in enumerate(questions) if q.get("source") == "needs_you" or not q.get("answer")]
+    blank = [q for i, q in unanswered if _follow_up_applies(questions, i)
+             and not (skip_optional and q.get("required") is False)]
+    left_out = [q for _, q in unanswered if q not in blank]
+    drafted = [q for q in questions if q not in blank and q.get("source") == "drafted"]
+    # Anything else that isn't the answer bank or the profile isn't the user's own data either.
+    other = [q for q in questions if q not in blank + drafted + left_out
+             and (q.get("source") not in ("saved", "profile") or q.get("flags"))]
+    return blank, drafted, other
+
+
+def hold_reasons(filled: dict, document_problems: list[str], skip_optional: bool = False) -> list[str]:
     """
     Why a filled form must not go out without the user, as sentences for the queue; [] when it can.
     `filled` is what the fill left behind (browser_agent._finish_unattended): {ready, error, questions, empty}.
@@ -132,14 +168,8 @@ def hold_reasons(filled: dict, document_problems: list[str]) -> list[str]:
         reasons.append(f"The agent hit a problem: {filled['error']}"[:300])
     elif not filled.get("ready"):
         reasons.append("The agent couldn't finish the form.")
-    questions = filled.get("questions") or []
-    unanswered = [(i, q) for i, q in enumerate(questions) if q.get("source") == "needs_you" or not q.get("answer")]
-    blank = [q["question"] for i, q in unanswered if _follow_up_applies(questions, i)]
-    left_out = [q["question"] for i, q in unanswered if q["question"] not in blank]   # follow-ups that don't apply
-    drafted = [q["question"] for q in questions if q["question"] not in blank and q.get("source") == "drafted"]
-    # Anything else that isn't the answer bank or the profile isn't the user's own data either.
-    other = [q["question"] for q in questions if q["question"] not in blank + drafted + left_out
-             and (q.get("source") not in ("saved", "profile") or q.get("flags"))]
+    blank, drafted, other = ([q["question"] for q in group]
+                             for group in open_questions(filled.get("questions") or [], skip_optional))
     if blank:
         reasons.append(f"{_plural(len(blank), 'question')} only you can answer: {_listed(blank)}")
     if drafted:
@@ -156,6 +186,26 @@ def hold_reasons(filled: dict, document_problems: list[str]) -> list[str]:
         reasons.append(f"{_plural(len(self_answered), 'answer')} the agent chose itself, not from your saved "
                        f"answers or persona: {_listed(self_answered)}")
     return reasons + list(document_problems)
+
+
+# What kept a form back, for deciding when it's worth another try (_again): questions - the user's to answer; form -
+# the agent left it unfinished; documents - a claim the profile doesn't back; cap - the daily limit; off - sending was
+# turned off meanwhile; code - the site wants a code it emailed the user; unopened - parked before it was filled in.
+HOLD_KINDS = ("questions", "form", "documents", "cap", "off", "code", "unopened")
+
+
+def _hold_kinds(filled: dict, problems: list[str], skip_optional: bool) -> list[str]:
+    kinds = []
+    if any(open_questions(filled.get("questions") or [], skip_optional)):
+        kinds.append("questions")
+    blank = [q["question"] for q in filled.get("questions") or [] if q.get("source") == "needs_you"]
+    # A question left for the user is usually a required field still empty too: that isn't the form's doing.
+    left = [e for e in filled.get("empty") or [] if not any(browser_agent.form_widgets.same_question(e, b) for b in blank)]
+    if filled.get("error") or not filled.get("ready") or filled.get("self_answered") or left:
+        kinds.append("form")
+    if problems:
+        kinds.append("documents")
+    return kinds
 
 
 def document_problems(cv: dict, letter: dict, persona: dict, job: dict, research: str = "") -> list[str]:
@@ -225,11 +275,23 @@ class _Run:
     tried: int = 0
     counts: dict = field(default_factory=dict)
     task: asyncio.Task | None = None
+    stopping: bool = False
+    companies: dict = field(default_factory=dict)   # employer → forms filled this run
+
+
+@dataclass
+class _Candidate:
+    job: dict
+    verdict: dict            # score_job_fit's, or what an earlier run kept of it
+    resumed: bool = False    # an earlier run's job, carried on
+    chosen: bool = False     # the user picked it (a retry)
+    cached: dict[str, dict] = field(default_factory=dict)   # question key → the answer the preview got for it
 
 
 _runs: dict[str, _Run] = {}           # user id → the run in progress
 _last: dict[str, dict] = {}           # user id → how the last run ended
 _codes: dict[str, asyncio.Future] = {}   # run id → the code the user types in, while its form waits for one
+_DOCUMENTS_S = 10 * 60                # a CV and letter take a minute or two; past this the model isn't answering
 _CODE_WAIT_S = 10 * 60                # how long a form held open for an emailed code waits for the user's
 
 
@@ -256,9 +318,40 @@ def _distinct(items) -> list[str]:
     return out
 
 
-async def _feed(user_id: str, persona: dict, live: bool) -> list[dict]:
+def profile_key(persona: dict) -> str:
+    """Which version of the profile something was judged against."""
+    return hashlib.sha1(json.dumps(persona, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _names(job: dict) -> tuple[str, str]:
+    """(company, title) as compared between listings: one ad can be in the feed twice, under two ids."""
+    return tuple(" ".join(re.findall(r"[a-z0-9+#]+", str(job.get(k) or "").lower())) for k in ("company", "title"))
+
+
+def _applied_before(user_id: str, job: dict) -> str:
+    """The status of the user's own application for this job, when they've got past applying; "" otherwise."""
+    wanted = _names(job)
+    for (company, title), status in tracker.get_user_application_statuses(user_id).items():
+        if status not in tracker._BEFORE_APPLYING and _names({"company": company, "title": title}) == wanted:
+            return status
+    return ""
+
+
+def _passed_over(job: dict, persona: dict) -> bool:
+    """Whether a feed job is out without needing a model: an employer the user avoids, or plainly too senior."""
+    avoid = (persona.get("preferences") or {}).get("companies_to_avoid") or []
+    if any(answers.mentions(name, job.get("company", "")) for name in avoid):
+        return True
+    if agent.career_stage(persona) != "junior":
+        return False
+    years = job.get("years_min")
+    return (job.get("level") or "").lower() == "senior" or isinstance(years, int) and years >= _TOO_MANY_YEARS
+
+
+async def _feed(user_id: str, persona: dict, rows: list[dict], again: set[str]) -> list[dict]:
     """The feed as the user sees it by default (their locations, sponsorship needs, nothing they've already
-    tracked), best match first, cut to jobs autopilot can apply to and hasn't dealt with."""
+    tracked), best match first, cut to jobs autopilot can apply to and hasn't dealt with. Jobs skipped against an
+    older profile come last. `again` are the ids already being picked up."""
     prefs = persona.get("preferences") or {}
     core = persona.get("core_info") or {}
     vector = await semantic.get_embedding(semantic.vectorize_persona(persona), timeout=20.0)
@@ -269,27 +362,171 @@ async def _feed(user_id: str, persona: dict, live: bool) -> list[dict]:
         limit=_FEED_DEPTH, exclude=tracked, sponsorship="possible" if needs_sponsorship else "any",
         marks=tracker.get_job_marks(user_id), career_stage=agent.career_stage(persona),
         needs_sponsorship=needs_sponsorship)
-    tried = tracker.autopilot_tried(user_id, count_practice=not live)
-    return [j for j in jobs if ats_of(j.get("url")) and str(j.get("id")) not in tried]
+    key = profile_key(persona)
+    old_skips = {r["job_id"] for r in rows if r["outcome"] == "skipped" and r.get("profile_key") != key}
+    dealt_with = {r["job_id"] for r in rows} - old_skips | again
+    seen = {_names({"company": r["company"], "title": r["job_title"]}) for r in rows if r["job_id"] not in old_skips}
+    fresh, later = [], []
+    for job in jobs:
+        job_id = str(job.get("id"))
+        if not ats_of(job.get("url")) or job_id in dealt_with or _names(job) in seen or _passed_over(job, persona):
+            continue
+        seen.add(_names(job))       # the same ad under another id isn't a second application
+        (later if job_id in old_skips else fresh).append(job)
+    return fresh + later
 
 
 async def _fit_scores(jobs: list[dict], persona: dict) -> dict[str, dict]:
     """job id → score_job_fit's verdict {fit_score, level_match, reasoning…}; jobs it couldn't score are missing."""
-    out: dict[str, dict] = {}
-    for start in range(0, len(jobs), _SCORE_BATCH):
+    async def score(chunk: list[dict]) -> list[dict]:
         batch = [{"job_id": str(j["id"]), "title": j.get("title", ""), "company": j.get("company", ""),
                   "location": j.get("location", ""), "level": j.get("level", ""),
-                  "description": (j.get("description") or "")[:_DESCRIPTION_CHARS]}
-                 for j in jobs[start:start + _SCORE_BATCH]]
+                  "description": (j.get("description") or "")[:_DESCRIPTION_CHARS]} for j in chunk]
         try:
             result = await agent.execute_tool("score_job_fit", {"jobs": batch, "persona": persona})
         except Exception as exc:
             logger.warning("autopilot: fit scoring failed: %s", exc)
-            continue
-        for verdict in result.get("ranked_jobs") or []:
+            return []
+        return result.get("ranked_jobs") or []
+
+    chunks = [jobs[i:i + _SCORE_BATCH] for i in range(0, len(jobs), _SCORE_BATCH)]
+    out: dict[str, dict] = {}
+    for verdicts in await asyncio.gather(*(score(c) for c in chunks)):
+        for verdict in verdicts:
             if isinstance(verdict, dict) and isinstance(verdict.get("fit_score"), (int, float)):
                 out[str(verdict.get("job_id"))] = verdict
     return out
+
+
+# ── Carrying on with what earlier runs left ───────────────────────────────────────────────────
+
+def _is_reach(row: dict) -> bool:
+    # Rows from before the level was kept say it in their reason.
+    return row.get("level_match") == "reach" or any(r.startswith("A stretch in seniority") for r in row["reasons"])
+
+
+def _may_have_gone(row: dict) -> bool:
+    return bool(row.get("submit_clicked_at")) or row["outcome"] in ("submitted", "unconfirmed")
+
+
+def _rested(row: dict) -> bool:
+    """Whether a try that broke has tries left and has waited long enough for the next."""
+    last = _parse(row["updated_at"])
+    attempts = max(1, row.get("attempts") or 1)
+    return attempts < _MAX_TRIES and last is not None and datetime.now(timezone.utc) - last >= _RETRY_AFTER * attempts
+
+
+async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional: bool) -> bool:
+    """Ask a held form's open questions again, now that the user's answers or profile have changed. True when none is
+    left; otherwise the row keeps what got answered and says what's left."""
+    bank = tracker.list_answers(user_id)
+    job = jobs_db.get_job(row["job_id"]) or {}
+    about = {"title": row["job_title"], "company": row["company"], "location": row["location"] or "",
+             "description": job.get("description") or ""}
+    questions = [dict(q) for q in row["questions"]]
+    blank, drafted, other = open_questions(questions, skip_optional)
+    for q in drafted + other:
+        # Read and saved by the user, or still theirs to read: never drafted again here.
+        saved = answers._saved_match(q, bank, row["company"])
+        if saved:
+            q.update(source="saved", answer=saved["answer"], because=f"Saved answer to “{saved['question']}”",
+                     bank_id=saved["id"], flags=[])
+    asked = [q for q in blank if q.get("kind") != "written"] + [
+        q for q in blank if q.get("kind") == "written" and answers._saved_match(q, bank, row["company"])]
+    if asked:
+        try:
+            results = await answers.answer_questions(asked, persona, bank, about,
+                                                     extra_facts=answers.history_facts(user_id, row["company"]))
+        except Exception as exc:
+            logger.warning("autopilot: asking held questions again failed: %s", exc)
+            results = []
+        by_key = {answers.question_key(r["question"]): r for r in results}
+        for q in asked:
+            got = by_key.get(answers.question_key(q["question"]))
+            if got and got["answer"]:
+                q.update(got)
+    reasons = hold_reasons({"ready": True, "questions": questions}, [], skip_optional)
+    if reasons:
+        kept = [r for r in row["reasons"] if "only you can answer" not in r and "you haven't read" not in r
+                and "didn't come from your saved answers" not in r and "still empty" not in r]
+        tracker.update_autopilot_run(row["id"], user_id=user_id, questions=questions, reasons=reasons + kept,
+                                     profile_key=profile_key(persona))
+    return not reasons
+
+
+async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> list[_Candidate]:
+    """The jobs earlier runs left that are worth another go now, in the order to take them."""
+    key, answered_at = profile_key(persona), tracker.answers_changed_at(user_id)
+    live = cfg["live"]
+    first, then, last, rechecked = [], [], [], 0
+    for row in rows:
+        outcome, kinds = row["outcome"], set((row.get("hold") or "").split(",")) - {""}
+        if _may_have_gone(row) or outcome not in ("ready", "needs_you", "failed", "skipped"):
+            continue
+        into = None
+        if outcome == "ready":
+            into = first if live and row["practice"] else None
+        elif outcome == "failed":
+            into = last if _rested(row) else None
+        elif outcome == "skipped":
+            into = then if row["fit_score"] is not None and row["fit_score"] >= cfg["min_fit"] \
+                and not _is_reach(row) else None
+        elif "code" in kinds:
+            continue            # every try emails the user another code: theirs to start
+        elif kinds and kinds <= {"cap", "off"}:
+            into = first if live else None
+        elif any(open_questions(row["questions"], cfg["skip_optional"])):
+            changed = row.get("profile_key") != key or answered_at > row["updated_at"]
+            if changed and rechecked < _RECHECK_PER_RUN:
+                rechecked += 1
+                into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"]) else None
+        elif "unopened" in kinds or not kinds & {"form", "documents"}:
+            into = first
+        else:
+            into = last if _rested(row) or live and row["practice"] else None
+        if into is None:
+            continue
+        job = jobs_db.get_job(row["job_id"])
+        if not job or not ats_of(job.get("url")) or jobs_db.has_expired(job) or _applied_before(user_id, job):
+            continue
+        verdict = {"fit_score": row["fit_score"], "level_match": row.get("level_match") or "ok"}
+        into.append(_Candidate(job, verdict, resumed=True))
+    return first + then + last
+
+
+async def _preflight(user_id: str, job: dict, persona: dict, preview: form_preview.Preview,
+                     skip_optional: bool) -> tuple[list[dict], list[str]]:
+    """(the form's questions answered, why it can't go without the user) from its preview alone. ([], []) when the
+    questions couldn't be read: the filled form will tell."""
+    asked = [q for q in preview.questions if browser_agent._asks_something(q["question"])]
+    if not asked:
+        return [], []
+    about = {"title": job.get("title", ""), "company": job.get("company", ""), "location": job.get("location", ""),
+             "description": job.get("description", "")}
+    try:
+        results = await answers.answer_questions(asked, persona, tracker.list_answers(user_id), about,
+                                                 extra_facts=answers.history_facts(user_id, about["company"]))
+    except Exception as exc:
+        logger.warning("autopilot: answering a previewed form failed: %s", exc)
+        return [], []
+    if any(r["because"] == answers.UNREAD for r in results):
+        return [], []
+    return results, hold_reasons({"ready": True, "questions": results}, [], skip_optional)
+
+
+def _from_preview(cached: dict[str, dict], question: dict) -> dict | None:
+    """The answer the preview got for a question the form is now asking, when it still fits what the form shows."""
+    got = None if question.get("saved_only") else cached.get(answers.question_key(question.get("question", "")))
+    if not got or not got["answer"] or got["source"] == "needs_you":
+        return None
+    options = [" ".join(str(o).split()) for o in question.get("options") or []]
+    if options and got["kind"] == "fact" and not all(
+            part in options for part in (got["answer"].split("; ") if got.get("multi") else [got["answer"]])):
+        return None
+    limit = question.get("max_length")
+    if isinstance(limit, int) and 0 < limit < len(got["answer"]):
+        return None
+    return {**got, "question": " ".join(str(question["question"]).split())[:500], "options": options or got["options"]}
 
 
 def _skip_reason(verdict: dict, min_fit: int) -> str:
@@ -378,17 +615,43 @@ def _keep_documents(run_id: str, user_id: str, docs: dict) -> None:
                                  documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research")})
 
 
-async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict, persona: dict) -> str:
+def _park(user_id: str, job: dict, verdict: dict, live: bool, persona: dict, questions: list[dict],
+          reasons: list[str]) -> str:
+    """Leave a form that asks something only the user can answer in the queue, without opening it."""
+    run_id = tracker.start_autopilot_run(user_id, job, "needs_you", practice=not live,
+                                         fit_score=verdict.get("fit_score"), reasons=reasons,
+                                         level_match=verdict.get("level_match") or "", profile_key=profile_key(persona))
+    tracker.update_autopilot_run(run_id, user_id=user_id, questions=questions, hold="questions,unopened",
+                                 notes="Read from the job's own form before opening it: nothing has been filled in "
+                                       "yet. Once these are answered, autopilot fills it in on its next run.")
+    return "needs_you"
+
+
+_SENDING = ("The submit button was being clicked when this was last seen. Check whether it went through before applying "
+            "again.")
+
+
+def _clicked_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, persona: dict) -> str:
     """Try one job: documents, then the form, then send or hold. Returns the run's outcome."""
     live = cfg["live"]
+    job, verdict = candidate.job, candidate.verdict
     # A live send uses the CV and cover letter the last run for this job wrote (the practice run the user looked
-    # at), so what goes out is what they saw. Read before start_autopilot_run replaces that run; practice always
-    # writes them afresh.
-    earlier = _earlier_documents(user_id, job, persona) if live else None
-    run_id = tracker.start_autopilot_run(user_id, job, practice=not live, fit_score=verdict.get("fit_score"))
+    # at), so what goes out is what they saw. A practice run the user starts writes them afresh; one that carries on
+    # by itself has the last ones to use, unless they are what held it.
+    row = tracker.autopilot_row(user_id, str(job.get("id", ""))) or {}
+    reuse = live or candidate.resumed and "documents" not in (row.get("hold") or "")
+    earlier = _earlier_documents(user_id, job, persona) if reuse else None
+    run_id = tracker.start_autopilot_run(user_id, job, practice=not live, fit_score=verdict.get("fit_score"),
+                                         level_match=verdict.get("level_match") or "", profile_key=profile_key(persona))
     if earlier:
         _keep_documents(run_id, user_id, earlier)   # at once, so a retry after a failure still has them
     run = tracker.get_autopilot_run(user_id, run_id)
+    clicked = False          # whether the submit button may have been clicked
+    kinds: list[str] = []
     state.job = f"{job.get('title', '')} at {job.get('company', '')}"
     held: list[str] = []
     given: list[str] = []   # codes the user typed in for this form
@@ -400,7 +663,7 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
             state.step = "Using the CV and cover letter from the last run"
             docs = earlier
         else:
-            docs = await _write_documents(state, job, persona)
+            docs = await asyncio.wait_for(_write_documents(state, job, persona), _DOCUMENTS_S)
             _keep_documents(run_id, user_id, docs)
         cv, letter = docs["cv"], docs["letter"]
         cv_doc_id, letter_doc_id = docs["cv_doc_id"], docs["letter_doc_id"]
@@ -410,20 +673,46 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
         answer_job = {"title": job.get("title", ""), "company": job.get("company", ""),
                       "location": job.get("location", ""), "description": job.get("description", "")}
 
+        history = answers.history_facts(user_id, job.get("company", ""))
+
         async def answerer(asked: list[dict]) -> list[dict]:
-            return await answers.answer_questions(asked, persona, tracker.list_answers(user_id), answer_job, text)
+            # What the preview already answered is used again: asking the model twice can get two answers.
+            known = [_from_preview(candidate.cached, q) for q in asked]
+            rest = [q for q, k in zip(asked, known) if k is None]
+            fresh = await answers.answer_questions(rest, persona, tracker.list_answers(user_id), answer_job, text,
+                                                   extra_facts=history) if rest else []
+            return [k for k in known if k] + fresh
 
         async def decide(filled: dict) -> bool:
-            held[:] = hold_reasons(filled, problems)
-            if live and not held and sent_last_day(user_id) >= cfg["daily_cap"]:
-                held.append(f"Your limit of {cfg['daily_cap']} a day was reached before this one could go.")
-            return live and not held
+            nonlocal clicked
+            # As things stand now: the user may have turned sending off, changed the limit, or applied themselves
+            # in the minutes the form took.
+            now = settings(user_id)
+            held[:] = hold_reasons(filled, problems, now["skip_optional"])
+            kinds[:] = _hold_kinds(filled, problems, now["skip_optional"])
+            if live and not held:
+                if not now["live"] or state.stopping:
+                    held.append("Sending was turned off while this form was being filled in.")
+                    kinds.append("off")
+                elif status := _applied_before(user_id, job):
+                    held.append(f"You've applied to this job already: it's {status} in your applications.")
+                    kinds.append("form")
+                elif sent_last_day(user_id) >= now["daily_cap"]:
+                    held.append(f"Your limit of {now['daily_cap']} a day was reached before this one could go.")
+                    kinds.append("cap")
+            if not live or held:
+                return False
+            # Before the click, so whatever breaks from here on, it's on record that this may have gone.
+            clicked = True
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="unconfirmed", reasons=[_SENDING],
+                                         submit_clicked_at=_clicked_now())
+            return True
 
         async def ask_code(asked: str, attempt: int) -> str | None:
             # The site emailed the user a code to confirm a person is applying: the form waits, open, for them to
             # type it into Windrush (give_code). It never comes from anywhere else (see browser_agent.CodeAsker).
             again = " The last code didn't work: check it's the newest one." if attempt > 1 else ""
-            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="awaiting_code", reasons=[
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="awaiting_code", submit_clicked_at=None, reasons=[
                 f"The job site emailed you a code: “{asked}”{again} Type it in here within {_CODE_WAIT_S // 60} "
                 f"minutes and Windrush will enter it and send the application."[:600]])
             waiting = asyncio.get_running_loop().create_future()
@@ -435,7 +724,8 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
             finally:
                 _codes.pop(run_id, None)
             given.append(code)
-            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="running", reasons=[])
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="unconfirmed", reasons=[_SENDING],
+                                         submit_clicked_at=_clicked_now())
             return code
 
         state.step = "Filling in the form"
@@ -453,13 +743,20 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
                 state.step = str(step.get("action") or state.step)[:160]
         if "form_screenshot" not in final:
             raise _Stop(str(final.get("action") or "The browser stopped before the form was filled."))
-    except _Stop as stop:
-        tracker.update_autopilot_run(run_id, user_id=user_id, outcome="failed", reasons=[str(stop)[:300]])
-        return "failed"
+    except asyncio.CancelledError:
+        if not clicked:
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="failed",
+                                         reasons=["You stopped autopilot before this was finished. Nothing was sent."])
+        raise
     except Exception as exc:
-        logger.exception("autopilot: %s failed", state.job)
-        tracker.update_autopilot_run(run_id, user_id=user_id, outcome="failed",
-                                     reasons=[f"Something went wrong: {type(exc).__name__}: {exc}"[:300]])
+        if not isinstance(exc, _Stop):
+            logger.exception("autopilot: %s failed", state.job)
+        why = str(exc) if isinstance(exc, _Stop) else f"Something went wrong: {type(exc).__name__}: {exc}"
+        if clicked:
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="unconfirmed", reasons=[
+                f"The submit button was clicked, then: {why} Check whether it went through before applying again."[:400]])
+            return "unconfirmed"
+        tracker.update_autopilot_run(run_id, user_id=user_id, outcome="failed", reasons=[why[:300]])
         return "failed"
 
     questions = final.get("questions") or []
@@ -468,6 +765,7 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
     if final.get("submitted"):
         outcome, reasons = "submitted", []
     elif final.get("code_asked"):
+        kinds[:] = ["code"]
         # The site emailed the candidate a code to prove a person is applying (Catapult, on Greenhouse: "enter the
         # 8-character code to confirm you're a human"), and no code they gave got it through: nothing went.
         why = ("the code you typed in didn't take" if given else
@@ -506,9 +804,29 @@ async def _apply(state: _Run, user_id: str, job: dict, verdict: dict, cfg: dict,
     if given and outcome == "submitted":
         reused += "Sent after you typed in the code the job site emailed you. "
     tracker.update_autopilot_run(run_id, user_id=user_id, outcome=outcome, reasons=reasons, questions=questions,
-                                 notes=(reused + str(final.get("notes") or ""))[:2000], application_id=app_id)
+                                 notes=(reused + str(final.get("notes") or ""))[:2000], application_id=app_id,
+                                 hold=",".join(kinds) if outcome == "needs_you" else None,
+                                 # A site still waiting for its code took nothing.
+                                 submit_clicked_at=_clicked_now() if outcome in ("submitted", "unconfirmed") else None)
     logger.info("autopilot: %s -> %s (%d reasons)", state.job, outcome, len(reasons))
     return outcome
+
+
+async def _chosen(user_id: str, job_id: str) -> tuple[_Candidate | None, str]:
+    """The job the user picked (a retry from the queue), or why it can't be tried."""
+    job = jobs_db.get_job(job_id)
+    if not job or not ats_of(job.get("url")):
+        return None, "Autopilot can't apply to that job: its form isn't on Greenhouse, Lever, Ashby or Workable."
+    if _applied_before(user_id, job):
+        return None, "You've already applied to that job."
+    row = tracker.autopilot_row(user_id, job_id) or {}
+    if _may_have_gone({"outcome": "", **row}):
+        return None, ("The submit button was clicked for that job before, so it may have gone through. Apply on its own "
+                      "page if it didn't.")
+    # Theirs to judge, so it isn't screened, and a score that can't be had doesn't stop it.
+    verdict = {"fit_score": row["fit_score"], "level_match": row.get("level_match") or "ok"} \
+        if row.get("fit_score") is not None else {}
+    return _Candidate(job, verdict, chosen=True), ""
 
 
 async def run(user_id: str, job_id: str = "") -> dict:
@@ -516,57 +834,117 @@ async def run(user_id: str, job_id: str = "") -> dict:
     cfg = settings(user_id)
     state = _runs.get(user_id) or _Run(started_at=datetime.now(timezone.utc).isoformat(), live=cfg["live"])
     tracker.mark_autopilot_run(user_id)
-    persona = tracker.get_user_persona(user_id)
-    counts: dict[str, int] = {}
+    counts = state.counts
     note = ""
     try:
         if cfg["live"] and sent_last_day(user_id) >= cfg["daily_cap"]:
             note = f"Your limit of {cfg['daily_cap']} a day is reached; nothing was tried."
             return {"note": note, "counts": counts}
-        state.step = "Looking through your feed"
+        persona = tracker.get_user_persona(user_id)
         if job_id:
-            job = jobs_db.get_job(job_id)
-            if not job or not ats_of(job.get("url")):
-                note = "Autopilot can't apply to that job: its form isn't on Greenhouse, Lever, Ashby or Workable."
-                return {"note": note, "counts": counts}
-            if tracker.get_user_application_statuses(user_id).get(
-                    ((job.get("company") or "").lower(), (job.get("title") or "").lower())) == "Applied":
-                note = "You've already applied to that job."
-                return {"note": note, "counts": counts}
-            candidates = [job]
-        else:
-            candidates = (await _feed(user_id, persona, cfg["live"]))[:_SCORE_PER_RUN]
-        if not candidates:
+            candidate, note = await _chosen(user_id, job_id)
+            if candidate:
+                if not candidate.verdict:
+                    state.step = "Scoring the fit"
+                    candidate.verdict = (await _fit_scores([candidate.job], persona)).get(str(candidate.job["id"]), {})
+                note = await _work(state, user_id, [candidate], cfg, persona, 1)
+            return {"note": note, "counts": counts}
+
+        state.step = "Looking through your feed"
+        rows = tracker.list_autopilot_runs(user_id, limit=100_000)
+        again = await _again(user_id, persona, cfg, rows)
+        rows = tracker.list_autopilot_runs(user_id, limit=100_000)
+        feed = await _feed(user_id, persona, rows, {str(c.job["id"]) for c in again})
+        if not again and not feed:
             note = "No new jobs in your feed that autopilot can apply to."
             return {"note": note, "counts": counts}
 
-        state.step = f"Scoring the fit of {_plural(len(candidates), 'job')}"
-        verdicts = await _fit_scores(candidates, persona)
-        to_try = []
-        for job in candidates:
-            verdict = verdicts.get(str(job["id"]))
-            if verdict is None:
-                continue   # couldn't score it: try again next run
-            # A job the user picked (a retry from the queue) is theirs to judge: only the feed's are screened.
-            reason = "" if job_id else _skip_reason(verdict, cfg["min_fit"])
-            if reason:
-                tracker.start_autopilot_run(user_id, job, "skipped", fit_score=verdict["fit_score"], reasons=[reason])
-                counts["skipped"] = counts.get("skipped", 0) + 1
-            else:
-                to_try.append((job, verdict))
-        to_try.sort(key=lambda pair: pair[1]["fit_score"], reverse=True)
-
-        for job, verdict in to_try[:min(cfg["daily_cap"] + _EXTRA_FILLS, _MAX_FILLS)]:
-            if cfg["live"] and sent_last_day(user_id) >= cfg["daily_cap"]:
-                note = f"Stopped at your limit of {cfg['daily_cap']} a day."
-                break
-            outcome = await _apply(state, user_id, job, verdict, cfg, persona)
-            counts[outcome] = counts.get(outcome, 0) + 1
-            state.tried += 1
+        wanted = min(cfg["daily_cap"] + _EXTRA_FILLS, _MAX_FILLS)
+        note = await _work(state, user_id, again, cfg, persona, wanted)
+        scored = 0
+        # Most of a feed can be a stretch: keep going until enough forms have been filled, or enough ads read.
+        while not note and feed and state.tried < wanted and scored < _SCORE_MAX \
+                and counts.get("needs_you", 0) < wanted + _PARK_PER_RUN:
+            batch, feed = feed[:_SCORE_PER_RUN], feed[_SCORE_PER_RUN:]
+            scored += len(batch)
+            state.step = f"Scoring the fit of {_plural(len(batch), 'job')}"
+            verdicts = await _fit_scores(batch, persona)
+            good = []
+            for job in batch:
+                verdict = verdicts.get(str(job["id"]))
+                if verdict is None:
+                    continue   # couldn't score it: try again next run
+                reason = _skip_reason(verdict, cfg["min_fit"])
+                if reason:
+                    tracker.start_autopilot_run(user_id, job, "skipped", fit_score=verdict["fit_score"], reasons=[reason],
+                                                level_match=verdict.get("level_match") or "",
+                                                profile_key=profile_key(persona))
+                    counts["skipped"] = counts.get("skipped", 0) + 1
+                else:
+                    good.append(_Candidate(job, verdict))
+            good.sort(key=lambda c: c.verdict["fit_score"], reverse=True)
+            note = await _work(state, user_id, good, cfg, persona, wanted)
         return {"note": note, "counts": counts}
+    except asyncio.CancelledError:
+        note = "You stopped this run."
+        raise
+    except Exception as exc:
+        note = f"The run stopped on a problem: {type(exc).__name__}: {exc}"[:300]
+        raise
     finally:
         _last[user_id] = {"finished_at": datetime.now(timezone.utc).isoformat(), "live": cfg["live"],
-                          "counts": counts, "note": note}
+                          "counts": dict(counts), "note": note}
+
+
+async def _work(state: _Run, user_id: str, candidates: list[_Candidate], cfg: dict, persona: dict, wanted: int) -> str:
+    """Try the candidates in order, until `wanted` forms have been filled this run. Returns a note when the run should
+    end there."""
+    counts = state.counts
+    previews: list[form_preview.Preview | None] = []
+    for i, candidate in enumerate(candidates):
+        job = candidate.job
+        if state.tried >= wanted:
+            return ""
+        if i == len(previews):      # a few at a time: most runs end long before the list does
+            state.step = "Reading the application forms"
+            previews += await form_preview.read_many([c.job["url"] for c in candidates[i:i + _PREVIEWS_AT_ONCE]])
+        preview = previews[i]
+        now = settings(user_id)
+        if cfg["live"] and not now["live"]:
+            return "Sending was turned off, so the run stopped."
+        if cfg["live"] and sent_last_day(user_id) >= now["daily_cap"]:
+            return f"Stopped at your limit of {now['daily_cap']} a day."
+        if _applied_before(user_id, job):
+            continue        # applied to since the run began
+        company = _names(job)[0]
+        if not candidate.chosen and state.companies.get(company, 0) >= _PER_COMPANY:
+            continue        # next run's
+        state.job = f"{job.get('title', '')} at {job.get('company', '')}"
+        if preview is not None and not preview.open:
+            jobs_db.expire_job(str(job["id"]))
+            counts["closed"] = counts.get("closed", 0) + 1
+            if candidate.resumed or candidate.chosen:
+                tracker.start_autopilot_run(user_id, job, "skipped", fit_score=candidate.verdict.get("fit_score"),
+                                            reasons=["The job has closed."], level_match="closed",
+                                            profile_key=profile_key(persona))
+            continue
+        if preview is not None and not candidate.chosen:
+            state.step = "Checking what the form asks"
+            job = candidate.job = await jobs_db.ensure_full_description(job)
+            questions, reasons = await _preflight(user_id, job, persona, preview, now["skip_optional"])
+            if reasons:
+                if counts.get("parked", 0) >= _PARK_PER_RUN and not candidate.resumed:
+                    continue        # enough new ones waiting for the user: left for another run
+                _park(user_id, job, candidate.verdict, cfg["live"], persona, questions, reasons)
+                for name in ("parked", "needs_you"):
+                    counts[name] = counts.get(name, 0) + 1
+                continue
+            candidate.cached = {answers.question_key(q["question"]): q for q in questions}
+        outcome = await _apply(state, user_id, candidate, cfg, persona)
+        counts[outcome] = counts.get(outcome, 0) + 1
+        state.companies[company] = state.companies.get(company, 0) + 1
+        state.tried += 1
+    return ""
 
 
 def start(user_id: str, job_id: str = "") -> bool:
@@ -575,10 +953,13 @@ def start(user_id: str, job_id: str = "") -> bool:
         return False
     state = _Run(started_at=datetime.now(timezone.utc).isoformat(), live=settings(user_id)["live"])
     _runs[user_id] = state
+    _nudged.pop(user_id, None)
 
     async def go():
         try:
             await run(user_id, job_id)
+        except asyncio.CancelledError:
+            logger.info("autopilot run stopped")
         except Exception:
             logger.exception("autopilot run failed")
         finally:
@@ -586,6 +967,60 @@ def start(user_id: str, job_id: str = "") -> bool:
 
     state.task = asyncio.create_task(go())
     return True
+
+
+def stop(user_id: str) -> bool:
+    """Stop the run in progress; False when there's none. The browser closes with it, and a form whose submit hasn't
+    been clicked isn't sent."""
+    state = _runs.get(user_id)
+    if state is None or state.task is None:
+        return False
+    state.stopping = True       # seen by a decision being made right now
+    state.task.cancel()
+    return True
+
+
+_nudged: dict[str, float] = {}      # user id → when their answers or profile last changed
+
+
+def nudge(user_id: str) -> None:
+    """The user's answers or profile changed: with autopilot scheduled, held forms they unblock are picked up soon
+    rather than at the next scheduled run."""
+    _nudged[user_id] = time.monotonic()
+
+
+# ── What's holding applications up ────────────────────────────────────────────────────────────
+
+def blockers(user_id: str) -> list[dict]:
+    """
+    The questions held forms are waiting on, most useful first: {question, options, kind, multi, company, jobs, unlocks,
+    draft}. `jobs` are the forms that ask it ([{id, title, company}]), `unlocks` how many of them wait on nothing
+    else. One question asked under several employers' names is one entry (company "" then), answered for all of them.
+    """
+    skip_optional, bank = settings(user_id)["skip_optional"], tracker.list_answers(user_id)
+    found: dict[tuple, dict] = {}
+    for row in tracker.list_autopilot_runs(user_id, limit=100_000):
+        if row["outcome"] != "needs_you":
+            continue
+        blank, drafted, other = open_questions(row["questions"], skip_optional)
+        # One answered since is waiting on autopilot's next run, not on the user.
+        waiting = [q for q in blank + drafted + other if not answers._saved_match(q, bank, row["company"])]
+        others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code"}
+        for q in waiting:
+            general = answers.without_company(q["question"], row["company"])
+            # A written answer is about its own employer, whatever the question's words.
+            written = q.get("kind") == "written"
+            key = (answers.question_key(general), tuple(sorted(q.get("options") or [])[:50]), row["id"] if written else "")
+            entry = found.setdefault(key, {"question": q["question"], "options": q.get("options") or [],
+                                           "kind": q.get("kind") or "fact", "multi": bool(q.get("multi")),
+                                           "draft": q.get("answer") or "", "jobs": [], "unlocks": 0,
+                                           "names_employer": general != q["question"], "company": row["company"]})
+            entry["jobs"].append({"id": row["id"], "title": row["job_title"], "company": row["company"]})
+            entry["unlocks"] += int(len(waiting) == 1 and not others)
+    for entry in found.values():
+        if len({j["company"] for j in entry["jobs"]}) > 1:
+            entry["company"] = ""
+    return sorted(found.values(), key=lambda e: (-e["unlocks"], -len(e["jobs"]), e["question"]))[:30]
 
 
 def status(user_id: str) -> dict:
@@ -601,6 +1036,7 @@ def status(user_id: str) -> dict:
         "running": bool(state),
         "step": state.step if state else "",
         "job": state.job if state else "",
+        "stopping": bool(state and state.stopping),
         "started_at": state.started_at if state else None,
         "sent_last_day": sent_last_day(user_id),
         "last_run_at": last_run_at,
@@ -617,7 +1053,8 @@ def _parse(stamp: str | None) -> datetime | None:
 
 
 async def keep_running() -> None:
-    """Scheduled runs: every user with autopilot on gets a run every few hours."""
+    """Scheduled runs: every user with autopilot on gets a run every few hours, and soon after they answer something a
+    held form was waiting for."""
     tracker.finish_stale_autopilot_runs()
     while True:
         await asyncio.sleep(_TICK_S)
@@ -625,9 +1062,13 @@ async def keep_running() -> None:
             now = datetime.now(timezone.utc)
             for user_id, raw, last_run_at in tracker.autopilot_schedules():
                 if not {**DEFAULTS, **clean_settings(raw, strict=False)}["enabled"]:
+                    _nudged.pop(user_id, None)
                     continue
                 last = _parse(last_run_at)
-                if last is None or now - last >= _EVERY:
+                nudged = _nudged.get(user_id)
+                if last is None or now - last >= _EVERY or \
+                        nudged is not None and time.monotonic() - nudged >= _NUDGE_AFTER_S and \
+                        any(r["outcome"] == "needs_you" for r in tracker.list_autopilot_runs(user_id)):
                     start(user_id)
         except Exception:
             logger.exception("autopilot scheduler tick failed")

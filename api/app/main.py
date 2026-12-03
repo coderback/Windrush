@@ -185,6 +185,7 @@ async def update_persona(
         tracker.set_job_password(current_user.id, password)
     persona.core_info.job_password = ""
     ok = tracker.update_user_persona(current_user.id, persona.model_dump())
+    autopilot.nudge(current_user.id)
     if not ok:
         raise HTTPException(status_code=500, detail="Failed to update persona")
     return {"message": "Persona updated"}
@@ -1094,8 +1095,11 @@ async def save_answer(body: dict, current_user: Annotated[auth.User, Depends(aut
     question or the answer names it.
     """
     try:
-        return answers.save(current_user.id, body.get("question", ""), body.get("answer", ""),
-                            body.get("kind", "fact"), body.get("company", ""))
+        saved = answers.save(current_user.id, body.get("question", ""), body.get("answer", ""),
+                             body.get("kind", "fact"), body.get("company", ""),
+                             every_employer=body.get("every_employer") is True)
+        autopilot.nudge(current_user.id)
+        return saved
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1109,6 +1113,7 @@ async def edit_saved_answer(answer_id: str, body: dict,
     updated = tracker.update_answer(current_user.id, answer_id, text)
     if not updated:
         raise HTTPException(status_code=404, detail="No such saved answer")
+    autopilot.nudge(current_user.id)
     return updated
 
 
@@ -1168,6 +1173,20 @@ async def autopilot_run(current_user: Annotated[auth.User, Depends(auth.get_curr
     return {"started": True}
 
 
+@app.post("/autopilot/stop", status_code=202)
+async def autopilot_stop(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Stop the run in progress. A form whose submit hasn't been clicked isn't sent."""
+    if not autopilot.stop(current_user.id):
+        raise HTTPException(status_code=409, detail="Autopilot isn't running")
+    return {"stopping": True}
+
+
+@app.get("/autopilot/blockers")
+async def autopilot_blockers(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """The questions held forms are waiting on, the ones that would free the most first."""
+    return autopilot.blockers(current_user.id)
+
+
 @app.get("/autopilot/runs")
 async def autopilot_runs(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """Every job autopilot has dealt with, latest first, with which screenshots it kept."""
@@ -1191,6 +1210,9 @@ async def autopilot_retry(run_id: str, current_user: Annotated[auth.User, Depend
     run = _own_run(current_user.id, run_id)
     if run["outcome"] not in _RETRYABLE:
         raise HTTPException(status_code=400, detail=f"A run that is {run['outcome']} can't be retried")
+    if run["submit_clicked_at"]:
+        raise HTTPException(status_code=400, detail="The submit button was clicked for this one, so it may have gone "
+                                                    "through. If it didn't, apply on the job's own page.")
     if not autopilot.start(current_user.id, run["job_id"]):
         raise HTTPException(status_code=409, detail="Autopilot is already running")
     return {"started": True}

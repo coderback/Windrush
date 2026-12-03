@@ -425,6 +425,22 @@ def expire_unseen(before: str) -> int:
     return cur.rowcount
 
 
+def expire_job(job_db_id: str) -> bool:
+    """Expire one job its own tracker says has closed (see expire_unseen)."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        cur = con.execute("UPDATE jobs SET expires_at = ? WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)",
+                          (_now(), job_db_id, _now()))
+    con.close()
+    return cur.rowcount == 1
+
+
+def has_expired(job: dict) -> bool:
+    return bool(job.get("expires_at")) and str(job["expires_at"]) <= _now()
+
+
 # ── Collections and rate-limited sources (see discovery.py) ──────────────────
 
 def start_collection(searches: list[str], locations: list[str]) -> int:

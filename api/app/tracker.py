@@ -133,10 +133,18 @@ CREATE TABLE IF NOT EXISTS autopilot_runs (
     letter_doc_id  TEXT,
     application_id TEXT,
     documents      TEXT,
+    level_match    TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    hold           TEXT,
+    profile_key    TEXT,
+    submit_clicked_at TEXT,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL
 );
 """
+# attempts: times autopilot has worked on the job. hold: what kept the form back, as autopilot.HOLD_KINDS, comma-joined.
+# profile_key: which version of the profile it was judged against. submit_clicked_at: when the application may have
+# gone; it outlives dismissing the run or trying again, so the daily limit counts it and the job isn't sent twice.
 # running   - being worked on now
 # submitted - sent, and the page confirmed it
 # unconfirmed - the submit button was clicked but the page didn't confirm it: the user checks
@@ -182,6 +190,14 @@ def init_db(db_path: str = "") -> None:
             "ALTER TABLE applications ADD COLUMN questions TEXT",
             # The CV and cover letter a run wrote, so a live send uses the ones the practice run showed.
             "ALTER TABLE autopilot_runs ADD COLUMN documents TEXT",
+            "ALTER TABLE autopilot_runs ADD COLUMN level_match TEXT",
+            "ALTER TABLE autopilot_runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE autopilot_runs ADD COLUMN hold TEXT",
+            "ALTER TABLE autopilot_runs ADD COLUMN profile_key TEXT",
+            "ALTER TABLE autopilot_runs ADD COLUMN submit_clicked_at TEXT",
+            # Sent before the column was there: they count towards the limit, and aren't sent again.
+            "UPDATE autopilot_runs SET submit_clicked_at=updated_at WHERE submit_clicked_at IS NULL "
+            "AND outcome IN ('submitted', 'unconfirmed')",
             # How an application tracked from email got its feed ad (see ad_match.py): "matched" by Windrush, "you"
             # chose or marked it; when matching was tried; and when its fit check ran.
             "ALTER TABLE applications ADD COLUMN ad_link TEXT",
@@ -675,6 +691,14 @@ def set_application_questions(app_id: str, questions: list[dict], *, user_id: st
 _ANSWER_COLUMNS = "id, question, question_key, answer, kind, company, created_at, updated_at"
 
 
+def answers_changed_at(user_id: str) -> str:
+    """When the user last saved or changed an answer ('' if never)."""
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute("SELECT max(updated_at) FROM answer_bank WHERE user_id=?", (user_id,)).fetchone()
+    con.close()
+    return (row and row[0]) or ""
+
+
 def list_answers(user_id: str) -> list[dict]:
     """The user's saved answers, most recently changed first."""
     con = sqlite3.connect(_DB_PATH)
@@ -789,26 +813,37 @@ def _autopilot_run(row: sqlite3.Row) -> dict:
 
 
 def start_autopilot_run(user_id: str, job: dict, outcome: str = "running", *, practice: bool = False,
-                        fit_score: float | None = None, reasons: list[str] = ()) -> str:
-    """Record that autopilot is trying (or skipped) a job; replaces an earlier row for the same job."""
+                        fit_score: float | None = None, reasons: list[str] = (), level_match: str = "",
+                        profile_key: str = "") -> str:
+    """Record that autopilot is trying (or skipped) a job. A job has one row: trying it again takes the row over, with
+    the questions and documents of the last time until new ones replace them (a failure part-way used to lose them).
+    A try counts in `attempts`; a skip doesn't."""
     if outcome not in AUTOPILOT_OUTCOMES:
         raise ValueError(f"outcome must be one of {AUTOPILOT_OUTCOMES}")
     run_id, now = uuid.uuid4().hex, _now()
+    job_id = str(job.get("id", ""))
     con = sqlite3.connect(_DB_PATH)
     with con:
-        con.execute("DELETE FROM autopilot_runs WHERE user_id=? AND job_id=?", (user_id, str(job.get("id", ""))))
         con.execute(
             "INSERT INTO autopilot_runs (id, user_id, job_id, job_title, company, location, job_url, outcome, "
-            "practice, fit_score, reasons, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (run_id, user_id, str(job.get("id", "")), job.get("title") or "", job.get("company") or "",
+            "practice, fit_score, reasons, level_match, profile_key, attempts, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id, job_id) DO UPDATE SET job_title=excluded.job_title, company=excluded.company, "
+            "location=excluded.location, job_url=excluded.job_url, outcome=excluded.outcome, "
+            "practice=excluded.practice, fit_score=coalesce(excluded.fit_score, fit_score), reasons=excluded.reasons, "
+            "level_match=coalesce(nullif(excluded.level_match, ''), level_match), profile_key=excluded.profile_key, "
+            "attempts=attempts + excluded.attempts, hold=NULL, notes=NULL, updated_at=excluded.updated_at",
+            (run_id, user_id, job_id, job.get("title") or "", job.get("company") or "",
              job.get("location") or "", job.get("url") or "", outcome, int(practice), fit_score,
-             json.dumps(list(reasons), ensure_ascii=False), now, now))
+             json.dumps(list(reasons), ensure_ascii=False), level_match, profile_key, int(outcome == "running"),
+             now, now))
+        run_id = con.execute("SELECT id FROM autopilot_runs WHERE user_id=? AND job_id=?", (user_id, job_id)).fetchone()[0]
     con.close()
     return run_id
 
 
 _RUN_FIELDS = {"outcome", "practice", "fit_score", "reasons", "questions", "notes", "cv_doc_id", "letter_doc_id",
-               "application_id", "documents"}
+               "application_id", "documents", "hold", "submit_clicked_at", "profile_key", "level_match"}
 
 
 def update_autopilot_run(run_id: str, *, user_id: str, **fields) -> bool:
@@ -841,6 +876,15 @@ def get_autopilot_run(user_id: str, run_id: str) -> dict | None:
     return _autopilot_run(row) if row else None
 
 
+def autopilot_row(user_id: str, job_id: str) -> dict | None:
+    """The user's run for a job, if autopilot has dealt with it."""
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    row = con.execute("SELECT * FROM autopilot_runs WHERE user_id=? AND job_id=?", (user_id, str(job_id))).fetchone()
+    con.close()
+    return _autopilot_run(row) if row else None
+
+
 def autopilot_documents(user_id: str, job_id: str) -> dict | None:
     """The CV and cover letter the last run for this job wrote: {cv, template_id, letter, research, cv_doc_id,
     letter_doc_id, practice, updated_at}, or None when it kept none."""
@@ -859,7 +903,7 @@ def autopilot_documents(user_id: str, job_id: str) -> dict | None:
             "practice": bool(row["practice"]), "updated_at": row["updated_at"]}
 
 
-def list_autopilot_runs(user_id: str, limit: int = 200) -> list[dict]:
+def list_autopilot_runs(user_id: str, limit: int = 500) -> list[dict]:
     """The user's autopilot runs, latest first."""
     con = sqlite3.connect(_DB_PATH)
     con.row_factory = sqlite3.Row
@@ -869,23 +913,11 @@ def list_autopilot_runs(user_id: str, limit: int = 200) -> list[dict]:
     return [_autopilot_run(r) for r in rows]
 
 
-def autopilot_tried(user_id: str, *, count_practice: bool = True) -> set[str]:
-    """Job ids autopilot has already dealt with. With count_practice=False, jobs it only filled in practice
-    mode don't count, so a live run tries them for real."""
-    sql = "SELECT job_id FROM autopilot_runs WHERE user_id=?"
-    if not count_practice:
-        sql += " AND NOT (practice=1 AND outcome IN ('ready', 'needs_you'))"
-    con = sqlite3.connect(_DB_PATH)
-    rows = con.execute(sql, (user_id,)).fetchall()
-    con.close()
-    return {r[0] for r in rows}
-
-
 def autopilot_sent_since(user_id: str, since: str) -> int:
     """Applications autopilot sent (or clicked submit on) since `since`, an ISO timestamp."""
     con = sqlite3.connect(_DB_PATH)
-    row = con.execute("SELECT count(*) FROM autopilot_runs WHERE user_id=? AND outcome IN ('submitted', 'unconfirmed') "
-                      "AND updated_at >= ?", (user_id, since)).fetchone()
+    row = con.execute("SELECT count(*) FROM autopilot_runs WHERE user_id=? AND submit_clicked_at >= ?",
+                      (user_id, since)).fetchone()
     con.close()
     return row[0]
 
@@ -895,9 +927,11 @@ def finish_stale_autopilot_runs() -> None:
     waiting for a code closed with the browser."""
     con = sqlite3.connect(_DB_PATH)
     with con:
+        # A form whose submit was clicked is 'unconfirmed' from before the click (see autopilot._apply), never this.
         con.execute("UPDATE autopilot_runs SET outcome='failed', reasons=?, updated_at=? WHERE outcome='running'",
                     (json.dumps(["Windrush restarted while this was in progress."]), _now()))
-        con.execute("UPDATE autopilot_runs SET outcome='needs_you', reasons=?, updated_at=? "
+        con.execute("UPDATE autopilot_runs SET outcome='needs_you', hold='code', submit_clicked_at=NULL, reasons=?, "
+                    "updated_at=? "
                     "WHERE outcome='awaiting_code'",
                     (json.dumps(["Windrush restarted while the form waited for the code the job site emailed you, "
                                  "so it wasn't sent. Apply on the job's page with this run's handover pack."]), _now()))

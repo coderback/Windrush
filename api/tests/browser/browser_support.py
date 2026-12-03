@@ -82,6 +82,7 @@ class ScriptedLLM:
         self.submit_results = list(submit_success) if isinstance(submit_success, list) else [submit_success]
         self.tasks: list[str] = []
         self.seen: list[str] = []
+        self.sending = False
 
     @staticmethod
     def _text(messages) -> str:
@@ -89,6 +90,11 @@ class ScriptedLLM:
 
     def next_action(self, text: str) -> list[dict]:
         is_submit = "candidate has reviewed" in text
+        if is_submit and self.submit_results[0] is True and not self.sending:
+            # A send that works: the page confirms it, which is what counts (browser_agent._went_in).
+            self.sending = True
+            return [{"evaluate": {"code": "(function(){document.body.innerHTML='<h1>Application received</h1>';return 1})()"}}]
+        self.sending = False
         self.tasks.append("submit" if is_submit else "fill")
         ok = (self.submit_results.pop(0) if len(self.submit_results) > 1 else self.submit_results[0]) if is_submit \
             else self.fill_success

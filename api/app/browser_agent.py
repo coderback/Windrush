@@ -47,6 +47,9 @@ VIEWPORT = {"width": 1280, "height": 800}
 # browser-use defaults to 500 steps; cap the LLM spend per application.
 _MAX_FILL_STEPS = 40
 _MAX_SUBMIT_STEPS = 4
+# An unattended fill (autopilot) that takes longer than this is stopped: forty steps of a model that has stopped
+# answering would otherwise hold autopilot for two hours.
+_UNATTENDED_FILL_S = 15 * 60
 # The fill agent's final summary, shown to the user during review (bounded: it's LLM output).
 _MAX_NOTES_CHARS = 2000
 # Shown in place of the job-site password in agent text sent to the client (see _redact).
@@ -801,10 +804,69 @@ async def _fill_with_agent(llm, browser_session, sensitive_data: dict | None, an
         return False, error[:300]
 
 
+# What the page says once the button's been clicked: lines that confirm an application went in, and whether the form's
+# own submit button is still there.
+_AFTER_SUBMIT_JS = r"""() => {
+  const docs = [document];
+  for (const frame of document.querySelectorAll('iframe')) {
+    try { if (frame.contentDocument) docs.push(frame.contentDocument); } catch (e) {}
+  }
+  const confirms = new RegExp([
+    "thank(s| you)( so much| very much)? for (applying|submitting|your application|completing)",
+    "(your )?application (has been |was |is )?(successfully |now )?(submitted|received|sent|complete)\\b",
+    "(we|we've|we have)( have)? (successfully )?received your application",
+    "successfully (applied|submitted)", "you('ve| have) (successfully )?applied"].join("|"), "i");
+  // A form says these before anything is sent: "your application will be …", "once your application is submitted".
+  const notYet = /\b(once|after|when|before|if|until|unless|will be|not|cannot|can't|couldn't|failed|error)\b/i;
+  const sends = /\bsubmit\b|\bsend\b.*\bapplication\b/i;
+  const lines = [];
+  let button = false;
+  for (const doc of docs) {
+    const text = (doc.body && doc.body.innerText) || '';
+    for (const line of text.split(/\n+/).map(l => l.trim()).filter(Boolean))
+      if (line.length < 400 && confirms.test(line.replace(/\u2019/g, "'")) && !notYet.test(line)) lines.push(line.slice(0, 200));
+    for (const el of doc.querySelectorAll('button, input[type=submit], [role=button]')) {
+      const words = (el.value || el.textContent || el.getAttribute('aria-label') || '').trim();
+      const style = doc.defaultView.getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      if (sends.test(words) && style.display !== 'none' && style.visibility !== 'hidden'
+          && (box.width > 0 || box.height > 0)) button = true;
+    }
+  }
+  return JSON.stringify({lines: lines.slice(0, 10), button});
+}"""
+
+
+async def _page_after_submit(browser_session) -> dict | None:
+    """{lines, button} (see _AFTER_SUBMIT_JS); None when the page can't be read."""
+    try:
+        page, _ = await _focused_page(browser_session)
+        seen = json.loads(await page.evaluate(_AFTER_SUBMIT_JS))
+        return seen if isinstance(seen, dict) and isinstance(seen.get("lines"), list) else None
+    except Exception as exc:
+        logger.debug("reading the page after submit failed: %s", exc)
+        return None
+
+
+def _went_in(ok: bool, detail: str, before: dict | None, after: dict | None) -> tuple[bool, str]:
+    """The submit agent's verdict, set against the page itself: a confirmation that wasn't there before counts even when
+    the agent ran out of steps before seeing it, and its "done" doesn't while the form's submit button is still there
+    and nothing confirms it."""
+    if after is None:
+        return ok, detail
+    new = [line for line in after["lines"] if line not in (before or {}).get("lines", [])]
+    if new:
+        return True, detail if ok and detail else new[0]
+    if ok and after.get("button"):
+        return False, f"The form is still on the page with nothing to say it was sent. {detail}".strip()
+    return ok, detail
+
+
 async def _submit_with_agent(llm, browser_session, sensitive_data: dict | None,
                              secret: str = "") -> tuple[bool, str]:
-    """Run a tiny follow-up agent on the same (kept-alive) browser to click the final submit.
-    `secret` (the job-site password) is masked out of the detail it returns for the client."""
+    """Run a tiny follow-up agent on the same (kept-alive) browser to click the final submit, and check on the page that
+    it went in. `secret` (the job-site password) is masked out of the detail it returns for the client."""
+    before = await _page_after_submit(browser_session)
     try:
         agent = Agent(
             task=_SUBMIT_TASK, llm=llm, browser_session=browser_session,
@@ -814,11 +876,15 @@ async def _submit_with_agent(llm, browser_session, sensitive_data: dict | None,
             tools=_secret_scoped_tools(), sensitive_data=sensitive_data,
         )
         history = await agent.run(max_steps=_MAX_SUBMIT_STEPS)
-        return bool(history.is_successful()), _redact(history.final_result() or "", secret)[:200]
+        ok, detail = bool(history.is_successful()), _redact(history.final_result() or "", secret)[:200]
     except Exception as exc:
-        error = _redact(str(exc), secret)
-        logger.warning("submit agent failed: %s", error)
-        return False, error[:200]
+        detail = _redact(str(exc), secret)[:200]
+        logger.warning("submit agent failed: %s", detail)
+        ok = False
+    if not ok and await _code_asked(browser_session):
+        return False, detail        # "Thank you for applying: enter the code we sent you" isn't sent yet
+    ok, detail = _went_in(ok, detail, before, await _page_after_submit(browser_session))
+    return ok, _redact(detail, secret)[:200]
 
 
 # ── Documents, the cover-letter box and the empty-field check ───────────────
@@ -932,8 +998,18 @@ def _answer_line(n: int, result: dict) -> str:
     if result["kind"] == "written":
         return (f'{n}. "{question}": a written answer ({len(result["answer"])} characters). Put it in with '
                 f"fill_answer(index=<the text box's index>, answer={n}); never type it yourself.")
+    if result.get("multi") and "; " in result["answer"]:
+        return f'{n}. "{result["question"]}": choose each of: {result["answer"]}'
     verb = "choose" if result.get("options") else "enter"
     return f'{n}. "{question}": {verb} "{result["answer"]}"'
+
+
+def _takes(info: dict) -> dict:
+    """What the field says about an answer to it: whether it takes several of its options, and whether it must have one."""
+    out = {"multi": bool(info.get("multi") or info.get("kind") == form_widgets.CHECKBOX and len(info.get("options") or []) > 1)}
+    if isinstance(info.get("required"), bool):
+        out["required"] = info["required"]
+    return out
 
 
 def _is_helper_text(label: str, info: dict) -> bool:
@@ -1132,6 +1208,7 @@ def _apply_tools(cover_letter: str, browser_session, answerer: Answerer | None =
                     question["max_length"] = found[1]["maxLength"]
                 if found[1].get("details"):
                     question["details"] = found[1]["details"]
+                question.update(_takes(found[1]))
                 # Read even when the agent gave options: it lists only what's on screen (DV Trading's 83 disciplines
                 # came as the last 17, without Computer Science). A type-ahead lists fewer until typed into: the
                 # agent's then stand.
@@ -1164,8 +1241,8 @@ def _apply_tools(cover_letter: str, browser_session, answerer: Answerer | None =
                 try:
                     options = await form_widgets.read_options(found[0])
                     if options:
-                        again = await answerer([{"question": result["question"], "options": options,
-                                                 "max_length": None, "details": found[1].get("details", "")}])
+                        again = await answerer([{"question": result["question"], "options": options, "max_length": None,
+                                                 "details": found[1].get("details", ""), **_takes(found[1])}])
                         if again:
                             result = numbered[n] = asked[_question_key(result["question"])] = again[0]
                             line = _answer_line(n, result)
@@ -1502,7 +1579,8 @@ async def _ask_left_over(browser_session, answerer: Answerer, asked: dict[str, d
             if not found:
                 continue
             field, info = found
-            question = {"question": label, "options": [], "max_length": info.get("maxLength")}
+            question = {"question": label, "options": [], "max_length": info.get("maxLength"), **_takes(info),
+                        "required": True}
             if info.get("details"):
                 question["details"] = info["details"]
             if plain:
@@ -1736,7 +1814,15 @@ async def apply_with_browser(
             screencast_task = asyncio.create_task(_cdp_screencaster(browser_session, frame_queue))
 
         # Stream step events while the agent fills the form
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _UNATTENDED_FILL_S if decide is not None else None
+        timed_out = False
         while not agent_task.done():
+            if deadline is not None and loop.time() > deadline:
+                timed_out = True
+                agent_task.cancel()
+                await asyncio.wait({agent_task}, timeout=15)
+                break
             try:
                 yield await asyncio.wait_for(step_queue.get(), timeout=1.0)
             except asyncio.TimeoutError:
@@ -1748,14 +1834,21 @@ async def apply_with_browser(
         ready = False
         notes = ""
         try:
-            history = agent_task.result()
+            history = agent_task.result() if agent_task.done() else None
+            if history is None:
+                raise TimeoutError
             ready = bool(history.is_successful())  # agent's own verdict: "form filled, ready to submit"
             # Its summary starts with the "Needs your input" list, so it goes to the user whole,
             # not squeezed into the one-line header. browser-use has put the real password back
             # wherever the agent wrote the placeholder, so mask it before capping the length.
             notes = _redact(history.final_result() or "", job_password).strip()[:_MAX_NOTES_CHARS]
-        except Exception as exc:
-            agent_error = _redact(str(exc), job_password) or type(exc).__name__
+        except (Exception, asyncio.CancelledError) as exc:
+            if timed_out:
+                agent_error = f"it was still filling the form in after {_UNATTENDED_FILL_S // 60} minutes"
+            elif isinstance(exc, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                raise               # this run itself is being stopped
+            else:
+                agent_error = _redact(str(exc), job_password) or type(exc).__name__
             logger.warning("browser agent failed: %s", agent_error)
 
         if not _has_page(browser_session):

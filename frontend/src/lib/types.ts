@@ -79,6 +79,10 @@ export interface FormAnswer {
   bank_id: string;
   /** Claims the document check still flags in a drafted answer. */
   flags: string[];
+  /** Several of its options may be chosen: the answer is them joined with "; ". */
+  multi?: boolean;
+  /** Whether the form requires an answer, when that's known. */
+  required?: boolean;
 }
 
 export interface SavedAnswer {
@@ -341,18 +345,22 @@ export interface AutopilotSettings {
   live: boolean;
   min_fit: number;
   daily_cap: number;
+  /** A question the form doesn't require and Windrush can't answer is left blank, instead of holding the form. */
+  skip_optional: boolean;
 }
 
 export interface AutopilotStatus {
   settings: AutopilotSettings;
   running: boolean;
+  /** Being stopped by the user. */
+  stopping?: boolean;
   step: string;
   job: string;
   started_at: string | null;
   sent_last_day: number;
   last_run_at: string | null;
   next_run_at: string | null;
-  last: { finished_at: string; live: boolean; counts: Partial<Record<AutopilotOutcome, number>>; note: string } | null;
+  last: { finished_at: string; live: boolean; counts: Partial<Record<AutopilotOutcome | "closed" | "parked", number>>; note: string } | null;
 }
 
 export type AutopilotOutcome =
@@ -379,8 +387,27 @@ export interface AutopilotRun {
   application_id: string | null;
   /** Kept screenshots: "form" (filled, before sending) and "confirm" (after). */
   screenshots: ("form" | "confirm")[];
+  /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */
+  hold?: string | null;
+  /** Set when the submit button may have been clicked. */
+  submit_clicked_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A question held forms are waiting on (GET /autopilot/blockers). */
+export interface AutopilotBlocker {
+  question: string;
+  options: string[];
+  kind: "fact" | "written";
+  multi: boolean;
+  draft: string;
+  /** The employer asking; "" when several do. */
+  company: string;
+  names_employer: boolean;
+  jobs: { id: string; title: string; company: string }[];
+  /** How many of those forms wait on nothing else. */
+  unlocks: number;
 }
 
 /* ── Gmail tracking (mirrors api/app/gmail.py) ──────────────────────── */

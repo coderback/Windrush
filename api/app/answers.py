@@ -29,9 +29,11 @@ from .models import is_present_end_date
 logger = logging.getLogger("windrush.answers")
 
 SOURCES = ("saved", "profile", "drafted", "needs_you")
+UNREAD = "Windrush couldn't read this question"     # the `because` of a question the model call failed on
 
 _MAX_QUESTIONS = 40     # one form page rarely has more; a call with more is cut, not refused
-_MAX_OPTIONS = 1000     # a nationality dropdown lists every country; a university one, 350 UK institutions
+_MAX_OPTIONS = 5000     # a university list can hold thousands: Palantir's was cut at 1000, before the U's
+_SHOWN_OPTIONS = 80     # more than this and the model is shown only the ones a known fact could name
 _MAX_DETAILS = 800      # the start of a statement under a question says what it is about
 _DRAFTS_AT_ONCE = 4
 
@@ -61,6 +63,16 @@ def mentions(name: str, text: str) -> bool:
     return bool(name) and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", _norm(text)) is not None
 
 
+THIS_COMPANY = "this company"
+
+
+def without_company(question: str, company: str) -> str:
+    """The question with the employer's name replaced, so an answer the user gave for every employer matches the next
+    one's wording: "Do you agree to let Abound contact you?" asks what "… let Acme contact you?" does."""
+    name = r"\W+".join(re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", company or ""))
+    return re.sub(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", THIS_COMPANY, question, flags=re.I) if name else question
+
+
 def _clean_questions(questions) -> list[dict]:
     out, seen = [], set()
     for raw in (questions or [])[:_MAX_QUESTIONS]:
@@ -86,6 +98,10 @@ def _clean_questions(questions) -> list[dict]:
         # field fills it, never the model.
         if raw.get("saved_only"):
             question["saved_only"] = True
+        if raw.get("multi") and len(options) > 1:
+            question["multi"] = True       # several of its options may be chosen
+        if isinstance(raw.get("required"), bool):
+            question["required"] = raw["required"]
         out.append(question)
     return out
 
@@ -116,7 +132,7 @@ _YES_NO_FACTS = (
     ("core_info", "holds_other_nationality", "Currently holds another (dual) nationality or citizenship", False),
     ("core_info", "held_other_nationality", "Previously held another nationality or citizenship", False),
     ("preferences", "relocation_willingness", "Willing to relocate", False),
-    ("preferences", "can_work_in_person", "Can work in-person", False),
+    ("preferences", "can_work_in_person", "Can work in person at the employer's office, on set days each week", False),
     ("preferences", "can_start_immediately", "Can start immediately", False),
     ("preferences", "has_reliable_transportation", "Has reliable transportation", False),
     ("preferences", "needs_accommodations", "Needs adjustments or accommodations", False),
@@ -335,6 +351,7 @@ def _bank_applies(entry: dict, company: str) -> bool:
 
 _YES = {"yes", "y", "true"}
 _NO = {"no", "n", "false"}
+_NONE_HELD = {"none", "none held"}
 
 
 def _polarity(text: str) -> bool | None:
@@ -355,6 +372,27 @@ def _in_options(answer: str, options: list[str]) -> str | None:
     return next((o for o in options if _norm(o) == wanted), None) if wanted else None
 
 
+def _named_options(value: str, options: list[str]) -> list[str]:
+    """The options a value lists, when it lists two or more and each part is one of them word for word: "Personal
+    Projects; Internship" (as Windrush saves several choices) or with commas between. [] otherwise."""
+    by_norm = {_norm(o): o for o in options}
+    for split in (r"[;\n]", r"[;\n]|,(?![^(]*\))"):
+        parts = [_norm(p) for p in re.split(split, str(value)) if _norm(p)]
+        if len(parts) >= 2 and all(p in by_norm for p in parts):
+            return list(dict.fromkeys(by_norm[p] for p in parts))
+    return []
+
+
+def pick_answer(question: dict, value: str) -> str | None:
+    """The answer `value` gives on this question's own terms: for one that takes several options, every option the
+    value names, joined with "; "; otherwise the one option that states it (pick_option)."""
+    options = question["options"]
+    several = _named_options(value, options) if options else []
+    if len(several) > 1:
+        return "; ".join(several) if question.get("multi") else None
+    return pick_option(value, options)
+
+
 def pick_option(value: str, options: list[str]) -> str | None:
     """The one option that states `value`, or None when no option or more than one does."""
     if not options:
@@ -366,6 +404,10 @@ def pick_option(value: str, options: list[str]) -> str | None:
     exact = [o for n, o in normed if n == v]
     if exact:
         return exact[0]
+    if len(_named_options(value, options)) > 1:
+        return None     # it names several: taking the first would drop the rest without a word
+    if v in _NONE_HELD and all(_polarity(n) is not None for n, _ in normed):
+        v = "no"        # "Do you hold any clearance?" saved as "None", asked again as a yes or no
     pol = _polarity(v)
     if pol is not None and len(v.split()) == 1:
         same = [o for n, o in normed if _polarity(n) is pol]
@@ -470,6 +512,10 @@ _ELSEWHERE_RE = re.compile(
     r"austria|portugal|brazil|mexico|south africa|nigeria|kenya|h-?1b|green card)\b", re.I)
 
 
+# A country named only as an example ("… visa status (e.g., H-1B, etc.)") isn't the country asked about.
+_EXAMPLES = re.compile(r"\((?:e\.?\s?g\b|i\.?\s?e\b|such as|for example|like)[^)]*\)", re.I)
+
+
 # Job locations outside the UK that name no country: big tech cities, and US "City, ST" addresses.
 _ELSEWHERE_PLACE_RE = re.compile(
     r"(?i:\b(?:new york|nyc|san francisco|bay area|seattle|boston|austin|chicago|los angeles|denver|toronto|"
@@ -482,6 +528,7 @@ def about_uk(question: str, job_location: str = "") -> bool:
     elsewhere. A job with no location, or a remote one, is taken to be in the UK, where Windrush searches."""
     def elsewhere(text):
         return bool(_ELSEWHERE_RE.search(text) or _US_RE.search(text))
+    question = _EXAMPLES.sub(" ", question)
     if _UK_RE.search(question):
         return True
     if elsewhere(question):
@@ -516,6 +563,13 @@ def _parts(value: str) -> list[str]:
     return [p for p in re.split(r"[,;]|\sat\s", re.sub(r"\([^)]*\)", " ", value)) if _norm(p)]
 
 
+def _runs(parts: list[str]) -> list[str]:
+    """Neighbouring parts together: the institution is "The University of the West of England, Bristol". Each run
+    holds a part of two words or more, so "Bristol" alone never picks an option."""
+    return [", ".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
+            if any(len(_norm(p).split()) >= 2 for p in parts[i:j])]
+
+
 # A degree's level, as a form's options name it ("Bachelor's Degree") and as a degree line does ("BSc (Hons)").
 _LEVELS = (
     (re.compile(r"\bbachelor", re.I), re.compile(r"\b(?:B\.?(?:Sc|A|Eng|Ed|Arch|Mus|Des)\.?|Bachelor)\b", re.I)),
@@ -538,16 +592,43 @@ def _names_option(option: str, cited: list[Fact], options: list[str]) -> bool:
             return True
         if wanted.strip() and wanted in f" {_norm(fact.value)} ":
             return True
-        # Neighbouring parts together too: the institution is "The University of the West of England, Bristol".
-        # Each run holds a part of two words or more, so "Bristol" alone never picks an option.
-        parts = _parts(fact.value)
-        runs = [", ".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
-                if any(len(_norm(p).split()) >= 2 for p in parts[i:j])]
-        if any(pick_option(run, options) == option for run in runs):
+        if any(pick_option(run, options) == option for run in _runs(_parts(fact.value))):
             return True
         if any(level.search(option) and degree.search(fact.value) for level, degree in _LEVELS):
             return True
     return False
+
+
+# "… Please select 'Other (School Not Listed)' if your school is not listed."
+_IF_NOT_LISTED = re.compile(r"\b(?:select|choose|pick)\b.{0,40}?\bother\b.{0,80}?\bif\b.{0,60}?\bnot\s+(?:be\s+)?listed", re.I)
+_UNIVERSITY_WORDS = {"university", "college", "school", "institute", "london", "uk", "united", "kingdom"}
+
+
+def _listed_university(text: str, cited: list[Fact], options: list[str]) -> str | None:
+    """
+    For a question that says to choose "Other" when the university isn't listed, answered by one degree: the option
+    for that degree's university, else the form's own "Other (not listed)". None when that isn't clear: something on
+    the list shares two of the university's telling words, or goes by its initials, without being picked by it, so
+    nothing near a match is ever called unlisted.
+    """
+    if len(cited) != 1 or not re.fullmatch(r"education_\d+", cited[0].id) or not _IF_NOT_LISTED.search(text):
+        return None
+    others = [o for o in options if re.match(r"\W*other\b", o, re.I)]
+    parts = _parts(cited[0].value)[1:]      # the degree itself, then the university, its town and the grade
+    if len(others) != 1 or not parts:
+        return None
+    listed = [o for o in options if o != others[0]]
+    for run in _runs(parts):
+        picked = pick_option(run, listed) if listed else None
+        if picked:
+            return picked
+    words = _option_words(" ".join(parts)) - _UNIVERSITY_WORDS
+    short = {i for run in _runs(parts) for i in _initials(run)}
+    for option in listed:
+        mine = _option_words(option)
+        if len(mine & words) >= min(2, len(words)) or mine & short:
+            return None
+    return others[0]
 
 
 def _says_yes_or_no(answer: str, cited: list[Fact], question: str) -> bool:
@@ -593,7 +674,17 @@ def resolve_fact(question: dict, reading: dict, facts: dict[str, Fact], job_loca
             answer = pick_option(first.value, options)
         return (answer, cited) if answer else None
 
+    if options and question.get("multi") and len(several := _named_options(said, options)) > 1:
+        # Several choices: each must stand on the facts by itself.
+        if not all(_polarity(o) is None and not _NONE_FITS.search(o) and _names_option(o, cited, options)
+                   for o in several):
+            return None
+        return "; ".join(several), cited
+
     if options:
+        university = _listed_university(text, cited, options)
+        if university:
+            return university, cited
         answer = _in_options(said, options)
         if answer is None and said and _polarity(said) is None and _supported(said, cited):
             # What the facts say, in other words than the form's: "The University of the West of England" is
@@ -665,7 +756,15 @@ _READ_SYSTEM = (
     "- When the question asks for more than the facts state (a visa's type and its expiry date, when only the "
     "type is known), or only applies in a case the facts don't show ('If you hold a US visa…'), "
     "fact_ids is [].\n"
-    "- Never choose 'Other' or 'None of the above': no fact states one.\n"
+    "- Never choose 'Other' or 'None of the above': no fact states one. When a question about their university says to "
+    "choose Other if it isn't listed, cite the education fact, with the university's name as the answer: Windrush "
+    "checks the list.\n"
+    "- A wider fact answers a narrower question inside it: someone who holds no security clearance holds no active "
+    "UK clearance; someone who can work in person at the employer's office can come in on the days an office-days "
+    "question names. Never the other way round: a fact about one case says nothing about every case.\n"
+    "- A question marked (choose all that apply) takes every option the facts state: give them joined with '; '.\n"
+    "- A long list of options may be cut to those a fact could name; answer with the fact's own words when none of "
+    "those shown fits.\n"
     "- A declaration or consent (a privacy notice, that the information is accurate, background or reference "
     "checks, criminal convictions, conflicts of interest) is answered only by a saved answer to it, or to the "
     "same consent in other words: a saved consent to their personal data being processed for recruitment "
@@ -681,14 +780,39 @@ def _fact_lines(facts: list[Fact]) -> str:
                      for f in facts)
 
 
-def _question_lines(questions: list[dict]) -> str:
+def _shown_options(options: list[str], facts: list[Fact]) -> list[str]:
+    """A long list's options the model needs to see: those sharing a word, a number or initials with a fact it can
+    see, and the yes / no / other / decline ones. The answer is still checked against the whole list."""
+    if len(options) <= _SHOWN_OPTIONS:
+        return options
+    known: set[str] = set()
+    for fact in facts:
+        if not fact.private:
+            known |= _option_words(fact.value) | set(_initials(fact.value))
+    known -= _UNIVERSITY_WORDS - {"united", "kingdom", "uk"}
+    scored = []
+    for i, option in enumerate(options):
+        words = _option_words(option)
+        overlap = len(words & known) / len(words) if words else 0
+        if _polarity(option) is not None or _NONE_FITS.search(option) or _DECLINE_RE.search(option):
+            overlap = 2
+        if overlap:
+            scored.append((-overlap, i, option))
+    keep = {i for _, i, _ in sorted(scored)[:_SHOWN_OPTIONS]}
+    return [o for i, o in enumerate(options) if i in keep] or options[:20]
+
+
+def _question_lines(questions: list[dict], facts: list[Fact] = ()) -> str:
     lines = []
     for n, q in enumerate(questions, 1):
         line = f"{n}. {q['question']}"
         if q.get("details"):
             line += "\n   the form says with it: " + q["details"]
         if q["options"]:
-            line += "\n   options: " + " | ".join(q["options"])
+            shown = _shown_options(q["options"], list(facts))
+            more = len(q["options"]) - len(shown)
+            line += ("\n   options" + (" (choose all that apply)" if q.get("multi") else "") + ": " + " | ".join(shown)
+                     + (f" (and {more} more, not shown)" if more else ""))
         lines.append(line)
     return "\n".join(lines)
 
@@ -699,7 +823,7 @@ async def _read(questions: list[dict], facts: list[Fact], job: dict) -> dict[int
         system=_READ_SYSTEM,
         user=(f"JOB: {job.get('title', '')} at {job.get('company', '')}, located in: "
               f"{job.get('location') or 'not stated'}\n\nFACTS:\n{_fact_lines(facts)}\n\n"
-              f"QUESTIONS:\n{_question_lines(questions)}"),
+              f"QUESTIONS:\n{_question_lines(questions, facts)}"),
         max_tokens=4000, label="read_questions")
     readings = {}
     for item in (data or {}).get("answers") or []:
@@ -829,15 +953,16 @@ async def draft_answer(question: dict, persona: dict, job: dict, cover_letter: s
 
 def _result(question: dict, kind: str, source: str, answer: str = "", because: str = "",
             bank_id: str = "", flags: list[str] | None = None) -> dict:
-    return {"question": question["question"], "options": question["options"], "kind": kind, "source": source,
-            "answer": answer if source != "needs_you" else "", "because": because, "bank_id": bank_id,
-            "flags": flags or []}
+    result = {"question": question["question"], "options": question["options"], "kind": kind, "source": source,
+              "answer": answer if source != "needs_you" else "", "because": because, "bank_id": bank_id,
+              "flags": flags or []}
+    return {**result, **{k: question[k] for k in ("multi", "required") if k in question}}
 
 
 def _saved_match(question: dict, bank: list[dict], company: str) -> dict | None:
     """The saved answer to this very question, preferring one saved for this employer."""
-    key = question_key(question["question"])
-    matches = [e for e in bank if e.get("question_key") == key and _bank_applies(e, company)]
+    keys = {question_key(question["question"]), question_key(without_company(question["question"], company))}
+    matches = [e for e in bank if e.get("question_key") in keys and _bank_applies(e, company)]
     return max(matches, key=lambda e: bool(e.get("company")), default=None)
 
 
@@ -849,7 +974,25 @@ def _because(facts: list[Fact]) -> str:
     return "; ".join(one(f) for f in facts)
 
 
-async def answer_questions(questions, persona: dict, bank: list[dict], job: dict, cover_letter: str = "") -> list[dict]:
+def history_facts(user_id: str, company: str) -> list[Fact]:
+    """What the application tracker shows about this employer: that they've applied, or interviewed, there before. Only
+    ever a yes: an application made outside Windrush isn't in the tracker, so nothing there never says no."""
+    wanted = _norm(company)
+    before = [a for a in tracker.list_applications(user_id)
+              if wanted and _norm(a.get("company")) == wanted and a.get("status") not in tracker._BEFORE_APPLYING
+              and a.get("status") != "Discarded"]
+    facts = []
+    if before:
+        last = max(str(a.get("date_applied") or a.get("created_at") or "") for a in before)[:7]
+        when = f", last in {last[5:]}/{last[:4]}" if re.fullmatch(r"\d{4}-\d{2}", last) else ""
+        facts.append(Fact("applied_before", f"Has applied to {company} before{when}", "Yes", yes_no=True))
+    if any(a.get("status") in ("Interview", "Offer") for a in before):
+        facts.append(Fact("interviewed_before", f"Has interviewed with {company} before", "Yes", yes_no=True))
+    return facts
+
+
+async def answer_questions(questions, persona: dict, bank: list[dict], job: dict, cover_letter: str = "",
+                           extra_facts: list[Fact] = ()) -> list[dict]:
     """
     Answers for a form's questions, in order: each {question, options, kind ('fact' | 'written'), source (one
     of SOURCES), answer ('' when needs_you), because (what it rests on), bank_id, flags (what the document
@@ -863,7 +1006,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
     for i, q in enumerate(questions):
         entry = _saved_match(q, bank, company)
         if entry:
-            answer = pick_option(entry["answer"], q["options"]) if entry["kind"] == "fact" else entry["answer"]
+            answer = pick_answer(q, entry["answer"]) if entry["kind"] == "fact" else entry["answer"]
             if not answer and q.get("saved_only"):
                 # A searchable list shows only its first results (DV Trading's School: 100 of thousands, "Other"
                 # among them only once typed): the field's own search finds the saved answer, so it goes as saved.
@@ -878,7 +1021,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
     pending = [i for i, r in enumerate(results) if r is None]
     if not pending:
         return results
-    facts = profile_facts(persona) + bank_facts(bank, company)
+    facts = profile_facts(persona) + list(extra_facts) + bank_facts(bank, company)
     by_id = {f.id: f for f in facts}
     readings = await _read([questions[i] for i in pending], facts, job)
 
@@ -887,7 +1030,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
         q, reading = questions[i], readings.get(n)
         if reading is None:
             # Unread (the model call failed): nothing is stated for it.
-            results[i] = _result(q, "fact", "needs_you", because="Windrush couldn't read this question")
+            results[i] = _result(q, "fact", "needs_you", because=UNREAD)
         elif reading["kind"] == "written":
             written.append(i)
         else:
@@ -925,11 +1068,18 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
 
 # ── The answer bank ────────────────────────────────────────────────────────────────────────────
 
-def save(user_id: str, question: str, answer: str, kind: str = "fact", company: str = "") -> dict:
+def save(user_id: str, question: str, answer: str, kind: str = "fact", company: str = "",
+         every_employer: bool = False) -> dict:
     """Save (or replace) the user's answer to a question. It is kept for one employer only when the question
-    or the answer names that employer ("Why do you want to join Acme?"), so other forms never reuse it."""
+    or the answer names that employer ("Why do you want to join Acme?"), so other forms never reuse it — unless the
+    user says the answer goes for every employer (a fact whose answer doesn't name this one): then the question is
+    kept without the name."""
     question = " ".join(str(question or "").split())
     answer = str(answer or "").strip()
+    if every_employer:
+        if kind != "fact" or mentions(company, answer):
+            raise ValueError("a written answer, or one that names the employer, can't go for every employer")
+        question, company = without_company(question, company), ""
     if not question_key(question) or not answer:
         raise ValueError("a question and an answer are both needed")
     if kind not in tracker.ANSWER_KINDS:

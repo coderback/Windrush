@@ -616,6 +616,65 @@ test("an answer given in the live review is put on the form by the agent", async
   api.expectAllMocked();
 });
 
+test("autopilot: the questions holding forms up, and stopping a run", async ({ page }) => {
+  await signIn(page);
+  const ask = "Do you agree to let Acme contact you about other jobs?";
+  const used = "Where have you used Python? Select all that apply.";
+  const job = (id: string, company: string) => ({ id, title: `Engineer ${id}`, company });
+  const saved: object[] = [];
+  let running = false;
+  let stopped = 0;
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/autopilot/runs": [{
+      id: "1", job_id: "j1", job_title: "Engineer 1", company: "Acme", location: "London",
+      job_url: "https://boards.greenhouse.io/acme/jobs/1", outcome: "needs_you", practice: true, fit_score: 90,
+      reasons: [`1 question only you can answer: “${ask}”`], questions: [], notes: "", cv_doc_id: null, letter_doc_id: null,
+      application_id: null, screenshots: [], hold: "questions,unopened", submit_clicked_at: null,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }],
+    "GET /api/autopilot/blockers": [
+      { question: ask, options: ["Yes", "No"], kind: "fact", multi: false, draft: "", company: "", names_employer: true,
+        jobs: [job("1", "Acme"), job("2", "Beta")], unlocks: 2 },
+      { question: used, options: ["Projects", "Study", "Work"], kind: "fact", multi: true, draft: "", company: "Beta",
+        names_employer: false, jobs: [job("2", "Beta")], unlocks: 0 },
+    ],
+    "GET /api/autopilot": () => ({ settings: { enabled: true, live: false, min_fit: 75, daily_cap: 3, skip_optional: false },
+                                   running, step: "Filling in the form", job: "Engineer 1 at Acme", started_at: null,
+                                   sent_last_day: 0, last_run_at: null, next_run_at: null, last: null }),
+    "POST /api/autopilot/run": () => { running = true; return { status: 202, json: { started: true } }; },
+    "POST /api/autopilot/stop": () => { stopped += 1; running = false; return { status: 202, json: { stopping: true } }; },
+    "POST /api/answers": (request) => {
+      saved.push(request.postDataJSON());
+      return { id: `b${saved.length}`, ...request.postDataJSON(), created_at: "", updated_at: "" };
+    },
+  });
+  await page.goto("/autopilot");
+
+  const first = page.getByRole("region", { name: "Answer these first" });
+  await expect(first).toContainText("Asked by Acme, Beta · the last thing 2 forms need");
+  await first.getByLabel(ask).selectOption("No");
+  await first.getByLabel("Use this answer when any employer asks").check();
+  await first.getByRole("button", { name: "Save answer" }).first().click();
+  await expect.poll(() => saved).toEqual([{ question: ask, answer: "No", kind: "fact", company: "Acme", every_employer: true }]);
+
+  // A question that takes several choices is answered with several
+  await first.getByRole("checkbox", { name: "Work" }).check();
+  await first.getByRole("checkbox", { name: "Projects" }).check();
+  await first.getByRole("button", { name: "Save answer" }).click();
+  await expect.poll(() => saved[1]).toEqual({ question: used, answer: "Projects; Work", kind: "fact", company: "Beta" });
+
+  const queue = page.getByRole("tabpanel");
+  await expect(queue).toContainText("Not filled in yet");
+  await expect(queue.getByRole("button", { name: "Fill it in now" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Run now" }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Run now" })).toBeEnabled();
+  expect(stopped).toBe(1);
+  api.expectAllMocked();
+});
+
 test("autopilot: practice runs, the queue, answering a held question and turning on sending", async ({ page }) => {
   await signIn(page);
   const blank = { question: "Do you hold SC clearance?", options: ["Yes", "No"], kind: "fact", source: "needs_you",
@@ -635,12 +694,13 @@ test("autopilot: practice runs, the queue, answering a held question and turning
                                           + "sam@example.com.” Type it in here within 10 minutes and Windrush will "
                                           + "enter it and send the application."] }),
   ];
-  let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3 };
+  let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false };
   const puts: object[] = [];
   const posts: string[] = [];
   const api = await mockApi(page, {
     ...SHELL,
     "GET /api/autopilot/runs": runs,
+    "GET /api/autopilot/blockers": [],
     "GET /api/autopilot": () => ({ settings, running: false, step: "", job: "", started_at: null, sent_last_day: 0,
                                    last_run_at: null, next_run_at: null, last: null }),
     "PUT /api/autopilot/settings": (request) => {

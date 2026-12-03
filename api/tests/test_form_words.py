@@ -17,3 +17,10 @@ def test_a_consent_answer_ticks_or_clears_a_single_checkbox(value, on):
 def test_anything_else_is_neither(value):
     # Left unticked and refused: a single checkbox only takes a clear yes or no.
     assert not form_widgets._YES.search(value) and not form_widgets._NO.search(value)
+
+
+def test_a_label_matches_a_question_only_as_whole_words():
+    assert form_widgets.same_question("Country", "Country *")
+    assert form_widgets.same_question("Notice period", "What is your notice period?")
+    for label, question in (("Age", "What languages do you speak?"), ("City", "Ethnicity"), ("Name", "Username")):
+        assert not form_widgets.same_question(label, question)

@@ -10,7 +10,8 @@ import zipfile
 import pytest
 from conftest import make_job
 
-from app import agent, autopilot, browser_agent, doc_check, doc_render, jobs_db, pdf_generator, tracker
+from app import (agent, answers, autopilot, browser_agent, doc_check, doc_render, form_preview, jobs_db,
+                 pdf_generator, tracker)
 
 JPEG = base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg").decode()
 PERSONA = {"core_info": {"first_name": "Ada", "last_name": "Lovelace"},
@@ -62,6 +63,8 @@ def test_follow_ups_the_answer_before_rules_out_dont_hold_the_form():
         _answer("If applicable, which US state do you reside in?", "needs_you"),
         _answer("How did you hear about DV Trading?", "saved", "LinkedIn"),
         _answer("If other, please explain", "needs_you"),
+        _answer("What year did you graduate?", "profile", "2025"),                                  # IMC's
+        _answer("If your year of graduation is not listed, please specify.", "needs_you"),
     ]
     assert _held(questions) == []
 
@@ -69,6 +72,7 @@ def test_follow_ups_the_answer_before_rules_out_dont_hold_the_form():
 @pytest.mark.parametrize("before, follow_up", [
     (_answer("Will you require sponsorship?", "profile", "Yes"), "If yes, please provide your visa type and expiration date."),
     (_answer("How did you hear about us?", "saved", "Other"), "If other, please explain"),
+    (_answer("University", "saved", "School not listed"), "If your university isn't listed, please specify"),
     (_answer("Have you worked here before?", "needs_you"), "If so, when?"),   # unsure: the question before is unanswered
     (None, "If yes, give details"),                                          # nothing before it
 ])
@@ -152,6 +156,12 @@ class World:
         self.cv_paths: list[str] = []
         self.written: list[str] = []     # the documents written, as "cv" / "letter"
         self.asks_for_codes: dict[str, bool] = {}   # company → whether the run could wait for an emailed code
+        self.previews: dict[str, form_preview.Preview] = {}    # company → its form as its tracker gives it
+        self.previewed: list[str] = []
+        self.asked: list[str] = []       # questions put to the answerer
+        self.answers: dict[str, dict] = {}   # question → its answer, when the bank and profile have one
+        self.while_filling = None        # called with the company while its form is being filled
+        self.answered: dict[str, list[dict]] = {}   # company → what the form's answerer said
 
 
 @pytest.fixture
@@ -190,12 +200,18 @@ def world(db, ollama, monkeypatch):
         assert cover_letter.startswith("Dear Hiring Manager,") and os.path.exists(cover_letter_path)
         form = w.forms[company]
         yield {"action": "Step 1: filling", "done": False}
+        if w.while_filling:
+            await w.while_filling(company)
+        if form.get("asks"):
+            w.answered[company] = await answerer(form["asks"])
         filled = {"ready": True, "error": "", "notes": "Filled it", "questions": form["questions"],
-                  "empty": form["empty"]}
+                  "empty": form["empty"], **form.get("left", {})}
         final = {"action": "Filled in; not sent", "done": True, "submitted": False, "submit_attempted": False,
                  **filled, "form_screenshot": JPEG}
         send = await decide(filled)
         w.decided[company] = send
+        if send and form.get("breaks"):
+            raise RuntimeError("the browser crashed")
         if send:
             final.update(submit_attempted=True, submitted=form["confirm"], submit_detail="Thanks for applying",
                          confirm_screenshot=JPEG, code_asked=form.get("code", ""))
@@ -209,6 +225,20 @@ def world(db, ollama, monkeypatch):
                     final.update(submitted=True, code_asked="")
         yield final
 
+    async def read_many(urls):
+        names = [next(name for name, url in URLS.items() if url == u) for u in urls]
+        w.previewed += names
+        return [w.previews.get(name) for name in names]
+
+    async def answer_questions(questions, persona, bank, job, cover_letter="", extra_facts=()):
+        w.asked += [q["question"] for q in questions]
+        saved = {e["question"]: e["answer"] for e in bank}
+        return [{**_answer(q["question"], "saved", saved[q["question"]]), "options": q.get("options") or []}
+                if q["question"] in saved else w.answers.get(q["question"]) or _answer(q["question"], "needs_you")
+                for q in questions]
+
+    monkeypatch.setattr(form_preview, "read_many", read_many)
+    monkeypatch.setattr(answers, "answer_questions", answer_questions)
     monkeypatch.setattr(agent, "execute_tool", execute_tool)
     monkeypatch.setattr(doc_render, "render_pdf", render_pdf)
     monkeypatch.setattr(jobs_db, "ensure_full_description", ensure_full_description)
@@ -368,10 +398,10 @@ def test_each_job_is_tried_once_but_practice_runs_dont_count_once_live(ada, worl
     _run(ada)                                       # practice: all three filled
     _run(ada)                                       # nothing new
     assert len(world.filled) == 3
-    _run(ada, live=True)                            # live: the practice ones are tried for real
-    assert len(world.filled) == 6
+    _run(ada, live=True)                            # live: the practice ones are tried for real, but for alpha,
+    assert sorted(world.filled[3:]) == ["beta", "gamma"]        # still waiting on the same question
     _run(ada)                                       # and then not again
-    assert len(world.filled) == 6
+    assert len(world.filled) == 5
 
 
 def test_a_live_send_uses_the_documents_the_practice_run_showed(ada, world):
@@ -514,6 +544,333 @@ def test_one_run_at_a_time(ada, world, client_for, monkeypatch):
         assert autopilot.start(ada) is False
     finally:
         autopilot._runs.pop(ada, None)
+
+
+# ── Never sending what it shouldn't ───────────────────────────────────────────
+
+def _only(world, *names):
+    """Leave just these companies' jobs in the feed."""
+    for name in URLS:
+        if name not in names:
+            world.fit[name] = (10, "ok")
+
+
+def test_turning_sending_off_mid_fill_stops_the_send(ada, world):
+    async def turn_off(company):
+        autopilot.save_settings(ada, {"live": False})
+    _only(world, "alpha")
+    world.while_filling = turn_off
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert world.decided == {"alpha": False} and run["outcome"] == "needs_you"
+    assert "Sending was turned off" in run["reasons"][0] and run["hold"] == "off"
+    world.while_filling = None
+    _run(ada, live=True)                                # back on: it goes, with the same documents
+    assert _runs(ada)["alpha"]["outcome"] == "submitted" and len(world.written) == 2
+
+
+def test_a_job_applied_to_by_hand_meanwhile_isnt_sent_again(ada, world):
+    async def apply_by_hand(company):
+        tracker.add_application(ada, {"title": f"Graduate  Engineer {company.upper()}", "company": company}, {}, "", {},
+                                status="Interview")
+    _only(world, "alpha")
+    world.while_filling = apply_by_hand
+    _run(ada, live=True)
+    assert world.decided == {"alpha": False}
+    assert "it's Interview in your applications" in _runs(ada)["alpha"]["reasons"][0]
+    asyncio.run(autopilot.run(ada, _runs(ada)["alpha"]["job_id"]))      # nor when retried
+    assert world.filled == ["alpha"] and "already applied" in autopilot._last[ada]["note"]
+
+
+def test_one_ad_listed_twice_is_one_application(ada, world):
+    jobs_db.add_jobs([make_job(50, "Graduate Engineer Alpha", "alpha", url="https://boards.greenhouse.io/alpha/jobs/99",
+                               description="Python", location="London, England")])
+    URLS["alpha2"] = "https://boards.greenhouse.io/alpha/jobs/99"
+    world.fit["alpha2"], world.forms["alpha2"] = (90, "strong"), world.forms["alpha"]
+    try:
+        _run(ada, live=True, daily_cap=9)
+    finally:
+        del URLS["alpha2"]
+    assert len([c for c in world.filled if c.startswith("alpha")]) == 1
+
+
+def test_a_crash_after_the_click_is_never_recorded_as_not_sent(ada, world):
+    world.forms["alpha"]["breaks"] = True
+    _only(world, "alpha")
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert run["outcome"] == "unconfirmed" and "The submit button was clicked" in run["reasons"][0]
+    assert autopilot.sent_last_day(ada) == 1
+    _run(ada)
+    assert world.filled == ["alpha"]                    # and it isn't sent a second time
+
+
+def test_dismissing_a_run_that_may_have_gone_keeps_it_counted_and_unsendable(ada, world, client_for):
+    world.forms["alpha"]["confirm"] = False
+    _only(world, "alpha")
+    _run(ada, live=True, daily_cap=1)
+    run = _runs(ada)["alpha"]
+    client = client_for(ada)
+    assert client.post(f"/autopilot/runs/{run['id']}/dismiss").status_code == 200
+    assert autopilot.sent_last_day(ada) == 1
+    reply = client.post(f"/autopilot/runs/{run['id']}/retry")
+    assert reply.status_code == 400 and "may have gone through" in reply.json()["detail"]
+
+
+def test_a_restart_mid_send_leaves_it_to_check_not_to_retry(ada, world):
+    run_id = tracker.start_autopilot_run(ada, {"id": "j1", "title": "T", "company": "C"})
+    tracker.update_autopilot_run(run_id, user_id=ada, outcome="unconfirmed", submit_clicked_at=autopilot._clicked_now())
+    tracker.finish_stale_autopilot_runs()
+    assert tracker.get_autopilot_run(ada, run_id)["outcome"] == "unconfirmed"
+
+
+def test_stopping_a_run_sends_nothing_and_says_so(ada, world):
+    async def main():
+        reached = asyncio.Event()
+
+        async def hang(company):
+            reached.set()
+            await asyncio.sleep(60)
+        world.while_filling = hang
+        assert autopilot.stop(ada) is False
+        assert autopilot.start(ada)
+        task = autopilot._runs[ada].task
+        await asyncio.wait_for(reached.wait(), 10)
+        assert autopilot.stop(ada) and autopilot.status(ada)["stopping"]
+        await asyncio.wait_for(task, 10)
+    _only(world, "alpha")
+    autopilot.save_settings(ada, {"live": True})
+    asyncio.run(main())
+    run = _runs(ada)["alpha"]
+    assert run["outcome"] == "failed" and "You stopped autopilot" in run["reasons"][0]
+    assert world.decided == {} and ada not in autopilot._runs and autopilot._last[ada]["note"] == "You stopped this run."
+
+
+def test_the_stop_endpoint(ada, world, client_for):
+    assert client_for(ada).post("/autopilot/stop").status_code == 409
+
+
+# ── Which jobs it takes ───────────────────────────────────────────────────────
+
+def test_jobs_far_down_the_feed_are_reached(ada, world, monkeypatch):
+    # 60 feed jobs were looked at, most of them not on a supported tracker: 10 of 269 were ever in reach.
+    seen = {}
+
+    def get_jobs(**kwargs):
+        seen.update(kwargs)
+        others = [{"id": f"x{i}", "title": f"Job {i}", "company": "X", "url": f"https://www.adzuna.co.uk/{i}"}
+                  for i in range(500)]
+        return (others + [jobs_db.get_job(str(r)) for r in ids])[:kwargs["limit"]], False
+    ids = [j["id"] for j in jobs_db.get_jobs(limit=50)[0]]
+    monkeypatch.setattr(jobs_db, "get_jobs", get_jobs)
+    _run(ada)
+    assert sorted(world.filled) == ["alpha", "beta", "gamma"]
+
+
+def test_it_keeps_scoring_past_a_batch_of_stretches(ada, world, monkeypatch):
+    monkeypatch.setattr(autopilot, "_SCORE_PER_RUN", 1)
+    world.fit["alpha"] = world.fit["beta"] = (95, "reach")
+    _run(ada)
+    assert world.filled == ["gamma"]
+
+
+def test_employers_to_avoid_and_senior_roles_are_passed_over_without_scoring(ada, world):
+    tracker.update_user_persona(ada, {**PERSONA, "preferences": {**PERSONA["preferences"], "companies_to_avoid": ["Beta"]}})
+    assert autopilot._passed_over({"company": "beta"}, tracker.get_user_persona(ada))
+    _run(ada)
+    assert "beta" not in world.filled and "beta" not in _runs(ada)
+    junior = {"education": [{"degree": "BSc", "is_currently_enrolled": True}]}
+    assert agent.career_stage(junior) == "junior"
+    assert autopilot._passed_over({"company": "A", "level": "senior"}, junior)
+    assert autopilot._passed_over({"company": "A", "level": "mid", "years_min": 5}, junior)
+    assert not autopilot._passed_over({"company": "A", "level": "mid", "years_min": 2}, junior)
+    assert not autopilot._passed_over({"company": "A", "level": "mid", "years_min": None}, junior)
+
+
+def test_lowering_the_threshold_brings_back_jobs_it_had_skipped(ada, world):
+    world.fit = {name: (70, "ok") for name in URLS} | {"beta": (70, "reach")}
+    _run(ada)
+    assert world.filled == []
+    _run(ada, min_fit=65)
+    assert sorted(world.filled) == ["alpha", "gamma"]       # a stretch stays skipped
+
+
+def test_a_changed_profile_has_skipped_jobs_scored_again(ada, world):
+    world.fit = {name: (40, "ok") for name in URLS}
+    _run(ada)
+    world.fit = {name: (90, "ok") for name in URLS}
+    _run(ada)
+    assert world.filled == []                                # nothing changed: not scored again
+    tracker.update_user_persona(ada, {**PERSONA, "summary": "Now with Rust"})
+    _run(ada)
+    assert sorted(world.filled) == ["alpha", "beta", "gamma"]
+
+
+def test_a_try_that_broke_is_tried_again_after_a_rest_and_not_for_ever(ada, world, monkeypatch):
+    _only(world, "alpha")
+
+    async def crash(company):
+        raise RuntimeError("Chrome went away")
+    world.while_filling = crash
+    _run(ada)
+    _run(ada)
+    assert world.filled == ["alpha"]                         # not straight away
+    monkeypatch.setattr(autopilot, "_RETRY_AFTER", autopilot.timedelta(0))
+    for _ in range(4):
+        _run(ada)
+    assert world.filled == ["alpha"] * autopilot._MAX_TRIES
+
+
+def test_a_form_the_daily_limit_held_goes_first_next_time(ada, world, monkeypatch):
+    _only(world, "alpha")
+    monkeypatch.setattr(autopilot, "sent_last_day", lambda uid: 3 if world.filled else 0)
+    _run(ada, live=True)
+    assert _runs(ada)["alpha"]["hold"] == "cap"
+    monkeypatch.setattr(autopilot, "sent_last_day", lambda uid: 0)
+    _run(ada)
+    assert _runs(ada)["alpha"]["outcome"] == "submitted"
+
+
+def test_a_retry_goes_ahead_when_its_fit_cant_be_scored(ada, world, monkeypatch):
+    job_id = jobs_db.get_jobs(limit=50)[0]
+    job_id = next(j["id"] for j in job_id if j["company"] == "alpha")
+
+    async def no_scores(jobs, persona):
+        return {}
+    monkeypatch.setattr(autopilot, "_fit_scores", no_scores)
+    asyncio.run(autopilot.run(ada, job_id))
+    assert world.filled == ["alpha"]
+
+
+# ── Reading the form first ────────────────────────────────────────────────────
+
+CLEARANCE = "Do you currently hold an active UK security clearance?"
+RIGHT = "Do you have the right to work in the UK?"
+
+
+def _preview(*questions, required=True):
+    return form_preview.Preview(open=True, questions=[{"question": q, "options": ["Yes", "No"], "required": required}
+                                                      for q in questions])
+
+
+def test_a_closed_job_is_dropped_before_anything_is_written(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = form_preview.Preview(open=False)
+    result = _run(ada)
+    assert world.filled == [] and world.written == [] and result["counts"]["closed"] == 1
+    assert "alpha" not in {j["company"] for j in jobs_db.get_jobs(limit=50)[0]}      # gone from the feed too
+
+
+def test_a_form_only_the_user_can_answer_is_parked_unopened_and_carries_on_once_answered(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = _preview(RIGHT, CLEARANCE)
+    world.answers[RIGHT] = CLEAN
+    result = _run(ada)
+    run = _runs(ada)["alpha"]
+    assert world.filled == [] and world.written == [] and result["counts"]["parked"] == 1
+    assert run["outcome"] == "needs_you" and CLEARANCE in run["reasons"][0] and run["hold"] == "questions,unopened"
+    assert [q["source"] for q in run["questions"]] == ["profile", "needs_you"]
+
+    world.asked.clear()
+    _run(ada)
+    assert world.filled == [] and world.asked == []          # nothing new: not even asked again
+    answers.save(ada, CLEARANCE, "No")
+    _run(ada)
+    assert world.filled == ["alpha"] and _runs(ada)["alpha"]["outcome"] == "ready"
+
+
+def test_a_held_form_whose_answers_changed_but_still_lacks_one_stays_parked(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = _preview(CLEARANCE, "Have you worked here before?")
+    _run(ada)
+    answers.save(ada, CLEARANCE, "No")
+    _run(ada)
+    run = _runs(ada)["alpha"]
+    assert world.filled == [] and "1 question only you can answer" in run["reasons"][0]
+    assert "worked here before" in run["reasons"][0]
+    assert {q["question"]: q["answer"] for q in run["questions"]}[CLEARANCE] == "No"
+
+
+def test_the_form_gets_the_answers_the_preview_got(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = _preview(RIGHT)
+    world.answers[RIGHT] = CLEAN
+    world.forms["alpha"]["asks"] = [{"question": RIGHT, "options": ["Yes", "No"]}, {"question": "Notice period?"}]
+    _run(ada)
+    assert world.asked == [RIGHT, "Notice period?"]          # asked once, though the form asked it again
+    assert [a["answer"] for a in world.answered["alpha"]] == ["Yes", ""]
+
+
+def test_a_previewed_answer_the_form_doesnt_offer_is_asked_afresh():
+    cached = {answers.question_key(RIGHT): CLEAN}
+    assert autopilot._from_preview(cached, {"question": RIGHT, "options": ["Yes", "No"]})["answer"] == "Yes"
+    assert autopilot._from_preview(cached, {"question": RIGHT, "options": ["Yes, I do", "No"]}) is None
+    assert autopilot._from_preview(cached, {"question": RIGHT, "options": ["Yes"], "saved_only": True}) is None
+    assert autopilot._from_preview(cached, {"question": "Another?", "options": []}) is None
+
+
+def test_the_users_own_retry_fills_the_form_whatever_it_asks(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = _preview(CLEARANCE)
+    _run(ada)
+    asyncio.run(autopilot.run(ada, _runs(ada)["alpha"]["job_id"]))
+    assert world.filled == ["alpha"]
+
+
+def test_when_the_previews_questions_cant_be_read_the_form_is_filled(ada, world):
+    _only(world, "alpha")
+    world.previews["alpha"] = _preview(CLEARANCE)
+    world.answers[CLEARANCE] = {**_answer(CLEARANCE, "needs_you"), "because": answers.UNREAD}
+    _run(ada)
+    assert world.filled == ["alpha"]
+
+
+def test_an_optional_question_holds_unless_the_user_says_to_leave_it_blank():
+    optional = {**_answer("Anything you'd like to tell us?", "needs_you"), "required": False}
+    unknown = _answer("Do you hold SC clearance?", "needs_you")
+    filled = {"ready": True, "error": "", "questions": [optional], "empty": []}
+    assert autopilot.hold_reasons(filled, []) and autopilot.hold_reasons(filled, [], skip_optional=True) == []
+    # Not known to be optional: it holds either way.
+    assert autopilot.hold_reasons({**filled, "questions": [unknown]}, [], skip_optional=True)
+
+
+def test_blockers_lists_the_answers_that_would_free_the_most(ada, world, client_for):
+    contact = "Do you agree to let {} contact you about other jobs?"
+    for name in ("alpha", "beta"):
+        world.previews[name] = _preview(contact.format(name))
+    world.previews["gamma"] = _preview(CLEARANCE, "Have you worked here before?")
+    _run(ada)
+    listed = client_for(ada).get("/autopilot/blockers").json()
+    assert [(b["unlocks"], len(b["jobs"])) for b in listed] == [(2, 2), (0, 1), (0, 1)]
+    assert listed[0]["names_employer"] and listed[0]["company"] == ""
+    saved = client_for(ada).post("/answers", json={"question": listed[0]["question"], "answer": "Yes",
+                                                   "company": listed[0]["jobs"][0]["company"], "every_employer": True}).json()
+    assert saved["company"] == "" and autopilot._nudged[ada]
+    left = client_for(ada).get("/autopilot/blockers").json()
+    assert [b["question"] for b in left] == sorted([CLEARANCE, "Have you worked here before?"])     # answered: gone
+
+
+def test_a_scheduled_user_is_picked_up_soon_after_answering(ada, world, monkeypatch):
+    started = []
+    monkeypatch.setattr(autopilot, "start", lambda uid: started.append(uid))
+    monkeypatch.setattr(autopilot, "_TICK_S", 0.01)
+    monkeypatch.setattr(autopilot, "_NUDGE_AFTER_S", 0)
+
+    async def ticks():
+        task = asyncio.create_task(autopilot.keep_running())
+        await asyncio.sleep(0.1)
+        task.cancel()
+    world.previews["alpha"] = _preview(CLEARANCE)
+    _run(ada)                                                # just ran: not due for six hours
+    autopilot.nudge(ada)
+    asyncio.run(ticks())
+    assert started == []                                     # not scheduled: the user presses Run now
+    autopilot.save_settings(ada, {"enabled": True})
+    asyncio.run(ticks())
+    assert started == []
+    autopilot.nudge(ada)
+    asyncio.run(ticks())
+    assert set(started) == {ada}
 
 
 def test_a_restart_finishes_runs_left_running(ada, world):
