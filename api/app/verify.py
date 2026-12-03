@@ -63,6 +63,24 @@ def plain_answer(question: str, persona: dict, about_uk: bool) -> tuple[str, boo
     return None
 
 
+_UNIVERSITY = r"(?:university|college|school)"
+# "Studying" alone may be for a professional exam, and "student" may be a discount or a visa.
+_STUDYING = re.compile(
+    r"\b(?:currently|presently|still)\b.{0,30}?(?:\bin\s+(?:full[- ]?time\s+)?education\b|"
+    rf"\bstudying(?:\s+(?:full[- ]?time|at\s+(?:a\s+)?{_UNIVERSITY}|(?:for|towards)\s+(?:a|your)\s+degree)\b|\W*$)|"
+    r"\ba\s+(?:full[- ]?time\s+|university\s+)?student(?:\s+(?:at|of|in)\b|\W*$)|"
+    rf"\benrol\w*\b.{{0,30}}?\b(?:{_UNIVERSITY}|degree|full[- ]?time\s+education)\b)|"
+    r"\bare\s+you\s+(?:in\s+full[- ]?time\s+education\b|a\s+(?:current|full[- ]?time)\s+student(?:\s+(?:at|of|in)\b|\W*$))", re.I)
+# Not just that: an alternative ("a student or a recent graduate"), or about a visa or work.
+_NOT_JUST_STUDYING = re.compile(r"\bor\b|/|\bvisas?\b|permit|sponsor|graduat|complet|finish|\bwork|employ|\bunless\b|\bexcept\b", re.I)
+
+
+def asks_if_studying(question: str) -> bool:
+    """Whether a question asks just if they're studying now, so that someone who has finished says no."""
+    return bool(_STUDYING.search(question)) and not (
+        _NOT_JUST_STUDYING.search(question) or _TURNED.search(question) or _MORE.search(question))
+
+
 def contradiction(question: str, answer: str, polarity: bool | None, persona: dict, about_uk: bool) -> str:
     """Why a yes or no contradicts what the profile states outright about working in the UK, or ''. Only for questions
     that ask just that: anything narrower ("permanently, without a visa") isn't settled by it."""

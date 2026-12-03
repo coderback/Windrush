@@ -1077,10 +1077,12 @@ def _left_blank(question: dict, kind: str, because: str) -> dict:
 # A follow-up a form shows whatever was answered just before it: "If yes, ..." after a No, "If other, ..." when Other
 # wasn't chosen, "If applicable, ...". Left blank, it isn't something the user still has to answer; a form that
 # requires it anyway lists it among the required fields still empty, which holds the form on its own.
-_AFTER_IF_YES = re.compile(r"^\W*if\s+(?:yes|so)\b", re.I)
-_AFTER_IF_OTHER = re.compile(r"^\W*if\s+(?:other|you\s+(?:selected|chose|answered)\s+['\"“]?other)\b", re.I)
+_YOU_SAID = r"you(?:\s+have|['’]ve)?\s+(?:selected|chose|chosen|answered|ticked|said)\s+['\"“‘]?"
+_AFTER_IF_YES = re.compile(rf"^\W*if\s+(?:so|(?:{_YOU_SAID})?yes)\b", re.I)
+_AFTER_IF_OTHER = re.compile(rf"^\W*if\s+(?:{_YOU_SAID})?other\b", re.I)
 _AFTER_IF_APPLICABLE = re.compile(r"^\W*if\s+applicable\b", re.I)
 _AFTER_IF_NOT_LISTED = re.compile(r"^\W*if\b[^,?.]{0,80}\b(?:not|isn['’]?t)\s+listed\b", re.I)
+_IF_DIFFERENT = re.compile(r"^\W*if\s+different\b|\(\s*if\s+(?:it\s+is\s+|it['’]s\s+)?different\b[^)]*\)\W*$", re.I)
 _CHOSE_OTHER = re.compile(r"^\W*(?:other\b|.{0,40}\bnot\s+listed\b|none\s+of\b)", re.I)
 
 
@@ -1104,9 +1106,28 @@ def ruled_out(questions: list[dict], i: int) -> bool:
     return questions[i].get("required") is not True and not follow_up_applies(questions, i)
 
 
+def spare(questions: list[dict], i: int) -> bool:
+    """Whether question i is one the form doesn't require, asked only in a case nothing says is theirs, with nothing to
+    put in it: "Legal Name (if different than above)", or "If you selected Other" after a plain field, which isn't
+    among the questions. One with an answer, or an answer that wasn't trusted, isn't."""
+    q = questions[i]
+    if q.get("required") is not False or q.get("answer") or q.get("suggestion"):
+        return False
+    text = q.get("question") or ""
+    return bool(_IF_DIFFERENT.search(text) or i == 0 and (_AFTER_IF_OTHER.match(text) or _AFTER_IF_NOT_LISTED.match(text)))
+
+
 def left_out(question: dict, before: dict | None = None) -> dict:
     said = f"you answered “{before['answer'][:60]}” to “{before['question'][:80]}”" if before and before.get("answer") else ""
     return _left_blank(question, question.get("kind") or "fact", f"Doesn't apply: {said}" if said else "A follow-up that doesn't apply")
+
+
+def passed_over(questions: list[dict], i: int) -> dict:
+    """The result for question i, which is ruled_out or spare: left blank, and why."""
+    if ruled_out(questions, i):
+        return left_out(questions[i], questions[i - 1] if i else None)
+    return _left_blank(questions[i], questions[i].get("kind") or "fact",
+                       "Optional, and only for a case that nothing you've saved says is yours: left blank")
 
 
 # Wording that leans on the question before it: "If so, …", "from the cities above", "your answer to the above question".
@@ -1133,8 +1154,8 @@ def presentable(questions: list[dict]) -> list[dict]:
             q["partial"] = True
         out.append(q)
     for i, q in enumerate(out):
-        if q.get("source") == "needs_you" and not q.get("leave_blank") and ruled_out(out, i):
-            out[i] = {**q, **left_out(q, out[i - 1] if i else None)}
+        if q.get("source") == "needs_you" and not q.get("leave_blank") and (ruled_out(out, i) or spare(out, i)):
+            out[i] = {**q, **passed_over(out, i)}
     return add_context(out)
 
 
@@ -1223,12 +1244,16 @@ def _stated(question: dict, persona: dict, job: dict) -> dict | None:
     """The answer to a question that asks just what the profile states outright (verify.plain_answer), without the model:
     a yes or no on the form's own options, or on a question that takes one."""
     options, text = question["options"], f"{question['question']} {question.get('details') or ''}"
+    facts = {f.id: f for f in profile_facts(persona)}
     plain = verify.plain_answer(text, persona, about_uk(question["question"], job.get("location", "")))
+    # Finished studying says no to still doing so. Still at it doesn't say how ("full-time"): that's read as usual.
+    if not plain and "graduated" in facts and facts["graduated"].value == "Yes" and verify.asks_if_studying(text):
+        plain = "graduated", False
     if not plain or (not options and _ASKS_FOR_CONTENT.search(question["question"])):
         return None
     said = "Yes" if plain[1] else "No"
     answer = pick_option(said, options)
-    fact = next((f for f in profile_facts(persona) if f.id == plain[0]), None)
+    fact = facts.get(plain[0])
     if not answer or not fact or _polarity(answer) is not plain[1]:
         return None
     return {**_result(question, "fact", "profile", answer, _because([fact])), "checked": True}
@@ -1373,8 +1398,8 @@ async def _checked(questions: list[dict], results: list[dict], inferred: dict[in
         if why:
             doubt(i, why)
     for i, r in enumerate(results):
-        if r["kind"] == "fact" and not r.get("leave_blank") and ruled_out(results, i):
-            results[i] = left_out(r, results[i - 1] if i else None)
+        if r["kind"] == "fact" and not r.get("leave_blank") and (ruled_out(results, i) or spare(results, i)):
+            results[i] = passed_over(results, i)
 
     for i in inferred:
         if verify.stated(questions[i]["question"], _polarity(results[i]["answer"]), persona,

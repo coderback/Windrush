@@ -136,7 +136,7 @@ def open_questions(questions: list[dict], skip_optional: bool = False) -> tuple[
     a blank the form itself doesn't require."""
     unanswered = [(i, q) for i, q in enumerate(questions) if q.get("source") == "needs_you" or not q.get("answer")]
     blank = [q for i, q in unanswered if answers.follow_up_applies(questions, i)
-             and not (skip_optional and q.get("required") is False)
+             and not answers.spare(questions, i) and not (skip_optional and q.get("required") is False)
              and not (q.get("leave_blank") and q.get("required") is not True)]
     left_out = [q for _, q in unanswered if q not in blank]
     drafted = [q for q in questions if q not in blank and q.get("source") == "drafted"]

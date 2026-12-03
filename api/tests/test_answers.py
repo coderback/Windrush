@@ -985,3 +985,65 @@ def test_a_follow_up_that_doesnt_apply_is_never_drafted(model, before, follow_up
     got = alone(([VISA_TYPE] if before else []) + [follow_up], bank=bank)[-1]
     assert (got["source"], got.get("leave_blank")) == (source, blank)
     assert ("write_answer" in [label for label, _ in fake.seen]) is (source == "drafted")
+
+
+STUDYING = {"question": "Are you currently in full-time education?", "options": ["Yes", "No"], "required": True}     # ElevenLabs'
+
+
+@pytest.mark.parametrize("change, source, answer", [
+    ({"end_date": "06/2025"}, "profile", "No"),
+    ({"end_date": "Present", "is_currently_enrolled": True}, "needs_you", ""),       # doesn't say full-time
+    ({"end_date": ""}, "needs_you", ""),                                             # doesn't say it's over
+])
+def test_someone_who_has_finished_isnt_in_education(model, change, source, answer):
+    fake = model(read={STUDYING["question"]: fact()})
+    persona = {**PERSONA, "education": [{"institution": "Northfield University", "degree": "BSc", **change}]}
+    got = asyncio.run(answers.answer_questions([STUDYING], persona, [], JOB, unattended={}))[0]
+    assert (got["source"], got["answer"]) == (source, answer)
+    assert bool(got.get("checked")) is (source == "profile")
+    assert (fake.seen == []) is (source == "profile")                                # settled without the model
+
+
+LEGAL = {"question": "Legal Name (if different than above)", "required": False}       # Cloudflare's
+SELECTED = {"question": 'If you selected "Other" please specify', "required": False}  # ION's, after a plain field
+
+
+@pytest.mark.parametrize("question, spare", [
+    (LEGAL, True), (SELECTED, True), ({**SELECTED, "question": "If not listed, please give its name"}, True),
+    ({**LEGAL, "required": True}, False), ({**SELECTED, "required": True}, False),
+    ({"question": LEGAL["question"]}, False),                                         # not known to be optional
+    ({**LEGAL, "answer": "Alex Doe"}, False), ({**LEGAL, "suggestion": "Alex Doe"}, False),
+    ({"question": "Legal Name", "required": False}, False),
+    ({"question": "What would you do differently (if different from today)?", "required": True}, False),
+])
+def test_an_optional_field_for_a_case_nothing_says_is_theirs_is_spare(question, spare):
+    assert answers.spare([question], 0) is spare
+
+
+def test_after_a_question_it_follows_it_goes_by_its_answer():
+    before = {"question": "Degree type", "answer": "Other"}
+    assert not answers.spare([before, SELECTED], 1) and answers.follow_up_applies([before, SELECTED], 1)
+    assert not answers.follow_up_applies([{**before, "answer": "BSc"}, SELECTED], 1)
+    yes = {"question": "If you have answered yes, please provide their full names:", "required": False}      # Starling's
+    assert not answers.follow_up_applies([{"question": "Any to declare?", "answer": "No"}, yes], 1)
+    assert answers.follow_up_applies([{"question": "Any to declare?", "answer": "Yes"}, yes], 1)
+    assert answers.follow_up_applies([{"question": "Any to declare?", "answer": ""}, yes], 1)
+
+
+def test_a_spare_field_is_left_blank(model):
+    model(read={LEGAL["question"]: fact()})
+    got = asyncio.run(answers.answer_questions([LEGAL], PERSONA, [], JOB, unattended={}))[0]
+    assert got["leave_blank"] and not got["answer"] and got["because"].startswith("Optional")
+
+
+def test_a_spare_field_they_have_an_answer_to_keeps_it(model):
+    model()
+    bank = [{"id": "b", "question": LEGAL["question"], "question_key": answers.question_key(LEGAL["question"]),
+             "answer": "Alex Doe", "kind": "fact", "company": ""}]
+    got = asyncio.run(answers.answer_questions([LEGAL], PERSONA, bank, JOB, unattended={}))[0]
+    assert (got["source"], got["answer"]) == ("saved", "Alex Doe")
+
+
+def test_a_stored_spare_field_is_shown_as_left_blank():
+    stored = {**LEGAL, "options": [], "kind": "fact", "source": "needs_you", "answer": "", "because": ""}
+    assert answers.presentable([stored])[0]["leave_blank"]
