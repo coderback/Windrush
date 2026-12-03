@@ -996,6 +996,41 @@ def _left_blank(question: dict, kind: str, because: str) -> dict:
     return {**_result(question, kind, "needs_you", because=because), "leave_blank": True}
 
 
+# A follow-up a form shows whatever was answered just before it: "If yes, ..." after a No, "If other, ..." when Other
+# wasn't chosen, "If applicable, ...". Left blank, it isn't something the user still has to answer; a form that
+# requires it anyway lists it among the required fields still empty, which holds the form on its own.
+_AFTER_IF_YES = re.compile(r"^\W*if\s+(?:yes|so)\b", re.I)
+_AFTER_IF_OTHER = re.compile(r"^\W*if\s+(?:other|you\s+(?:selected|chose|answered)\s+['\"“]?other)\b", re.I)
+_AFTER_IF_APPLICABLE = re.compile(r"^\W*if\s+applicable\b", re.I)
+_AFTER_IF_NOT_LISTED = re.compile(r"^\W*if\b[^,?.]{0,80}\b(?:not|isn['’]?t)\s+listed\b", re.I)
+_CHOSE_OTHER = re.compile(r"^\W*(?:other\b|.{0,40}\bnot\s+listed\b|none\s+of\b)", re.I)
+
+
+def follow_up_applies(questions: list[dict], i: int) -> bool:
+    """Whether question i, left blank, still needs the user: False for a follow-up whose condition the question
+    asked just before it rules out. Unsure counts as applying."""
+    text = questions[i].get("question") or ""
+    if _AFTER_IF_APPLICABLE.match(text):
+        return False
+    before = (questions[i - 1].get("answer") or "").strip() if i > 0 else None
+    if _AFTER_IF_YES.match(text):
+        return before is None or _polarity(before) is not False
+    if _AFTER_IF_OTHER.match(text) or _AFTER_IF_NOT_LISTED.match(text):
+        return before is None or bool(_CHOSE_OTHER.match(before))
+    return True
+
+
+def ruled_out(questions: list[dict], i: int) -> bool:
+    """Whether question i is an open-ended follow-up the form doesn't require and the answer before it rules out: there
+    is nothing to write, and what's drafted for it mustn't go out."""
+    q = questions[i]
+    return q.get("required") is not True and not q.get("options") and not follow_up_applies(questions, i)
+
+
+def left_out(question: dict) -> dict:
+    return _left_blank({**question, "options": []}, "written", "A follow-up that doesn't apply: left blank")
+
+
 async def _read_again(questions: list[dict], blanks: list[int], facts: list[Fact], by_id: dict[str, Fact],
                       job: dict) -> dict[int, tuple[str, list[Fact]]]:
     """Second thoughts on facts the first reading found nothing for: one missed reading would hold a form. An answer
@@ -1150,6 +1185,11 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
             if ruled:
                 results[i] = _result(questions[i], "fact", "saved", *ruled) if ruled[0] \
                     else _left_blank(questions[i], "fact", ruled[1])
+        so_far = [{**q, "answer": (r or {}).get("answer", "")} for q, r in zip(questions, results)]
+        for i in written:
+            if ruled_out(so_far, i):
+                results[i] = left_out(questions[i])
+        written = [i for i in written if results[i] is None]
         for n, entry in (await _same_written([questions[i] for i in written], bank, company)).items():
             results[written[n]] = _approved(questions[written[n]], entry)
         written = [i for i in written if results[i] is None]

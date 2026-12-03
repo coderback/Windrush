@@ -129,37 +129,13 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-# A follow-up a form shows whatever was answered just before it: "If yes, ..." after a No, "If other, ..." when Other
-# wasn't chosen, "If applicable, ...". Left blank, it isn't something the user still has to answer; a form that
-# requires it anyway lists it among the required fields still empty, which holds the form on its own.
-_IF_YES = re.compile(r"^\W*if\s+(?:yes|so)\b", re.I)
-_IF_OTHER = re.compile(r"^\W*if\s+(?:other|you\s+(?:selected|chose|answered)\s+['\"“]?other)\b", re.I)
-_IF_APPLICABLE = re.compile(r"^\W*if\s+applicable\b", re.I)
-_IF_NOT_LISTED = re.compile(r"^\W*if\b[^,?.]{0,80}\b(?:not|isn['’]?t)\s+listed\b", re.I)
-_OTHER = re.compile(r"^\W*(?:other\b|.{0,40}\bnot\s+listed\b|none\s+of\b)", re.I)
-
-
-def _follow_up_applies(questions: list[dict], i: int) -> bool:
-    """Whether question i, left blank, still needs the user: False for a follow-up whose condition the question
-    asked just before it rules out. Unsure counts as applying."""
-    text = questions[i].get("question") or ""
-    if _IF_APPLICABLE.match(text):
-        return False
-    before = (questions[i - 1].get("answer") or "").strip() if i > 0 else None
-    if _IF_YES.match(text):
-        return before is None or answers._polarity(before) is not False
-    if _IF_OTHER.match(text) or _IF_NOT_LISTED.match(text):
-        return before is None or bool(_OTHER.match(before))
-    return True
-
-
 def open_questions(questions: list[dict], skip_optional: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """A form's questions that still need the user, as (blank, drafted, other): ones with no answer, written ones
     drafted for this job and unread, and answers that came from neither the answer bank nor the profile. A follow-up
     that doesn't apply needs nobody, nor does one deliberately left blank (leave_blank); with skip_optional, neither does
     a blank the form itself doesn't require."""
     unanswered = [(i, q) for i, q in enumerate(questions) if q.get("source") == "needs_you" or not q.get("answer")]
-    blank = [q for i, q in unanswered if _follow_up_applies(questions, i)
+    blank = [q for i, q in unanswered if answers.follow_up_applies(questions, i)
              and not (skip_optional and q.get("required") is False)
              and not (q.get("leave_blank") and q.get("required") is not True)]
     left_out = [q for _, q in unanswered if q not in blank]
@@ -470,6 +446,9 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
             got = by_key.get(answers.question_key(q["question"]))
             if got and (got["answer"] or got.get("leave_blank")):
                 q.update(got)
+    for i, q in enumerate(questions):
+        if q.get("source") == "drafted" and answers.ruled_out(questions, i):
+            q.update(answers.left_out(q))
     reasons = hold_reasons({"ready": True, "questions": questions}, [], skip_optional)
     if reasons:
         kept = [r for r in row["reasons"] if "only you can answer" not in r and "you haven't read" not in r
@@ -545,6 +524,8 @@ async def _preflight(user_id: str, job: dict, persona: dict, preview: form_previ
 def _from_preview(cached: dict[str, dict], question: dict) -> dict | None:
     """The answer the preview got for a question the form is now asking, when it still fits what the form shows."""
     got = None if question.get("saved_only") else cached.get(answers.question_key(question.get("question", "")))
+    if got and got.get("leave_blank") and not got["options"] and not question.get("options") and question.get("required") is not True:
+        return got      # a follow-up is ruled out by the question before it, which may not be asked with it again
     if not got or not got["answer"] or got["source"] == "needs_you":
         return None
     options = [" ".join(str(o).split()) for o in question.get("options") or []]
@@ -1039,7 +1020,8 @@ def blockers(user_id: str) -> list[dict]:
         # One answered since is waiting on autopilot's next run, not on the user.
         waiting = [q for q in blank + drafted + other
                    if not answers._saved_match(q, bank, row["company"]) and standing.settle(q, cfg["rules"]) is None
-                   and not (q in blank and standing.settle_equality(q, cfg["rules"])) and not standing.catch_all(q)]
+                   and not (q in blank and standing.settle_equality(q, cfg["rules"])) and not standing.catch_all(q)
+                   and not (q in drafted and answers.ruled_out(row["questions"], row["questions"].index(q)))]
         others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code"}
         for q in waiting:
             general = answers.without_company(q["question"], row["company"])
