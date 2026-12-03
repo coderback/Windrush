@@ -305,6 +305,7 @@ def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpress
 
     from app import verify
     visa, office = "Do you require UK Visa Sponsorship?", "Are you comfortable with this arrangement?"
+    contact, used = "Do you agree to allow Acme to contact you about job opportunities for up to 2 years?", "Which have you used?"
 
     async def run():
         session = BrowserSession(browser_profile=ba._browser_profile())
@@ -313,7 +314,7 @@ def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpress
             await session.navigate_to(f"{site}/ashby.html")
             await asyncio.sleep(1.0)
             await session.get_browser_state_summary(include_screenshot=False)
-            assert set(await ba._empty_required_fields(session)) == {"Name", visa, "Acknowledge & Confirm"}
+            assert set(await ba._empty_required_fields(session)) == {"Name", visa, "Acknowledge & Confirm", used}
             assert await form_widgets.filled_fields(session) == []
 
             field = await form_widgets.find_by_label(session, visa)
@@ -331,17 +332,29 @@ def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpress
             box = await form_widgets.find_by_label(session, "Acknowledge & Confirm")
             assert (await form_widgets.fill_field(box, "Acknowledge & Confirm"))[0]
 
+            # A consent with no heading is named by its description; a group's boxes by its question, not their names.
+            box = await form_widgets.find_by_label(session, contact)
+            info = await box.describe()
+            assert (info["group"], info["label"], info["options"], info["required"]) == (contact, "I agree", [], False)
+            assert await form_widgets.fill_field(box, "I agree") == (True, "checked")
+            group = await form_widgets.find_by_label(session, used)
+            info = await group.describe()
+            assert (info["group"], info["options"], info["required"]) == (used, ["Python", "Rust", "I agree"], True)
+            assert await form_widgets.fill_field(group, "Python; Rust") == (True, "Python, Rust")
+
             fields = await form_widgets.filled_fields(session)
             assert [(f["label"].split(" *")[0], f["value"]) for f in fields] == [
-                (visa, "Yes"), (office, "No"), ("Privacy Policy", "Acknowledge & Confirm")]
+                (visa, "Yes"), (office, "No"), ("Privacy Policy", "Acknowledge & Confirm"), (contact, "I agree"), (used, "Python, Rust")]
             asked = [{"question": q, "answer": a, "source": "saved"} for q, a in
-                     ((visa, "Yes"), (office, "Yes"), ("Privacy Policy", "Yes"))]
+                     ((visa, "Yes"), (office, "Yes"), ("Privacy Policy", "Yes"), (contact, "I agree"), (used, "Rust; Python"))]
             got = {r["label"]: r["status"] for r in verify.read_back(fields, asked, {}, form_widgets.same_question)}
-            assert got == {visa: "ok", office: "mismatch", "Privacy Policy": "ok"}
+            assert got == {visa: "ok", office: "mismatch", "Privacy Policy": "ok", contact: "ok", used: "ok"}
             assert await ba._empty_required_fields(session) == ["Name"]
             # Ticked from the user's own answer under its heading: not something the agent chose
-            assert await ba._answered_outside_tools(session, {visa, office, "Privacy Policy"}, {}) == []
-            assert len(await ba._answered_outside_tools(session, {visa, office}, {"x": "acknowledge confirm"})) == 1
+            mine = {visa, office, "Privacy Policy", contact, used}
+            assert await ba._answered_outside_tools(session, mine, {}) == []
+            assert len(await ba._answered_outside_tools(session, mine - {"Privacy Policy"}, {"x": "acknowledge confirm"})) == 1
+            assert len(await ba._answered_outside_tools(session, mine - {contact}, {"x": "i agree"})) == 1
         finally:
             await session.kill()
     asyncio.run(run())

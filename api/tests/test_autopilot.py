@@ -429,6 +429,29 @@ def test_a_practice_run_writes_new_documents_each_time(ada, world):
     assert tracker.autopilot_documents(ada, first["job_id"])["cv"]["summary"] == "Engineer, draft 7"
 
 
+def test_documents_the_profile_no_longer_backs_are_written_again_but_never_swapped_live(ada, world, monkeypatch):
+    _only(world, "alpha")
+    _run(ada)
+    stale = _runs(ada)["alpha"]["cv_doc_id"]
+    kept = autopilot.document_problems
+
+    def problems(cv, letter, persona, job, research=""):
+        return ["The tailored CV says something your profile doesn't back: “Old”"] if cv["summary"].endswith("draft 1") \
+            else kept(cv, letter, persona, job, research)
+    monkeypatch.setattr(autopilot, "document_problems", problems)
+    _run(ada, live=True)                            # live: the same CV, so the form is held and nothing goes
+    held = _runs(ada)["alpha"]
+    assert held["cv_doc_id"] == stale and held["outcome"] == "needs_you" and "doesn't back" in held["reasons"][0]
+    assert tracker.autopilot_sent_since(ada, "") == 0 and len(world.written) == 2
+
+    # A practice try that carries on by itself writes new ones.
+    tracker.update_autopilot_run(held["id"], user_id=ada, hold="", reasons=[], practice=True)
+    _run(ada, live=False)
+    again = _runs(ada)["alpha"]
+    assert again["outcome"] == "ready" and again["cv_doc_id"] != stale and len(world.written) == 4
+    assert not (again["notes"] or "").startswith("Used the CV")
+
+
 def test_a_live_send_writes_documents_when_the_earlier_ones_are_gone(ada, world):
     _run(ada)
     alpha = _runs(ada)["alpha"]
