@@ -1293,7 +1293,9 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
         if results[i] is None and q.get("saved_only"):
             results[i] = _result(q, "fact", "needs_you", "", "No saved answer to this field")
         elif results[i] is None and unattended is not None:
-            ruled = standing.settle(q, unattended) or (standing.settle_heard(q, unattended) if _HEARD.search(q["question"]) else None)
+            ruled = standing.settle(q, unattended)
+            if not ruled and _HEARD.search(q["question"]):
+                ruled = standing.settle_heard(q, unattended, lambda option: mentions(company, option))
             if ruled:
                 results[i] = _result(q, "fact", "saved", *ruled) if ruled[0] else _left_blank(q, "fact", ruled[1])
             elif standing.catch_all(q):
