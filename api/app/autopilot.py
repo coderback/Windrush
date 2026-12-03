@@ -35,12 +35,14 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from . import (agent, answers, browser_agent, doc_check, doc_render, form_preview, jobs_db, pdf_generator, semantic,
-               tracker)
+               standing, tracker)
 
 logger = logging.getLogger("windrush.autopilot")
 
 # skip_optional: a question the form doesn't require and Windrush has no answer to is left blank, instead of holding it.
-DEFAULTS = {"enabled": False, "live": False, "min_fit": 75, "daily_cap": 3, "skip_optional": False}
+# rules: what the user decided once for questions that come up everywhere (standing.RULES); rules_at: when they last did.
+DEFAULTS = {"enabled": False, "live": False, "min_fit": 75, "daily_cap": 3, "skip_optional": False, "rules": {},
+            "rules_at": ""}
 MIN_FIT = (50, 100)
 DAILY_CAP = (1, 10)
 
@@ -89,12 +91,20 @@ def clean_settings(raw: dict, strict: bool = True) -> dict:
                 out[name] = value
             elif strict:
                 raise ValueError(f"{name} must be a whole number from {low} to {high}")
+    if "rules" in raw:
+        out["rules"] = standing.clean(raw["rules"], strict)
+    if not strict and isinstance(raw.get("rules_at"), str):
+        out["rules_at"] = raw["rules_at"]       # Windrush's own to set
     return out
 
 
 def save_settings(user_id: str, changes: dict) -> dict:
     """Apply `changes` (validated) to the user's settings and return them all."""
-    merged = {**settings(user_id), **clean_settings(changes)}
+    before = settings(user_id)
+    merged = {**before, **clean_settings(changes)}
+    if merged["rules"] != before["rules"]:
+        merged["rules_at"] = datetime.now(timezone.utc).isoformat()
+        nudge(user_id)      # forms held on what a rule now settles carry on
     tracker.save_autopilot_settings(user_id, merged)
     return merged
 
@@ -146,10 +156,12 @@ def _follow_up_applies(questions: list[dict], i: int) -> bool:
 def open_questions(questions: list[dict], skip_optional: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """A form's questions that still need the user, as (blank, drafted, other): ones with no answer, written ones
     drafted for this job and unread, and answers that came from neither the answer bank nor the profile. A follow-up
-    that doesn't apply needs nobody; with skip_optional, neither does a blank the form itself doesn't require."""
+    that doesn't apply needs nobody, nor does one deliberately left blank (leave_blank); with skip_optional, neither does
+    a blank the form itself doesn't require."""
     unanswered = [(i, q) for i, q in enumerate(questions) if q.get("source") == "needs_you" or not q.get("answer")]
     blank = [q for i, q in unanswered if _follow_up_applies(questions, i)
-             and not (skip_optional and q.get("required") is False)]
+             and not (skip_optional and q.get("required") is False)
+             and not (q.get("leave_blank") and q.get("required") is not True)]
     left_out = [q for _, q in unanswered if q not in blank]
     drafted = [q for q in questions if q not in blank and q.get("source") == "drafted"]
     # Anything else that isn't the answer bank or the profile isn't the user's own data either.
@@ -416,26 +428,39 @@ def _rested(row: dict) -> bool:
     return attempts < _MAX_TRIES and last is not None and datetime.now(timezone.utc) - last >= _RETRY_AFTER * attempts
 
 
-async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional: bool) -> bool:
-    """Ask a held form's open questions again, now that the user's answers or profile have changed. True when none is
-    left; otherwise the row keeps what got answered and says what's left."""
+async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional: bool, rules: dict[str, str]) -> bool:
+    """Ask a held form's open questions again: the user's answers, rules or profile have changed, or a while has passed.
+    True when none is left; otherwise the row keeps what got answered and says what's left."""
     bank = tracker.list_answers(user_id)
     job = jobs_db.get_job(row["job_id"]) or {}
     about = {"title": row["job_title"], "company": row["company"], "location": row["location"] or "",
              "description": job.get("description") or ""}
     questions = [dict(q) for q in row["questions"]]
     blank, drafted, other = open_questions(questions, skip_optional)
+    unread = []
     for q in drafted + other:
         # Read and saved by the user, or still theirs to read: never drafted again here.
         saved = answers._saved_match(q, bank, row["company"])
         if saved:
             q.update(source="saved", answer=saved["answer"], because=f"Saved answer to “{saved['question']}”",
                      bank_id=saved["id"], flags=[])
+        elif q.get("source") == "drafted" and standing.catch_all(q):
+            q.update(answers._left_blank({**q, "options": []}, "written", "Optional, and it asks nothing in particular: left blank"))
+        elif q.get("source") == "drafted":
+            unread.append(q)
+    if unread:
+        try:
+            approved = await answers.approved_answers(unread, bank, row["company"])
+        except Exception as exc:
+            logger.warning("autopilot: matching approved answers failed: %s", exc)
+            approved = {}
+        for q in unread:
+            q.update(approved.get(answers.question_key(q["question"]), {}))
     asked = [q for q in blank if q.get("kind") != "written"] + [
         q for q in blank if q.get("kind") == "written" and answers._saved_match(q, bank, row["company"])]
     if asked:
         try:
-            results = await answers.answer_questions(asked, persona, bank, about,
+            results = await answers.answer_questions(asked, persona, bank, about, unattended=rules,
                                                      extra_facts=answers.history_facts(user_id, row["company"]))
         except Exception as exc:
             logger.warning("autopilot: asking held questions again failed: %s", exc)
@@ -443,7 +468,7 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
         by_key = {answers.question_key(r["question"]): r for r in results}
         for q in asked:
             got = by_key.get(answers.question_key(q["question"]))
-            if got and got["answer"]:
+            if got and (got["answer"] or got.get("leave_blank")):
                 q.update(got)
     reasons = hold_reasons({"ready": True, "questions": questions}, [], skip_optional)
     if reasons:
@@ -476,10 +501,13 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
         elif kinds and kinds <= {"cap", "off"}:
             into = first if live else None
         elif any(open_questions(row["questions"], cfg["skip_optional"])):
-            changed = row.get("profile_key") != key or answered_at > row["updated_at"]
+            # Asked again after a while even so: a question the model once failed to read would hold it for good.
+            asked_at = _parse(row["updated_at"])
+            changed = (row.get("profile_key") != key or max(answered_at, cfg["rules_at"]) > row["updated_at"]
+                       or asked_at is None or datetime.now(timezone.utc) - asked_at >= _RETRY_AFTER)
             if changed and rechecked < _RECHECK_PER_RUN:
                 rechecked += 1
-                into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"]) else None
+                into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"], cfg["rules"]) else None
         elif "unopened" in kinds or not kinds & {"form", "documents"}:
             into = first
         else:
@@ -495,7 +523,7 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
 
 
 async def _preflight(user_id: str, job: dict, persona: dict, preview: form_preview.Preview,
-                     skip_optional: bool) -> tuple[list[dict], list[str]]:
+                     skip_optional: bool, rules: dict[str, str]) -> tuple[list[dict], list[str]]:
     """(the form's questions answered, why it can't go without the user) from its preview alone. ([], []) when the
     questions couldn't be read: the filled form will tell."""
     asked = [q for q in preview.questions if browser_agent._asks_something(q["question"])]
@@ -504,7 +532,7 @@ async def _preflight(user_id: str, job: dict, persona: dict, preview: form_previ
     about = {"title": job.get("title", ""), "company": job.get("company", ""), "location": job.get("location", ""),
              "description": job.get("description", "")}
     try:
-        results = await answers.answer_questions(asked, persona, tracker.list_answers(user_id), about,
+        results = await answers.answer_questions(asked, persona, tracker.list_answers(user_id), about, unattended=rules,
                                                  extra_facts=answers.history_facts(user_id, about["company"]))
     except Exception as exc:
         logger.warning("autopilot: answering a previewed form failed: %s", exc)
@@ -680,7 +708,7 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             known = [_from_preview(candidate.cached, q) for q in asked]
             rest = [q for q, k in zip(asked, known) if k is None]
             fresh = await answers.answer_questions(rest, persona, tracker.list_answers(user_id), answer_job, text,
-                                                   extra_facts=history) if rest else []
+                                                   extra_facts=history, unattended=cfg["rules"]) if rest else []
             return [k for k in known if k] + fresh
 
         async def decide(filled: dict) -> bool:
@@ -693,6 +721,10 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             if live and not held:
                 if not now["live"] or state.stopping:
                     held.append("Sending was turned off while this form was being filled in.")
+                    kinds.append("off")
+                elif now["rules"] != cfg["rules"]:
+                    # What the form says may rest on a rule they've just withdrawn.
+                    held.append("Your standing rules changed while this form was being filled in.")
                     kinds.append("off")
                 elif status := _applied_before(user_id, job):
                     held.append(f"You've applied to this job already: it's {status} in your applications.")
@@ -931,7 +963,7 @@ async def _work(state: _Run, user_id: str, candidates: list[_Candidate], cfg: di
         if preview is not None and not candidate.chosen:
             state.step = "Checking what the form asks"
             job = candidate.job = await jobs_db.ensure_full_description(job)
-            questions, reasons = await _preflight(user_id, job, persona, preview, now["skip_optional"])
+            questions, reasons = await _preflight(user_id, job, persona, preview, now["skip_optional"], now["rules"])
             if reasons:
                 if counts.get("parked", 0) >= _PARK_PER_RUN and not candidate.resumed:
                     continue        # enough new ones waiting for the user: left for another run
@@ -940,7 +972,7 @@ async def _work(state: _Run, user_id: str, candidates: list[_Candidate], cfg: di
                     counts[name] = counts.get(name, 0) + 1
                 continue
             candidate.cached = {answers.question_key(q["question"]): q for q in questions}
-        outcome = await _apply(state, user_id, candidate, cfg, persona)
+        outcome = await _apply(state, user_id, candidate, {**cfg, "rules": now["rules"]}, persona)
         counts[outcome] = counts.get(outcome, 0) + 1
         state.companies[company] = state.companies.get(company, 0) + 1
         state.tried += 1
@@ -994,26 +1026,33 @@ def nudge(user_id: str) -> None:
 def blockers(user_id: str) -> list[dict]:
     """
     The questions held forms are waiting on, most useful first: {question, options, kind, multi, company, jobs, unlocks,
-    draft}. `jobs` are the forms that ask it ([{id, title, company}]), `unlocks` how many of them wait on nothing
+    draft, flags, reusable}. `jobs` are the forms that ask it ([{id, title, company}]), `unlocks` how many of them wait on nothing
     else. One question asked under several employers' names is one entry (company "" then), answered for all of them.
     """
-    skip_optional, bank = settings(user_id)["skip_optional"], tracker.list_answers(user_id)
+    cfg, bank = settings(user_id), tracker.list_answers(user_id)
+    skip_optional = cfg["skip_optional"]
     found: dict[tuple, dict] = {}
     for row in tracker.list_autopilot_runs(user_id, limit=100_000):
         if row["outcome"] != "needs_you":
             continue
         blank, drafted, other = open_questions(row["questions"], skip_optional)
         # One answered since is waiting on autopilot's next run, not on the user.
-        waiting = [q for q in blank + drafted + other if not answers._saved_match(q, bank, row["company"])]
+        waiting = [q for q in blank + drafted + other
+                   if not answers._saved_match(q, bank, row["company"]) and standing.settle(q, cfg["rules"]) is None
+                   and not (q in blank and standing.settle_equality(q, cfg["rules"])) and not standing.catch_all(q)]
         others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code"}
         for q in waiting:
             general = answers.without_company(q["question"], row["company"])
-            # A written answer is about its own employer, whatever the question's words.
+            # A written answer is about its own employer, unless the question is only about the candidate: then one
+            # approved answer goes wherever it's asked.
             written = q.get("kind") == "written"
-            key = (answers.question_key(general), tuple(sorted(q.get("options") or [])[:50]), row["id"] if written else "")
+            reusable = written and general == q["question"] and standing.about_candidate(q["question"])
+            key = (answers.question_key(general), tuple(sorted(q.get("options") or [])[:50]),
+                   row["id"] if written and not reusable else "")
             entry = found.setdefault(key, {"question": q["question"], "options": q.get("options") or [],
                                            "kind": q.get("kind") or "fact", "multi": bool(q.get("multi")),
                                            "draft": q.get("answer") or "", "jobs": [], "unlocks": 0,
+                                           "flags": q.get("flags") or [], "reusable": reusable,
                                            "names_employer": general != q["question"], "company": row["company"]})
             entry["jobs"].append({"id": row["id"], "title": row["job_title"], "company": row["company"]})
             entry["unlocks"] += int(len(waiting) == 1 and not others)

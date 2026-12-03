@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from . import agent, doc_check, tracker
+from . import agent, doc_check, standing, tracker
 from .models import is_present_end_date
 
 logger = logging.getLogger("windrush.answers")
@@ -991,9 +991,98 @@ def history_facts(user_id: str, company: str) -> list[Fact]:
     return facts
 
 
+def _left_blank(question: dict, kind: str, because: str) -> dict:
+    """A question that needs no answer: not filled in, and not waiting for the user."""
+    return {**_result(question, kind, "needs_you", because=because), "leave_blank": True}
+
+
+async def _read_again(questions: list[dict], blanks: list[int], facts: list[Fact], by_id: dict[str, Fact],
+                      job: dict) -> dict[int, tuple[str, list[Fact]]]:
+    """Second thoughts on facts the first reading found nothing for: one missed reading would hold a form. An answer
+    stands only when two more readings give the same one."""
+    found: dict[int, tuple[str, list[Fact]]] = {}
+    for attempt in range(2):
+        asked = blanks if attempt == 0 else list(found)
+        if not asked:
+            break
+        readings = await _read([questions[i] for i in asked], facts, job)
+        for n, i in enumerate(asked, 1):
+            reading = readings.get(n)
+            got = resolve_fact(questions[i], reading, by_id, job.get("location", "")) \
+                if reading and reading["kind"] == "fact" else None
+            if attempt == 0:
+                if got:
+                    found[i] = got
+            elif not got or got[0] != found[i][0]:
+                del found[i]
+    return found
+
+
+_SAME_SYSTEM = (
+    "A candidate has approved answers to some application-form questions. Decide whether one of them can be sent, word "
+    "for word and unchanged, as the answer to another form's question. Only when the two questions ask for the same "
+    "thing, so that the approved answer is a complete and direct answer to the new one as it is worded: the same kind "
+    "of story or fact, the same scope (a project is not a job; a technical challenge is not a conflict), and everything "
+    "the new question asks for. A question with a part the answer doesn't cover is not the same. If you are unsure, it "
+    "is not the same.\n"
+    'Return ONLY JSON: {"matches": [{"n": int, "id": str}]} with one entry per question, id "" when none fits.'
+)
+
+
+async def _same_written(questions: list[dict], bank: list[dict], company: str) -> dict[int, dict]:
+    """For written questions about the candidate, the approved answer to send as it stands, by position: one that asks
+    the same thing in other words. Never one about an employer, cut to a limit, or that two readings disagree on."""
+    entries = [e for e in bank if standing.reusable(e)]
+    asked = [i for i, q in enumerate(questions)
+             if standing.about_candidate(q["question"]) and not mentions(company, q["question"])]
+    if not entries or not asked:
+        return {}
+    ids = {f"w{n}": e for n, e in enumerate(entries, 1)}
+    user = ("APPROVED:\n" + "\n".join(f"{k}: QUESTION: {e['question']}\n    ANSWER: {e['answer'][:1500]}" for k, e in ids.items())
+            + "\n\nNEW QUESTIONS:\n" + "\n".join(
+                f"{n}. {questions[i]['question']}" + (f" ({questions[i]['details']})" if questions[i].get("details") else "")
+                for n, i in enumerate(asked, 1)))
+
+    async def once() -> dict[int, str]:
+        data = await agent._llm_json(system=_SAME_SYSTEM, user=user, max_tokens=1000, label="match_written")
+        return {m["n"]: str(m.get("id") or "") for m in (data or {}).get("matches") or []
+                if isinstance(m, dict) and isinstance(m.get("n"), int)}
+
+    first = await once()
+    if not any(first.values()):
+        return {}
+    second = await once()
+    out = {}
+    for n, i in enumerate(asked, 1):
+        entry = ids.get(first.get(n, "")) if first.get(n) == second.get(n) else None
+        if not entry:
+            continue
+        max_words, max_chars = _limits(questions[i])
+        whole = not (max_words and len(entry["answer"].split()) > max_words or max_chars and len(entry["answer"]) > max_chars)
+        if whole and standing.fits_as_asked(questions[i]["question"], entry["answer"]):
+            out[i] = entry
+    return out
+
+
+def _approved(question: dict, entry: dict) -> dict:
+    return _result(question, "written", "saved", entry["answer"],
+                   f"Your approved answer to “{entry['question']}”, word for word", entry["id"])
+
+
+async def approved_answers(questions: list[dict], bank: list[dict], company: str) -> dict[str, dict]:
+    """By question key, the results for written questions an approved answer to the same question in other words
+    settles (_same_written)."""
+    cleaned = _clean_questions(questions)
+    return {question_key(cleaned[i]["question"]): _approved(cleaned[i], e)
+            for i, e in (await _same_written(cleaned, bank, company)).items()}
+
+
 async def answer_questions(questions, persona: dict, bank: list[dict], job: dict, cover_letter: str = "",
-                           extra_facts: list[Fact] = ()) -> list[dict]:
+                           extra_facts: list[Fact] = (), unattended: dict[str, str] | None = None) -> list[dict]:
     """
+    With `unattended` (autopilot; the user's standing rules), what needs nobody is settled too: consents their rules
+    cover, optional catch-all boxes (leave_blank), and a written question they've approved an answer to in other words.
+
     Answers for a form's questions, in order: each {question, options, kind ('fact' | 'written'), source (one
     of SOURCES), answer ('' when needs_you), because (what it rests on), bank_id, flags (what the document
     check still flags in a draft)}. `questions` are {question, options?, max_length?} or plain strings.
@@ -1017,6 +1106,12 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
     for i, q in enumerate(questions):
         if results[i] is None and q.get("saved_only"):
             results[i] = _result(q, "fact", "needs_you", "", "No saved answer to this field")
+        elif results[i] is None and unattended is not None:
+            ruled = standing.settle(q, unattended)
+            if ruled:
+                results[i] = _result(q, "fact", "saved", *ruled) if ruled[0] else _left_blank(q, "fact", ruled[1])
+            elif standing.catch_all(q):
+                results[i] = _left_blank(q, "written", "Optional, and it asks nothing in particular: left blank")
 
     pending = [i for i, r in enumerate(results) if r is None]
     if not pending:
@@ -1042,6 +1137,22 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
                                      saved.bank_id if saved else "")
             else:
                 results[i] = _result(q, "fact", "needs_you", because="Nothing you've saved says this")
+
+    if unattended is not None:
+        blanks = [i for i in pending if i not in written and results[i]["source"] == "needs_you"]
+        for i, (answer, rests_on) in (await _read_again(questions, blanks, facts, by_id, job)).items():
+            saved = next((f for f in rests_on if f.source == "saved"), None)
+            results[i] = _result(questions[i], "fact", "saved" if saved else "profile", answer, _because(rests_on),
+                                 saved.bank_id if saved else "")
+        for i in blanks:
+            ruled = standing.settle_equality(questions[i], unattended) if results[i]["source"] == "needs_you" \
+                and results[i]["because"] != UNREAD else None
+            if ruled:
+                results[i] = _result(questions[i], "fact", "saved", *ruled) if ruled[0] \
+                    else _left_blank(questions[i], "fact", ruled[1])
+        for n, entry in (await _same_written([questions[i] for i in written], bank, company)).items():
+            results[written[n]] = _approved(questions[written[n]], entry)
+        written = [i for i in written if results[i] is None]
 
     saved_written = [e for e in bank if e.get("kind") == "written" and _bank_applies(e, company)]
     gate = asyncio.Semaphore(_DRAFTS_AT_ONCE)

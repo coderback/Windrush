@@ -620,6 +620,7 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   await signIn(page);
   const ask = "Do you agree to let Acme contact you about other jobs?";
   const used = "Where have you used Python? Select all that apply.";
+  const hard = "What's the hardest technical challenge you've faced?";
   const job = (id: string, company: string) => ({ id, title: `Engineer ${id}`, company });
   const saved: object[] = [];
   let running = false;
@@ -638,8 +639,10 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
         jobs: [job("1", "Acme"), job("2", "Beta")], unlocks: 2 },
       { question: used, options: ["Projects", "Study", "Work"], kind: "fact", multi: true, draft: "", company: "Beta",
         names_employer: false, jobs: [job("2", "Beta")], unlocks: 0 },
+      { question: hard, options: [], kind: "written", multi: false, draft: "Moving a live database.", flags: [], company: "Beta",
+        names_employer: false, reusable: true, jobs: [job("2", "Beta")], unlocks: 1 },
     ],
-    "GET /api/autopilot": () => ({ settings: { enabled: true, live: false, min_fit: 75, daily_cap: 3, skip_optional: false },
+    "GET /api/autopilot": () => ({ settings: { enabled: true, live: false, min_fit: 75, daily_cap: 3, skip_optional: false, rules: {} },
                                    running, step: "Filling in the form", job: "Engineer 1 at Acme", started_at: null,
                                    sent_last_day: 0, last_run_at: null, next_run_at: null, last: null }),
     "POST /api/autopilot/run": () => { running = true; return { status: 202, json: { started: true } }; },
@@ -663,6 +666,13 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   await first.getByRole("checkbox", { name: "Projects" }).check();
   await first.getByRole("button", { name: "Save answer" }).click();
   await expect.poll(() => saved[1]).toEqual({ question: used, answer: "Projects; Work", kind: "fact", company: "Beta" });
+
+  // Drafts have their own list, approved as they stand
+  const drafts = page.getByRole("region", { name: "Drafts to read" });
+  await expect(drafts).toContainText("once approved, reused word for word");
+  await expect(first).not.toContainText(hard);
+  await drafts.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(() => saved[2]).toEqual({ question: hard, answer: "Moving a live database.", kind: "written", company: "Beta" });
 
   const queue = page.getByRole("tabpanel");
   await expect(queue).toContainText("Not filled in yet");
@@ -694,7 +704,7 @@ test("autopilot: practice runs, the queue, answering a held question and turning
                                           + "sam@example.com.” Type it in here within 10 minutes and Windrush will "
                                           + "enter it and send the application."] }),
   ];
-  let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false };
+  let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false, rules: {} };
   const puts: object[] = [];
   const posts: string[] = [];
   const api = await mockApi(page, {
@@ -771,6 +781,8 @@ test("autopilot: practice runs, the queue, answering a held question and turning
 
   await page.getByLabel("Most applications sent a day").selectOption("5");
   await expect.poll(() => puts.at(-1)).toEqual({ daily_cap: 5 });
+  await page.getByLabel("AI taking notes in your interviews").selectOption("no");
+  await expect.poll(() => puts.at(-1)).toEqual({ rules: { ai_notes: "no" } });
 
   await page.getByRole("button", { name: "Run now" }).click();
   await expect.poll(() => posts).toEqual(["retry 1", "code 4 AB12CD34", "run"]);

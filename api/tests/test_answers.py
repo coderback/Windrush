@@ -27,8 +27,9 @@ class FakeModel:
     """Stands in for agent._llm_json: `read` maps a question's text to its reading ({kind, fact_ids,
     answer}); written questions get `drafts` in turn (then `revisions`). Every prompt is kept in `.seen`."""
 
-    def __init__(self, read=None, drafts=(), revisions=()):
+    def __init__(self, read=None, drafts=(), revisions=(), matches=(), later=None):
         self.read, self.drafts, self.revisions = read or {}, list(drafts), list(revisions)
+        self.matches, self.later = list(matches), list(later or [])   # later: the readings after the first, in turn
         self.seen: list[tuple[str, str]] = []
 
     async def __call__(self, system, user, max_tokens=2048, label=""):
@@ -37,9 +38,12 @@ class FakeModel:
             if self.read is None:
                 return None
             numbered = re.findall(r"^(\d+)\. (.+)$", user.split("QUESTIONS:\n", 1)[1], re.M)
-            return {"answers": [{"n": int(n), **self.read[q]} for n, q in numbered if q in self.read]}
+            read, self.read = self.read, self.later.pop(0) if self.later else self.read
+            return {"answers": [{"n": int(n), **read[q]} for n, q in numbered if q in read]}
         if label == "write_answer":
             return {"answer": self.drafts.pop(0)} if self.drafts else None
+        if label == "match_written":
+            return {"matches": self.matches.pop(0)} if self.matches else None
         if label == "revise_answer":
             return {"answer": self.revisions.pop(0)} if self.revisions else None
         raise AssertionError(f"unexpected model call {label}")
@@ -873,3 +877,88 @@ def test_pick_option_takes_the_option_that_covers_the_value_and_refuses_lookalik
     assert answers.pick_option("Bristol", cities + ["Bristol, Connecticut, United States"]) is None
     assert answers.pick_option("White", ["White - British", "White - Irish"]) is None
     assert answers.pick_option("Online job search", ["Indeed", "LinkedIn", "Other"]) is None
+
+
+# ── Unattended: what autopilot settles without the user ───────────────────────────────────────
+
+def alone(questions, rules=None, bank=(), job=JOB):
+    return asyncio.run(answers.answer_questions(questions, PERSONA, list(bank), job, unattended=rules or {}))
+
+
+NOTICE_Q = "When could you start, counting your notice?"
+PROUDEST = "What has been your favourite project or proudest accomplishment?"
+HARDEST = "What is the hardest technical challenge you've faced?"
+
+
+def written(question, answer, company=""):
+    return {"id": "w", "question": question, "question_key": answers.question_key(question), "answer": answer, "kind": "written",
+            "company": company}
+
+
+def test_a_missed_reading_is_read_again_and_stands_only_when_two_agree(model):
+    ask_q = "Do you have the right to work in the UK?"
+    found, missed = {ask_q: fact("right_to_work_uk", answer="Yes")}, {ask_q: fact()}
+    question = [{"question": ask_q, "options": ["Yes", "No"]}]
+    ids = [f.id for f in answers.profile_facts(PERSONA)]
+    right = next(i for i in ids if "right" in i)
+    found = {ask_q: fact(right, answer="Yes")}
+    model(read=missed, later=[found, found])
+    assert alone(question)[0]["answer"] == "Yes"
+    model(read=missed, later=[found, missed])
+    assert alone(question)[0]["source"] == "needs_you"
+    fake = model(read=missed, later=[found, found])
+    assert ask(question)[0]["source"] == "needs_you"         # with the user there, one reading: they're asked
+    assert len(fake.seen) == 1
+
+
+def test_a_rule_settles_its_question_without_the_model_and_never_an_answered_one(model):
+    contact = {"question": "Can Harbourline contact you about future job opportunities?", "options": ["Yes", "No"]}
+    fake = model(read={})
+    got = alone([contact], {"future_contact": "no"})[0]
+    assert (got["source"], got["answer"], fake.seen) == ("saved", "No", [])
+    saved = {**written(contact["question"], "Yes"), "kind": "fact"}
+    assert alone([contact], {"future_contact": "no"}, bank=[saved])[0]["answer"] == "Yes"
+    model(read={contact["question"]: fact()})
+    assert ask([contact])[0]["source"] == "needs_you"        # the reviewed flow has no rules
+
+
+def test_an_equality_rule_only_fills_in_for_a_missing_answer(model):
+    gender = {"question": "What is your gender?", "options": ["Woman", "Man", "Prefer not to say"]}
+    religion = {"question": "What is your religion?", "options": ["Any", "Prefer not to say"]}
+    model(read={gender["question"]: fact("gender"), religion["question"]: fact()})
+    got = alone([gender, religion], {"equality": "prefer_not"})
+    assert [g["answer"] for g in got] == ["Woman", "Prefer not to say"]
+
+
+def test_an_optional_catch_all_is_left_blank_and_not_drafted(model):
+    fake = model(read={}, drafts=["Something nobody asked for."])
+    got = alone(["Additional information"])[0]
+    assert got["leave_blank"] and not got["answer"] and fake.seen == []
+    model(read={"Additional information": WRITTEN}, drafts=["A draft."])
+    assert ask(["Additional information"])[0]["source"] == "drafted"
+    model(read={"Additional information": WRITTEN}, drafts=["A draft."])
+    assert alone([{"question": "Additional information", "required": True}])[0]["source"] == "drafted"
+
+
+def test_an_approved_answer_goes_word_for_word_to_the_same_question_in_other_words(model):
+    bank = [written(PROUDEST, "I built a ferry tracker with Python.")]
+    new = "Tell us about the project you're most proud of."
+    match = [{"n": 1, "id": "w1"}]
+    model(read={new: WRITTEN}, matches=[match, match])
+    got = alone([new], bank=bank)[0]
+    assert (got["source"], got["answer"], got["bank_id"]) == ("saved", bank[0]["answer"], "w")
+    assert "word for word" in got["because"]
+
+
+@pytest.mark.parametrize("new, entry, matches", [
+    (HARDEST, written(PROUDEST, "A tracker."), [[{"n": 1, "id": "w1"}], [{"n": 1, "id": ""}]]),        # readings disagree
+    (HARDEST, written(PROUDEST, "A tracker."), [[{"n": 1, "id": "w9"}]] * 2),                          # no such answer
+    ("Your proudest project, in 10 words?", written(PROUDEST, "I built a ferry tracker that ten thousand people use every single day."), [[{"n": 1, "id": "w1"}]] * 2),
+    ("Your proudest project, with a link?", written(PROUDEST, "A tracker."), [[{"n": 1, "id": "w1"}]] * 2),
+    ("Why do you want to join us?", written(PROUDEST, "A tracker."), [[{"n": 1, "id": "w1"}]] * 2),    # about the employer
+    ("Your proudest work, Harbourline aside?", written(PROUDEST, "A tracker."), [[{"n": 1, "id": "w1"}]] * 2),
+    (HARDEST, written(PROUDEST, "A tracker.", "Acme"), [[{"n": 1, "id": "w1"}]] * 2),                  # another employer's
+])
+def test_anything_less_than_the_same_question_is_drafted_for_the_user_to_read(model, new, entry, matches):
+    model(read={new: WRITTEN}, drafts=["A fresh draft."], matches=matches)
+    assert alone([new], bank=[entry])[0]["source"] == "drafted"
