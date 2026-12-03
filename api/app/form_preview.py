@@ -12,6 +12,7 @@ import html
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urlparse
@@ -146,6 +147,40 @@ async def _greenhouse(client, board: str, job: str) -> Preview:
             questions.append(_question(q.get("label"), [o.get("label") for o in q.get("answer_options") or []],
                                        required=True, multi=q.get("type") == "multi_value_multi_select"))
     return Preview(open=True, questions=questions)
+
+
+_SCHOOLS_TTL_S = 24 * 3600
+_schools: dict[str, tuple[float, list[str]]] = {}
+
+
+async def greenhouse_schools(url: str) -> list[str]:
+    """Every school a Greenhouse form's School box can find; [] when it can't be read. The box itself lists the first
+    hundred, in alphabetical order, and searches the rest."""
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    m = re.match(r"^/([A-Za-z0-9_-]+)/jobs/\d+", parsed.path)
+    if parsed.scheme != "https" or not (host == "greenhouse.io" or host.endswith(".greenhouse.io")) or not m:
+        return []
+    board = m[1]
+    if board in _schools and time.monotonic() - _schools[board][0] < _SCHOOLS_TTL_S:
+        return _schools[board][1]
+    address = f"https://boards-api.greenhouse.io/v1/boards/{board}/education/schools"
+    try:
+        async with http_client.async_client(timeout=_TIMEOUT_S, headers=_HEADERS, follow_redirects=False) as client:
+            first = (await _get(client, "GET", address)).json()
+            pages = min(60, -(-int(first["meta"]["total_count"]) // max(1, int(first["meta"]["per_page"]))))
+            gate = asyncio.Semaphore(6)
+
+            async def page(n):
+                async with gate:
+                    return (await _get(client, "GET", f"{address}?page={n}")).json()["items"]
+            rest = await asyncio.gather(*(page(n) for n in range(2, pages + 1)))
+        names = [_plain(i["text"]) for items in [first["items"], *rest] for i in items]
+    except (httpx.HTTPError, _Unreadable, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.info("couldn't read a school list: %s", type(exc).__name__)
+        return []
+    _schools[board] = (time.monotonic(), list(dict.fromkeys(names)))
+    return _schools[board][1]
 
 
 _ASHBY_FORM = "{ sections { fieldEntries { field isRequired descriptionHtml } } }"

@@ -482,7 +482,7 @@ def test_unattended_run_sends_only_when_decide_says_so(ba, site, monkeypatch):
     final = events[-1]
     assert not any(e.get("interactive") for e in events)                 # nobody is asked anything
     # A filled form's notes are what Windrush checked on it, not the agent's own summary ("Filled every field").
-    assert shown == [{"ready": True, "error": "", "notes": "", "questions": [], "empty": [], "self_answered": []}]
+    assert shown == [{"ready": True, "error": "", "notes": "", "questions": [], "empty": [], "self_answered": [], "receipt": []}]
     assert llm.tasks == ["fill", "submit"]
     assert final["done"] and final["submitted"] and final["submit_attempted"]
     assert _is_jpeg(final["form_screenshot"]) and _is_jpeg(final["confirm_screenshot"])
@@ -493,6 +493,38 @@ def test_unattended_run_sends_only_when_decide_says_so(ba, site, monkeypatch):
     assert final["done"] and not final["submitted"] and not final["submit_attempted"]
     assert _is_jpeg(final["form_screenshot"]) and "confirm_screenshot" not in final
     assert_no_chromium_left()
+
+
+def test_the_filled_form_is_read_back_before_anything_is_decided(ba, site, monkeypatch):
+    persona = {"core_info": {"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com"}}
+    shown = []
+
+    async def decide(filled):
+        shown.append(filled)
+        return False
+
+    def run():
+        monkeypatch.setattr(ba, "_make_browser_llm", lambda: ScriptedLLM())
+
+        async def flow():
+            return [e async for e in ba.apply_with_browser(f"{site}/receipt.html", persona, "", asyncio.Queue(), decide=decide)]
+        asyncio.run(flow())
+        return {r["label"]: r["status"] for r in shown[-1]["receipt"]}
+
+    assert run() == {"First Name*": "mismatch", "Last Name*": "ok", "Email": "mismatch"}
+    monkeypatch.setattr(ba.form_widgets, "_FILLED_JS", "() => { throw new Error('the page changed'); }")
+    assert run() == {"The form": "unread"}                      # not read is not fine
+    monkeypatch.undo()
+    monkeypatch.setattr(ba, "_BLOCK_IP_ADDRESSES", False)
+    monkeypatch.setattr(ba, "_EMPTY_REQUIRED_JS", "() => { throw new Error('the page changed'); }")
+    assert run() == {"The form": "unread"}
+    assert_no_chromium_left()
+
+
+def test_the_submit_agent_can_only_look_and_click(ba):
+    actions = ba._secret_scoped_tools(ba._NOT_WHEN_SENDING).registry.registry.actions
+    assert "click" in actions and "done" in actions
+    assert not {"input", "upload_file", "select_dropdown", "navigate", "evaluate", "send_keys"} & set(actions)
 
 
 @pytest.mark.parametrize("page, asked", [
@@ -572,7 +604,7 @@ class SaysItSentLLM(ScriptedLLM):
     def next_action(self, text: str) -> list[dict]:
         if "candidate has reviewed" in text and self.clicks:
             self.clicks = False
-            return [{"evaluate": {"code": "(function(){document.getElementById('submit').click();return 1})()"}}]
+            return [{"click": {"index": int(re.findall(r"\[(\d+)\]<button", text)[-1])}}]
         self.sending = True
         return super().next_action(text)
 

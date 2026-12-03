@@ -32,6 +32,8 @@ def _on_form(ba, site, check):
             async def fill(element_id, value):
                 return await form_widgets.fill(session, await node(element_id), value)
 
+            fill.session = session
+
             async def read(element_id):
                 return await form_widgets.read_options(await form_widgets.Field(session, await node(element_id)).open())
 
@@ -67,6 +69,30 @@ def test_every_kind_of_field_is_filled_and_checked(ba, site):
 
         assert await held("country") == ["+44"]                         # it shows only the dial code
         assert await held("candidate-location") == ["Bristol, England, United Kingdom"]
+    _on_form(ba, site, check)
+
+
+def test_a_greenhouse_form_reads_back_as_it_was_filled_and_a_changed_field_shows(ba, site):
+    from app import verify
+    answers = {"visa": ("Do you now or in the future require visa sponsorship to work in the UK?", "Yes"),
+               "ethnicity": ("How would you describe your race / ethnicity? Please select more than one if applicable.", "Black African"),
+               "school": ("School", "The University of the West of England, Bristol"), "notice": ("Notice period", "Immediately"),
+               "candidate-location": ("Location (City)", "Bristol, United Kingdom"), "d2": ("Undergrad Discipline(s)", "Computer Science"),
+               "consent": ("I consent to the processing of my data", "Yes"), "why": ("Why are you applying to this role?", "To build.")}
+    persona = {"core_info": {"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+44 7700 900456"}}
+
+    async def check(fill, read, held):
+        for field, value in [("first_name", "Ada"), ("last_name", "Lovelace"), ("email", "ada@example.com"), ("phone", "7700900456"),
+                             *((f, a) for f, (_, a) in answers.items())]:
+            assert (await fill(field, value))[0], field
+        questions = [{"question": q, "answer": a, "source": "saved"} for q, a in answers.values()]
+
+        async def back():
+            fields = await form_widgets.filled_fields(fill.session)
+            return [r for r in verify.read_back(fields, questions, persona, form_widgets.same_question) if r["status"] != "ok"]
+        assert await back() == []
+        assert (await fill("visa", "No"))[0] and (await fill("first_name", "Lovelace"))[0]
+        assert {r["label"].split("*")[0] for r in await back()} == {answers["visa"][0], "First Name"}
     _on_form(ba, site, check)
 
 

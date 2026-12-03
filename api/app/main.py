@@ -1184,13 +1184,19 @@ async def autopilot_stop(current_user: Annotated[auth.User, Depends(auth.get_cur
 @app.get("/autopilot/blockers")
 async def autopilot_blockers(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """The questions held forms are waiting on, the ones that would free the most first."""
-    return autopilot.blockers(current_user.id)
+    return await autopilot.shown_blockers(current_user.id)
+
+
+@app.get("/autopilot/audit")
+async def autopilot_audit(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """What today's checks say about the answers, drafts and questions of past runs."""
+    return autopilot.audit(current_user.id)
 
 
 @app.get("/autopilot/runs")
 async def autopilot_runs(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """Every job autopilot has dealt with, latest first, with which screenshots it kept."""
-    runs = tracker.list_autopilot_runs(current_user.id)
+    runs = await autopilot.shown_runs(current_user.id)
     for run in runs:
         run["screenshots"] = [w for w in autopilot.SCREENSHOTS if os.path.exists(autopilot.screenshot_path(run, w))]
         run.pop("user_id", None)

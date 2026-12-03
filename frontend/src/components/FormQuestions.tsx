@@ -38,15 +38,18 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
   /** Called once the answer is saved, when it differs from what the agent put on the form. */
   onSaved: (a: ReviewAnswer) => void;
 }) {
-  const [value, setValue] = useState(q.answer);
+  const [value, setValue] = useState(q.answer || q.suggestion || "");
   const [every, setEvery] = useState(false);
   const [editing, setEditing] = useState(q.source === "needs_you" && !q.leave_blank);
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
   const labelId = useId();
+  const listId = useId();
 
   const source: AnswerSource = state === "saved" ? "saved" : q.source;
-  const canSave = value.trim().length > 0 && state !== "saving";
+  // On a long list that was read in full, only one of its options will do.
+  const offList = q.options.length > 60 && !q.partial && !q.multi && !q.options.includes(value.trim());
+  const canSave = value.trim().length > 0 && state !== "saving" && !offList;
   const canGeneralise = q.kind === "fact" && namesEmployer(q.question, company) && !namesEmployer(value, company);
   const chosen = parts(value);
 
@@ -70,7 +73,15 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
   return (
     <li className="flex flex-col gap-2 py-[14px] border-t border-track first:border-t-0 first:pt-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <span id={labelId} className="flex-1 min-w-[200px] text-[13.5px] font-medium text-ink">{q.question}</span>
+        <span className="flex-1 min-w-[200px] flex flex-col gap-[3px]">
+          <span id={labelId} className="text-[13.5px] font-medium text-ink">{q.question}</span>
+          {q.after && (
+            <span className="text-[12px] leading-[1.45] text-ink-3">
+              Follows “{q.after.question}”{q.after.answer ? `, answered “${q.after.answer.slice(0, 80)}”` : ", not answered yet"}
+            </span>
+          )}
+          {q.details && <span className="text-[12px] leading-[1.45] text-ink-3 break-words">The form adds: {q.details}</span>}
+        </span>
         <Chip tone={TONE[source]} size="sm" className="font-semibold">
           {q.leave_blank && source === "needs_you" ? "Left blank" : SOURCE_LABEL[source]}
         </Chip>
@@ -88,6 +99,17 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
                 </label>
               ))}
             </div>
+          ) : q.options.length > 60 || q.partial ? (
+            <>
+              <input aria-labelledby={labelId} className={inputClass} list={listId} value={value} placeholder="Type to search the list"
+                onChange={(e) => setValue(e.target.value)} />
+              <datalist id={listId}>{q.options.map((o) => <option key={o} value={o} />)}</datalist>
+              <span className="text-[12px] leading-[1.45] text-ink-3">
+                {q.partial ? "The form's list goes on past what could be read, so you can type one that isn't here: it's searched for on the form."
+                  : value && !q.options.includes(value) ? "That isn't on the form's list: pick one of its options."
+                  : `The whole list, ${q.options.length.toLocaleString("en-GB")} options.`}
+              </span>
+            </>
           ) : q.options.length > 0 ? (
             <select aria-labelledby={labelId} className={inputClass} value={value} onChange={(e) => setValue(e.target.value)}>
               <option value="">Choose an answer…</option>
@@ -104,9 +126,14 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
               Use this answer when any employer asks
             </label>
           )}
+          {q.unclear && (
+            <span className="text-[12px] leading-[1.45] text-amber-text">
+              Autopilot couldn&apos;t read what this asks. Look at it on the form before you answer.
+            </span>
+          )}
           <span className="flex flex-wrap gap-2">
             <button type="button" onClick={save} disabled={!canSave} className={buttonClass("primary", "sm")}>
-              {state === "saving" ? <Spinner /> : null}Save answer
+              {state === "saving" ? <Spinner /> : null}{q.suggestion && value === q.suggestion ? "That's right, save it" : "Save answer"}
             </button>
             {(q.source !== "needs_you" || q.leave_blank) && (
               <button type="button" onClick={() => { setEditing(false); setValue(q.answer); }} className={buttonClass("quiet", "sm")}>
@@ -133,7 +160,7 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
           <Icon name="check" size={13} strokeWidth={2.4} />{q.source === "needs_you" || approve === "Approve" ? savedNote : "Saved for your next form."}
         </span>
       ) : q.because ? (
-        <span className="text-[12px] leading-[1.45] text-ink-3">{q.because}</span>
+        <span className="text-[12px] leading-[1.45] text-ink-3">{q.because}{q.checked ? " · second check agreed" : ""}</span>
       ) : null}
 
       {(q.source === "drafted" || q.leave_blank) && !editing && state !== "saved" && (

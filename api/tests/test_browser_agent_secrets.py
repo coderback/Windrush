@@ -292,7 +292,7 @@ def test_without_sensitive_data_actions_pass_through(scoped_tools):
 def test_both_agents_get_the_scoped_tools_and_the_secret(fake_browser, monkeypatch):
     made = []
     scoped = ba._secret_scoped_tools
-    monkeypatch.setattr(ba, "_secret_scoped_tools", lambda: made.append(scoped()) or made[-1])
+    monkeypatch.setattr(ba, "_secret_scoped_tools", lambda *a: made.append(scoped(*a)) or made[-1])
     _apply(["submit"])
     fill, submit = fake_browser
     assert submit["task"] == ba._SUBMIT_TASK

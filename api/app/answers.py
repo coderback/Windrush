@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from . import agent, doc_check, standing, tracker
+from . import agent, doc_check, standing, tracker, verify
 from .models import is_present_end_date
 
 logger = logging.getLogger("windrush.answers")
@@ -73,6 +73,23 @@ def without_company(question: str, company: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", THIS_COMPANY, question, flags=re.I) if name else question
 
 
+# What a page's own widgets leave in a label: a search box's "nothing found", and a hint run on to the question.
+_WIDGET_WORDS = re.compile(r"\s*\b(?:No (?:location|results?|options?|matches) found\b.*|Loading\W*$)", re.I)
+_RUN_ON = re.compile(r"(?<=[a-z?:.])(?=(?:Select|Choose|Check|Tick) (?:all|one|up to)\b)")
+
+
+def clean_label(text) -> str:
+    text = " ".join(str(text or "").split())
+    cleaned = " ".join(_RUN_ON.sub(" ", _WIDGET_WORDS.sub("", text)).split())
+    return cleaned or text
+
+
+def unclear(question: dict) -> bool:
+    """Whether what was read off the form isn't a question at all: an option's own words ("Yes"), or nothing."""
+    key = question_key(question.get("question") or "")
+    return len(key) < 2 or key in {"yes", "no", "select", "other", "i agree", "agree", "true", "false"}
+
+
 def _clean_questions(questions) -> list[dict]:
     out, seen = [], set()
     for raw in (questions or [])[:_MAX_QUESTIONS]:
@@ -80,7 +97,7 @@ def _clean_questions(questions) -> list[dict]:
             raw = {"question": raw}
         if not isinstance(raw, dict):
             continue
-        text = " ".join(str(raw.get("question") or "").split())[:500]
+        text = clean_label(raw.get("question"))[:500]
         key = question_key(text)
         if not key or key in seen:
             continue
@@ -102,6 +119,8 @@ def _clean_questions(questions) -> list[dict]:
             question["multi"] = True       # several of its options may be chosen
         if isinstance(raw.get("required"), bool):
             question["required"] = raw["required"]
+        if raw.get("partial") or cut_short(options):
+            question["partial"] = True     # its list goes on past what could be read
         out.append(question)
     return out
 
@@ -343,8 +362,16 @@ def bank_facts(bank: list[dict], company: str = "") -> list[Fact]:
     return facts
 
 
+_HEARD = re.compile(
+    r"\bhow\b.{0,25}\b(?:you|u)\b.{0,20}\b(?:hear|heard|find|found|learn(?:ed|t)?|discover(?:ed)?)\b.{0,25}\b(?:about|of|out|us|this|the|role|job)\b|"
+    r"\bwhere\b.{0,15}\b(?:hear|heard)\b|\b(?:referral|application)\s+source\b", re.I)
+
+
 def _bank_applies(entry: dict, company: str) -> bool:
-    return not entry.get("company") or _norm(entry["company"]) == _norm(company)
+    if entry.get("company"):
+        return _norm(entry["company"]) == _norm(company)
+    # Saved before these were kept per employer: which one it was about isn't known.
+    return not _HEARD.search(entry.get("question") or "")
 
 
 # ── Reading answers against a question ─────────────────────────────────────────────────────────
@@ -360,6 +387,12 @@ def _polarity(text: str) -> bool | None:
     if not words:
         return None
     return True if words[0] in _YES else False if words[0] in _NO else None
+
+
+# "No" that only says what there is none of ("Visa with no work restrictions", "No restrictions") is no answer of No.
+_SAYS_NO = re.compile(r"^\W*no\b\s*(?:$|[,.;:()–—-]|(?:i|we|not|never)\b)", re.I)
+_AFFIRMS = {"consent", "i consent", "checked", "agree", "i agree", "agreed", "accept", "i accept", "accepted", "acknowledged",
+            "i acknowledge", "confirmed", "i confirm"}
 
 
 _NEGATED = re.compile(r"\b(?:not|without|never|unable|no longer|neither|nor)\b|n['’]t\b", re.I)
@@ -406,8 +439,11 @@ def pick_option(value: str, options: list[str]) -> str | None:
         return exact[0]
     if len(_named_options(value, options)) > 1:
         return None     # it names several: taking the first would drop the rest without a word
-    if v in _NONE_HELD and all(_polarity(n) is not None for n, _ in normed):
+    yes_or_no = all(_polarity(n) is not None for n, _ in normed)
+    if yes_or_no and v in _NONE_HELD:
         v = "no"        # "Do you hold any clearance?" saved as "None", asked again as a yes or no
+    if yes_or_no and v in _AFFIRMS:
+        v = "yes"       # a box ticked on one form is a Yes on the next
     pol = _polarity(v)
     if pol is not None and len(v.split()) == 1:
         same = [o for n, o in normed if _polarity(n) is pol]
@@ -415,14 +451,33 @@ def pick_option(value: str, options: list[str]) -> str | None:
     if _DECLINE_RE.search(value):
         declines = [o for n, o in normed if _DECLINE_RE.search(o)]
         return declines[0] if len(declines) == 1 else None
-    for match in (lambda n: n.startswith(v + " ") or v.startswith(n + " "),
-                  lambda n: f" {v} " in f" {n} " or f" {n} " in f" {v} "):
-        found = [o for n, o in normed if n and match(n)]
+    words = _option_words(value)
+    most = max((len(_option_words(o) & words) for o in options), default=0)
+
+    def says(n: str, o: str) -> bool:
+        """Whether an option found inside the value may stand for it: a bare yes or no only when the value opens with
+        it, and any other only when no option shares more of the value's words. A place of study only when it covers
+        most of the name: "University of the West" isn't "University of the West of England"."""
+        if n in _YES:
+            return v.startswith(n + " ")
+        if n in _NO:
+            return bool(_SAYS_NO.match(value))
+        shared = len(_option_words(o) & words)
+        if shared < most:
+            return False
+        return not (_INSTITUTION.search(o) and shared / max(1, len(words)) < 0.75)
+
+    for match in (lambda n, o: n.startswith(v + " ") or v.startswith(n + " ") and says(n, o),
+                  lambda n, o: f" {v} " in f" {n} " or f" {n} " in f" {v} " and says(n, o)):
+        found = [o for n, o in normed if n and match(n, o)]
         if len(found) == 1:
             return found[0]
         if found:
             break
     return _covering_option(value, options)
+
+
+_INSTITUTION = re.compile(r"\b(?:universit\w+|college|school|institut\w+|academy|polytechnic)\b", re.I)
 
 
 _OPTION_STOP = {"the", "of", "and", "a", "an", "in", "at", "for", "to", "or", "on"}
@@ -645,6 +700,9 @@ def _says_yes_or_no(answer: str, cited: list[Fact], question: str) -> bool:
     return polarity and any(mentions(part, question) for f in cited if f.summary for part in _parts(f.value))
 
 
+_SPOKEN = re.compile(r"\b(?:primary|first|native|main)\s+(?:spoken\s+)?language\b|\bmother\s+tongue\b|\bnative\b.{0,20}\bspeaker\b", re.I)
+
+
 def resolve_fact(question: dict, reading: dict, facts: dict[str, Fact], job_location: str = "") -> tuple[str, list[Fact]] | None:
     """
     The answer to a fact question that a model's `reading` ({fact_ids, answer}) supports, with the facts
@@ -656,6 +714,8 @@ def resolve_fact(question: dict, reading: dict, facts: dict[str, Fact], job_loca
     text, options = question["question"], question["options"]
     if any(f.uk for f in cited) and not about_uk(text, job_location):
         return None
+    if _SPOKEN.search(text) and any(f.id == "skills" for f in cited) and all(f.source != "saved" for f in cited):
+        return None     # a skills list that names English doesn't say it's their first language
     said = str(reading.get("answer") or "").strip()
     first = cited[0]
 
@@ -896,7 +956,8 @@ _WRITE_SYSTEM = (
     "question ('a time when…'), tell one story from the story bank in situation, task, action, result order, "
     "without those labels. For why this role or company, tie what the advert says this team "
     "does to the candidate's own experience, so that no other company's name could replace this one. Where a "
-    "saved answer fits, keep its substance and adapt it to this job. Length: {length}. No greeting, sign-off, "
+    "saved answer fits, keep its substance and adapt it to this job. Say only what the question asks: never raise "
+    "visas, sponsorship, pay, notice, start dates or what the candidate hasn't done unless it asks. Length: {length}. No greeting, sign-off, "
     "headings or bullet points. Don't use these words: {banned}. "
     'Return ONLY JSON: {{"answer": str}}'
 )
@@ -922,10 +983,14 @@ async def _write(question: dict, persona: dict, job: dict, cover_letter: str, sa
     return " ".join(answer.split()) if isinstance(answer, str) else ""
 
 
-def _findings(answer: str, persona: dict, job: dict, extra_source: str) -> list[dict]:
+def _findings(answer: str, persona: dict, job: dict, extra_source: str, question: dict) -> list[dict]:
     doc = {"paragraphs": [answer]}
+    asked = f"{question['question']} {question.get('details') or ''}"
+    long = [] if standing.fits_as_asked(asked, answer) else [
+        {"kind": "length", "field": "answer", "label": "As asked", "value": "length",
+         "message": "it isn't the length the question asks for, or leaves out the link it asks for"}]
     return (doc_check.check_facts("cover_letter", doc, persona, job, extra_source)
-            + doc_check.check_style("cover_letter", doc))
+            + doc_check.check_style("cover_letter", doc) + verify.unasked(asked, answer) + long)
 
 
 async def draft_answer(question: dict, persona: dict, job: dict, cover_letter: str = "",
@@ -937,16 +1002,18 @@ async def draft_answer(question: dict, persona: dict, job: dict, cover_letter: s
     answer = await _write(question, persona, job, cover_letter, saved)
     if not answer:
         return "", []
-    found = _findings(answer, persona, job, extra)
+    found = _findings(answer, persona, job, extra, question)
     if found:
         revised = await _write(question, persona, job, cover_letter, saved,
                                fix=agent._issue_lines(found), draft=answer)
         if revised:
-            after = _findings(revised, persona, job, extra)
+            after = _findings(revised, persona, job, extra, question)
             if agent._better(found, after):
                 answer, found = revised, after
     max_words, max_chars = _limits(question)
-    return _fit(answer, max_words, max_chars), [f"{f['label']}: {f['message']}" for f in found]
+    answer = _fit(answer, max_words, max_chars)
+    claims = await verify.unbacked_claims(question["question"], answer, persona, job, cover_letter)
+    return answer, [f"{f['label']}: {f['message']}" for f in found] + claims
 
 
 # ── Answering a form's questions ───────────────────────────────────────────────────────────────
@@ -956,7 +1023,7 @@ def _result(question: dict, kind: str, source: str, answer: str = "", because: s
     result = {"question": question["question"], "options": question["options"], "kind": kind, "source": source,
               "answer": answer if source != "needs_you" else "", "because": because, "bank_id": bank_id,
               "flags": flags or []}
-    return {**result, **{k: question[k] for k in ("multi", "required") if k in question}}
+    return {**result, **{k: question[k] for k in ("multi", "required", "details", "partial") if question.get(k) is not None}}
 
 
 def _saved_match(question: dict, bank: list[dict], company: str) -> dict | None:
@@ -991,6 +1058,17 @@ def history_facts(user_id: str, company: str) -> list[Fact]:
     return facts
 
 
+def cut_short(options: list[str]) -> bool:
+    """Whether a list reads as the first page of a longer one: alphabetical, a round number of them, and stopping well
+    before Z ("Aalborg University" … "Atlanta College of Arts")."""
+    real = [o for o in options if not re.match(r"\W*(?:other|not listed|none|n/?a|did not|click here|select)\b", o, re.I)]
+    if len(real) < 25 or not (len(options) % 50 == 0 or len(real) % 50 == 0):
+        return False
+    firsts = [o[:1].lower() for o in real]
+    in_order = sum(a <= b for a, b in zip(firsts, firsts[1:])) / (len(firsts) - 1)
+    return in_order > 0.95 and firsts[-1].isalpha() and firsts[-1] < "s"
+
+
 def _left_blank(question: dict, kind: str, because: str) -> dict:
     """A question that needs no answer: not filled in, and not waiting for the user."""
     return {**_result(question, kind, "needs_you", because=because), "leave_blank": True}
@@ -1021,14 +1099,43 @@ def follow_up_applies(questions: list[dict], i: int) -> bool:
 
 
 def ruled_out(questions: list[dict], i: int) -> bool:
-    """Whether question i is an open-ended follow-up the form doesn't require and the answer before it rules out: there
-    is nothing to write, and what's drafted for it mustn't go out."""
-    q = questions[i]
-    return q.get("required") is not True and not q.get("options") and not follow_up_applies(questions, i)
+    """Whether question i is a follow-up the form doesn't require and the answer before it rules out: there is nothing
+    to say, and what's drafted or saved for it mustn't go out."""
+    return questions[i].get("required") is not True and not follow_up_applies(questions, i)
 
 
-def left_out(question: dict) -> dict:
-    return _left_blank({**question, "options": []}, "written", "A follow-up that doesn't apply: left blank")
+def left_out(question: dict, before: dict | None = None) -> dict:
+    said = f"you answered “{before['answer'][:60]}” to “{before['question'][:80]}”" if before and before.get("answer") else ""
+    return _left_blank(question, question.get("kind") or "fact", f"Doesn't apply: {said}" if said else "A follow-up that doesn't apply")
+
+
+# Wording that leans on the question before it: "If so, …", "from the cities above", "your answer to the above question".
+_LEANS = re.compile(r"^\W*(?:if\b|and\b|or\b)|\b(?:above|previous|preceding)\b|\bthese\b", re.I)
+
+
+def add_context(results: list[dict]) -> list[dict]:
+    """Each result, with the question before it and its answer (`after`) where its wording needs them to make sense."""
+    for before, result in zip(results, results[1:]):
+        if _LEANS.search(result["question"]):
+            result["after"] = {"question": before["question"], "answer": before.get("answer") or ""}
+    return results
+
+
+def presentable(questions: list[dict]) -> list[dict]:
+    """A form's stored questions as the user should see them: labels without a widget's words, follow-ups that don't
+    apply marked so, and the context the others need. For forms read before these were kept."""
+    out = []
+    for q in questions:
+        q = {**q, "question": clean_label(q["question"])}
+        if unclear(q):
+            q["unclear"] = True
+        if cut_short(q.get("options") or []):
+            q["partial"] = True
+        out.append(q)
+    for i, q in enumerate(out):
+        if q.get("source") == "needs_you" and not q.get("leave_blank") and ruled_out(out, i):
+            out[i] = {**q, **left_out(q, out[i - 1] if i else None)}
+    return add_context(out)
 
 
 async def _read_again(questions: list[dict], blanks: list[int], facts: list[Fact], by_id: dict[str, Fact],
@@ -1128,10 +1235,14 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
 
     # The very question answered before: reused as saved, when it fits the form's options.
     for i, q in enumerate(questions):
+        if unclear(q):
+            results[i] = {**_result(q, "fact", "needs_you", because="What the form asks here couldn't be read: see it on the form"),
+                          "unclear": True}
+            continue
         entry = _saved_match(q, bank, company)
         if entry:
             answer = pick_answer(q, entry["answer"]) if entry["kind"] == "fact" else entry["answer"]
-            if not answer and q.get("saved_only"):
+            if not answer and (q.get("saved_only") or q.get("partial")):
                 # A searchable list shows only its first results (DV Trading's School: 100 of thousands, "Other"
                 # among them only once typed): the field's own search finds the saved answer, so it goes as saved.
                 answer = entry["answer"]
@@ -1142,7 +1253,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
         if results[i] is None and q.get("saved_only"):
             results[i] = _result(q, "fact", "needs_you", "", "No saved answer to this field")
         elif results[i] is None and unattended is not None:
-            ruled = standing.settle(q, unattended)
+            ruled = standing.settle(q, unattended) or (standing.settle_heard(q, unattended) if _HEARD.search(q["question"]) else None)
             if ruled:
                 results[i] = _result(q, "fact", "saved", *ruled) if ruled[0] else _left_blank(q, "fact", ruled[1])
             elif standing.catch_all(q):
@@ -1150,7 +1261,8 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
 
     pending = [i for i, r in enumerate(results) if r is None]
     if not pending:
-        return results
+        return await _checked(questions, results, {}, persona, job) if unattended is not None else add_context(results)
+    inferred: dict[int, list[Fact]] = {}
     facts = profile_facts(persona) + list(extra_facts) + bank_facts(bank, company)
     by_id = {f.id: f for f in facts}
     readings = await _read([questions[i] for i in pending], facts, job)
@@ -1167,6 +1279,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
             resolved = resolve_fact(q, reading, by_id, job.get("location", ""))
             if resolved:
                 answer, rests_on = resolved
+                inferred[i] = rests_on
                 saved = next((f for f in rests_on if f.source == "saved"), None)
                 results[i] = _result(q, "fact", "saved" if saved else "profile", answer, _because(rests_on),
                                      saved.bank_id if saved else "")
@@ -1179,6 +1292,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
             saved = next((f for f in rests_on if f.source == "saved"), None)
             results[i] = _result(questions[i], "fact", "saved" if saved else "profile", answer, _because(rests_on),
                                  saved.bank_id if saved else "")
+            inferred[i] = rests_on
         for i in blanks:
             ruled = standing.settle_equality(questions[i], unattended) if results[i]["source"] == "needs_you" \
                 and results[i]["because"] != UNREAD else None
@@ -1188,9 +1302,11 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
         so_far = [{**q, "answer": (r or {}).get("answer", "")} for q, r in zip(questions, results)]
         for i in written:
             if ruled_out(so_far, i):
-                results[i] = left_out(questions[i])
+                results[i] = left_out({**questions[i], "kind": "written"}, so_far[i - 1] if i else None)
         written = [i for i in written if results[i] is None]
-        for n, entry in (await _same_written([questions[i] for i in written], bank, company)).items():
+        theirs = doc_check.persona_text(persona)
+        own = [e for e in bank if standing.only_their_own_names(e.get("answer") or "", theirs)]
+        for n, entry in (await _same_written([questions[i] for i in written], own, company)).items():
             results[written[n]] = _approved(questions[written[n]], entry)
         written = [i for i in written if results[i] is None]
 
@@ -1214,7 +1330,58 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
 
     for i, result in zip(written, await asyncio.gather(*(draft(i) for i in written))):
         results[i] = result
-    return results
+    return await _checked(questions, results, inferred, persona, job) if unattended is not None else add_context(results)
+
+
+async def _checked(questions: list[dict], results: list[dict], inferred: dict[int, list[Fact]], persona: dict,
+                   job: dict) -> list[dict]:
+    """The results with nobody watching, after every check on them (verify). What fails goes to the user, with what
+    would have been said as a suggestion and why it wasn't trusted."""
+    def doubt(i: int, why: str) -> None:
+        said = results[i]["answer"]
+        results[i] = {**_result(questions[i], "fact", "needs_you", because=f"Not trusted: {why}"), "suggestion": said}
+
+    for i, (q, r) in enumerate(zip(questions, results)):
+        if r["kind"] != "fact" or not r["answer"]:
+            continue
+        text = f"{q['question']} {q.get('details') or ''}"
+        if not q["options"]:
+            answer, why = verify.in_format(text, r["answer"])
+            if why:
+                doubt(i, why)
+                continue
+            r["answer"] = answer
+        why = verify.contradiction(q["question"], r["answer"], _polarity(r["answer"]), persona,
+                                   about_uk(q["question"], job.get("location", "")))
+        if why:
+            doubt(i, why)
+    for i, r in enumerate(results):
+        if r["kind"] == "fact" and not r.get("leave_blank") and ruled_out(results, i):
+            results[i] = left_out(r, results[i - 1] if i else None)
+
+    for i in inferred:
+        if verify.stated(questions[i]["question"], _polarity(results[i]["answer"]), persona,
+                         about_uk(questions[i]["question"], job.get("location", ""))):
+            results[i]["checked"] = True        # the profile's own answer to just this
+    asked = [i for i in inferred if results[i]["answer"] and not results[i].get("checked")]
+    items = [{**questions[i], "answer": "(private)" if any(f.private for f in inferred[i]) else results[i]["answer"],
+              "evidence": [f"{f.label} = {'(private)' if f.private else f.value}" for f in inferred[i]]} for i in asked]
+    private = {i for i in inferred if any(f.private for f in inferred[i])}
+    others = [f"{r['question'][:120]}: {r['answer'][:120]}" for i, r in enumerate(results)
+              if r["answer"] and r["kind"] == "fact" and i not in asked and i not in private and not _PERSONAL.search(r["question"])]
+    verdicts = await verify.second_opinions(items, job, others)
+    for n, i in enumerate(asked):
+        verdict, why = verdicts[n] if verdicts is not None else ("unsupported", "the second check couldn't be made")
+        if verdict != "ok":
+            doubt(i, why or "a second check didn't agree")
+        else:
+            results[i]["checked"] = True
+    return add_context(results)
+
+
+# Answers that never go to the model, even as context.
+_PERSONAL = re.compile(r"salar|pay\b|compensation|bonus|gender|\bsex|ethnic|\brace\b|racial|disab|religio|faith|veteran|\bage\b|orientation|"
+                       r"trans|neurodiv|household|occupation|pronoun|address|postcode|phone|e-?mail|birth|\bname\b|nationalit|citizen", re.I)
 
 
 # ── The answer bank ────────────────────────────────────────────────────────────────────────────
@@ -1235,5 +1402,7 @@ def save(user_id: str, question: str, answer: str, kind: str = "fact", company: 
         raise ValueError("a question and an answer are both needed")
     if kind not in tracker.ANSWER_KINDS:
         raise ValueError(f"kind must be one of {tracker.ANSWER_KINDS}")
-    company = company.strip() if company and mentions(company, f"{question}\n{answer}") else ""
+    # Where they heard of a job is about that job, whatever the question's words.
+    keep = company and (mentions(company, f"{question}\n{answer}") or _HEARD.search(question))
+    company = company.strip() if keep else ""
     return tracker.save_answer(user_id, question, question_key(question), answer, kind, company)

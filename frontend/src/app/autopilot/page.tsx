@@ -14,11 +14,12 @@ import { load, useResource } from "@/lib/store";
 import { documentFileName, jobKey, longAgo } from "@/lib/format";
 import { jobHref, rememberJob } from "@/lib/jobs";
 import {
-  BLOCKERS_URL, dismissRun, downloadDocument, downloadPack, retryRun, RUNS_URL, runNow, saveSettings, screenshotUrl,
+  AUDIT_URL, BLOCKERS_URL, dismissRun, downloadDocument, downloadPack, retryRun, RUNS_URL, runNow, saveSettings, screenshotUrl,
   sendCode, STATUS_URL, stopRun,
 } from "@/lib/autopilot";
 import type {
-  AutopilotBlocker, AutopilotOutcome, AutopilotRules, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
+  AuditFinding, AutopilotBlocker, AutopilotOutcome, AutopilotRules, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
+  ReceiptLine,
 } from "@/lib/types";
 
 type Tab = "queue" | "sent" | "practice" | "other";
@@ -75,6 +76,7 @@ function lastRunLine(last: AutopilotStatus["last"]): string | null {
 const RULES: { name: keyof AutopilotRules; label: string; choices: [string, string][] }[] = [
   { name: "future_contact", label: "Employers contacting you about other jobs", choices: [["yes", "Yes, they can"], ["no", "No"]] },
   { name: "ai_notes", label: "AI taking notes in your interviews", choices: [["yes", "Yes, I agree"], ["no", "No"]] },
+  { name: "heard", label: "How you heard of a job autopilot found", choices: [["job_board", "Job board"], ["company_site", "Company website"]] },
   { name: "equality", label: "Equality questions you haven't answered", choices: [["prefer_not", "Prefer not to say, or left blank"]] },
 ];
 
@@ -206,6 +208,7 @@ function Settings({ settings }: { settings: AutopilotSettings }) {
             {settings.skip_optional ? " required" : ""} left blank that asks for an answer;
           </li>
           <li>you haven&apos;t applied to the job since, and sending is still on when the form is ready;</li>
+          <li>a second check agreed with every answer inferred for you, and the filled form read back as it should;</li>
           <li>no required field is empty, and the CV and cover letter say nothing your persona doesn&apos;t back;</li>
           <li>fewer than {settings.daily_cap} went out in the last 24 hours.</li>
         </ul>
@@ -300,8 +303,10 @@ function WaitingOn({ id, title, about, list }: { id: string; title: string; abou
         {shown.map((b) => {
           const q: FormAnswer = {
             question: b.question, options: b.options, kind: b.kind, multi: b.multi, answer: b.draft, bank_id: "",
-            flags: b.flags ?? [], source: b.draft ? "drafted" : "needs_you",
+            flags: b.flags ?? [], source: b.kind === "written" && b.draft ? "drafted" : "needs_you",
+            details: b.details, after: b.after, partial: b.partial, unclear: b.unclear, suggestion: b.suggestion, required: b.required,
             because: [
+              b.suggestion ? b.because ?? "" : "",
               `Asked by ${Array.from(new Set(b.jobs.map((j) => j.company))).join(", ")}`,
               b.unlocks > 0 ? `the last thing ${plural(b.unlocks, "form")} ${b.unlocks === 1 ? "needs" : "need"}` : "",
               b.reusable ? "once approved, reused word for word" : "",
@@ -323,6 +328,83 @@ function WaitingOn({ id, title, about, list }: { id: string; title: string; abou
   );
 }
 
+const AUDIT_KIND: Record<AuditFinding["kind"], string> = {
+  wrong: "Answers that don't hold up", draft: "Drafts to fix", question: "Questions put badly",
+};
+
+/** What today's checks say about past runs, sent or not. */
+function Audit() {
+  const audit = useResource<AuditFinding[]>(AUDIT_URL, { staleMs: 0 });
+  const [open, setOpen] = useState(false);
+  const list = audit.data ?? [];
+  if (list.length === 0) return null;
+  const kinds = (Object.keys(AUDIT_KIND) as AuditFinding["kind"][])
+    .map((k) => [k, list.filter((f) => f.kind === k)] as const).filter(([, l]) => l.length > 0);
+  const sent = list.filter((f) => f.outcome === "submitted" || f.outcome === "unconfirmed").length;
+  return (
+    <section aria-labelledby="audit" className="flex flex-col gap-3 p-4 rounded-inner bg-subtle">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-[2px] max-w-[70ch]">
+          <h2 id="audit" className="m-0 text-[14px] font-semibold">Past runs, checked again</h2>
+          <span className="text-[12.5px] leading-[1.5] text-ink-3">
+            {kinds.map(([k, l]) => `${AUDIT_KIND[k]}: ${l.length}`).join(" · ")}. {sent > 0 ? `${sent} on applications that were sent.`
+              : "None of these was sent."} A run that carries on answers them afresh.
+          </span>
+        </div>
+        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={buttonClass("quiet", "xs")}>
+          {open ? "Hide" : "Show"}
+        </button>
+      </div>
+      {open && kinds.map(([k, l]) => (
+        <div key={k} className="flex flex-col gap-1">
+          <h3 className="m-0 text-[13px] font-semibold text-ink">{AUDIT_KIND[k]}</h3>
+          <ul className="m-0 p-0 list-none flex flex-col">
+            {l.map((f, i) => (
+              <li key={`${f.run_id}${f.question}${i}`} className="flex flex-col gap-[2px] py-2 border-t border-track first:border-t-0 text-[12.5px] leading-[1.5]">
+                <span className="text-ink-3">{f.company} · {f.title} · {OUTCOME[f.outcome].label}</span>
+                <span className="text-ink">{f.question}{f.kind === "wrong" && f.answer ? `: “${f.answer.slice(0, 120)}”` : ""}</span>
+                <span className="text-amber-text">{f.why.charAt(0).toUpperCase() + f.why.slice(1)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+const RECEIPT: Record<ReceiptLine["status"], string> = { ok: "As it should be", mismatch: "Wrong", missing: "Not seen", unread: "Couldn't read" };
+
+/** The filled form, read back field by field. */
+function Receipt({ lines }: { lines: ReceiptLine[] }) {
+  const [open, setOpen] = useState(false);
+  if (lines.length === 0) return null;
+  const bad = lines.filter((l) => l.status !== "ok");
+  return (
+    <section aria-label="What the form held" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <Chip size="sm" tone={bad.length ? "warn" : "positive"}>
+          {bad.length ? `${plural(bad.length, "field")} didn't read back right` : `${plural(lines.length, "field")} read back right`}
+        </Chip>
+        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={buttonClass("quiet", "xs")}>
+          {open ? "Hide what the form held" : "Show what the form held"}
+        </button>
+      </div>
+      {(open ? lines : bad).length > 0 && (
+        <ul className="m-0 p-0 list-none flex flex-col">
+          {(open ? lines : bad).map((l, i) => (
+            <li key={`${l.label}${i}`} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-x-3 gap-y-[2px] py-[6px] border-t border-track first:border-t-0 text-[12.5px] leading-[1.45]">
+              <span className="text-ink-2 break-words">{l.label}</span>
+              <span className="text-ink break-words">{l.value.slice(0, 160)}</span>
+              <span className={l.status === "ok" ? "text-teal-deep" : "text-amber-text"}>{RECEIPT[l.status]}{l.why ? `: ${l.why}` : ""}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 /** What held forms are waiting on: facts to answer, then drafts to read. */
 function Blockers({ scheduled }: { scheduled: boolean }) {
   const blockers = useResource<AutopilotBlocker[]>(BLOCKERS_URL, { staleMs: 0 });
@@ -335,6 +417,7 @@ function Blockers({ scheduled }: { scheduled: boolean }) {
         about={`The questions your held forms are waiting on. ${next}`} />
       <WaitingOn id="drafts" title="Drafts to read" list={list.filter((b) => b.kind === "written")}
         about="Written for these forms, and never sent until you've approved them." />
+      <Audit />
     </>
   );
 }
@@ -450,6 +533,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
               {run.screenshots.map((w) => <Shot key={w} runId={run.id} which={w} />)}
             </div>
           )}
+          <Receipt lines={run.receipt ?? []} />
           {run.questions.length > 0 && (
             <FormQuestions questions={run.questions} company={run.company}
               savedNote={`Saved. Press ${unopened ? "Fill it in now" : "Try again"} and autopilot fills it in, here and on later forms.`} />

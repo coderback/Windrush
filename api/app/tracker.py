@@ -195,6 +195,8 @@ def init_db(db_path: str = "") -> None:
             "ALTER TABLE autopilot_runs ADD COLUMN hold TEXT",
             "ALTER TABLE autopilot_runs ADD COLUMN profile_key TEXT",
             "ALTER TABLE autopilot_runs ADD COLUMN submit_clicked_at TEXT",
+            # What each field of the filled form held when it was read back (verify.read_back).
+            "ALTER TABLE autopilot_runs ADD COLUMN receipt TEXT",
             # Sent before the column was there: they count towards the limit, and aren't sent again.
             "UPDATE autopilot_runs SET submit_clicked_at=updated_at WHERE submit_clicked_at IS NULL "
             "AND outcome IN ('submitted', 'unconfirmed')",
@@ -808,6 +810,7 @@ def _autopilot_run(row: sqlite3.Row) -> dict:
     run["practice"] = bool(run["practice"])
     run["reasons"] = json.loads(run["reasons"] or "[]")
     run["questions"] = json.loads(run["questions"] or "[]")
+    run["receipt"] = json.loads(run.get("receipt") or "[]")
     run.pop("documents", None)   # the documents' content: autopilot_documents reads it
     return run
 
@@ -843,7 +846,8 @@ def start_autopilot_run(user_id: str, job: dict, outcome: str = "running", *, pr
 
 
 _RUN_FIELDS = {"outcome", "practice", "fit_score", "reasons", "questions", "notes", "cv_doc_id", "letter_doc_id",
-               "application_id", "documents", "hold", "submit_clicked_at", "profile_key", "level_match"}
+               "application_id", "documents", "hold", "submit_clicked_at", "profile_key", "level_match",
+               "receipt"}
 
 
 def update_autopilot_run(run_id: str, *, user_id: str, **fields) -> bool:
@@ -852,7 +856,7 @@ def update_autopilot_run(run_id: str, *, user_id: str, **fields) -> bool:
         raise ValueError(f"unknown autopilot run fields: {sorted(unknown)}")
     if "outcome" in fields and fields["outcome"] not in AUTOPILOT_OUTCOMES:
         raise ValueError(f"outcome must be one of {AUTOPILOT_OUTCOMES}")
-    for name in ("reasons", "questions"):
+    for name in ("reasons", "questions", "receipt"):
         if name in fields:
             fields[name] = json.dumps(list(fields[name]), ensure_ascii=False)
     if "documents" in fields:
