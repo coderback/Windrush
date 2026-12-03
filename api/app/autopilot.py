@@ -465,11 +465,39 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
     return not reasons
 
 
+def _reread(questions: list[dict], preview: form_preview.Preview | None) -> list[dict]:
+    """A held form's questions with their options as the form gives them now: what was stored may have been cut short, or
+    have changed. An answer the form no longer offers is asked again."""
+    now = {answers.question_key(q["question"]): q for q in preview.questions} if preview and preview.open else {}
+    out = []
+    for q in questions:
+        fresh = now.get(answers.question_key(answers.clean_label(q["question"])))
+        if fresh:
+            q = {**{k: v for k, v in q.items() if k != "partial"}, **{k: fresh[k] for k in ("required", "multi", "details") if k in fresh},
+                 "options": fresh["options"] or q.get("options") or []}
+            parts = q["answer"].split("; ") if q.get("multi") else [q.get("answer") or ""]
+            if q.get("kind") == "fact" and q.get("answer") and q["options"] \
+                    and not all(answers._in_options(p, q["options"]) for p in parts):
+                q.update(source="needs_you", answer="", because="The form no longer offers what was answered", bank_id="")
+        out.append(q)
+    return out
+
+
 async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> list[_Candidate]:
     """The jobs earlier runs left that are worth another go now, in the order to take them."""
     key, answered_at = profile_key(persona), tracker.answers_changed_at(user_id)
     live = cfg["live"]
     first, then, last, rechecked = [], [], [], 0
+
+    def due(row: dict) -> bool:
+        # Asked again after a while even when nothing changed: a question the model once failed to read would hold it
+        # for good.
+        asked_at = _parse(row["updated_at"])
+        return (row.get("profile_key") != key or max(answered_at, cfg["rules_at"]) > row["updated_at"]
+                or asked_at is None or datetime.now(timezone.utc) - asked_at >= _RETRY_AFTER)
+    held = [r for r in rows if r["outcome"] == "needs_you" and not _may_have_gone(r) and "code" not in (r.get("hold") or "")
+            and any(open_questions(r["questions"], cfg["skip_optional"])) and due(r)][:_RECHECK_PER_RUN]
+    forms = dict(zip((r["id"] for r in held), await form_preview.read_many([r["job_url"] for r in held])))
     for row in rows:
         outcome, kinds = row["outcome"], set((row.get("hold") or "").split(",")) - {""}
         if _may_have_gone(row) or outcome not in ("ready", "needs_you", "failed", "skipped"):
@@ -487,12 +515,9 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
         elif kinds and kinds <= {"cap", "off"}:
             into = first if live else None
         elif any(open_questions(row["questions"], cfg["skip_optional"])):
-            # Asked again after a while even so: a question the model once failed to read would hold it for good.
-            asked_at = _parse(row["updated_at"])
-            changed = (row.get("profile_key") != key or max(answered_at, cfg["rules_at"]) > row["updated_at"]
-                       or asked_at is None or datetime.now(timezone.utc) - asked_at >= _RETRY_AFTER)
-            if changed and rechecked < _RECHECK_PER_RUN:
+            if row["id"] in forms and rechecked < _RECHECK_PER_RUN:
                 rechecked += 1
+                row = {**row, "questions": _reread(row["questions"], forms[row["id"]])}
                 into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"], cfg["rules"]) else None
         elif "unopened" in kinds or not kinds & {"form", "documents"}:
             into = first

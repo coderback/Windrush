@@ -71,6 +71,39 @@ def test_an_answer_cant_contradict_the_profile(question, answer, polarity, uk, c
     assert bool(verify.contradiction(question, answer, polarity, PERSONA, uk)) is caught
 
 
+NEEDS = {**PERSONA, "core_info": {**PERSONA["core_info"], "require_sponsorship": True}}
+
+
+@pytest.mark.parametrize("question, persona, uk, answer", [
+    ("Would you now or in the future require a visa for employment for where this job is based?", NEEDS, True, ("require_sponsorship", True)),
+    ("Would you now or in the future require a visa for employment?", PERSONA, True, None),       # may hold one
+    ("Will you now or in the future require sponsorship (e.g., H-1B)?", NEEDS, True, ("require_sponsorship", True)),
+    ("Will you require sponsorship?", PERSONA, True, ("require_sponsorship", False)),
+    ("Are you legally authorized to work in the country where the job is located?", PERSONA, True, ("right_to_work_uk", True)),
+    ("Will you require sponsorship?", NEEDS, False, None),                                        # not the UK
+    ("Can you work without sponsorship?", NEEDS, True, None),
+    ("Are you authorised to work permanently in the UK, without a visa?", NEEDS, True, None),
+    ("Do you need a visa? If yes, please give its type.", NEEDS, True, None),
+    ("What visa do you need?", NEEDS, True, None), ("Do you need a visa to travel to the US on business?", NEEDS, True, None),
+    ("Do you have the right to work in the UK?", {"core_info": {}}, True, None),
+])
+def test_only_a_plain_question_takes_the_profiles_plain_answer(question, persona, uk, answer):
+    assert verify.plain_answer(question, persona, uk) == answer
+
+
+@pytest.mark.parametrize("options, answer", [
+    (YES_NO, "Yes"), ([], "Yes"), (["Yes, I will require sponsorship", "No, I won't"], "Yes, I will require sponsorship"),
+    (["Now", "In the future", "Never"], ""), (["Yes, now", "Yes, in the future", "No"], ""),
+])
+def test_a_plain_question_is_answered_without_the_model(model, options, answer):
+    q = "Will you now or in the future require sponsorship to work in the UK?"
+    fake = model(read={q: fact()})
+    got = answers.asyncio.run(answers.answer_questions([{"question": q, "options": options}], NEEDS, [], JOB, unattended={}))[0]
+    assert got["answer"] == answer and ("read_questions" in [label for label, _ in fake.seen]) is (answer == "")
+    if answer:
+        assert got["source"] == "profile" and got["checked"]
+
+
 def test_a_saved_answer_that_contradicts_the_profile_goes_to_the_user(model):
     q = {"question": "Do you have the right to work in the UK?", "options": YES_NO}
     model(read={})
@@ -202,6 +235,23 @@ def test_a_saved_answer_to_a_follow_up_that_doesnt_apply_stays_off_the_form(mode
     model(read={})
     got = alone([{"question": year, "options": ["2025", "2026"]}, {"question": other, "required": False}], bank=bank)
     assert got[0]["answer"] == "2025" and got[1]["leave_blank"] and not got[1]["answer"]
+
+
+def test_a_held_form_is_read_again_before_its_questions_are_asked_again():
+    stored = [{"question": "Which university?", "options": ["Aalborg", "Bath"], "kind": "fact", "source": "needs_you", "answer": "",
+               "partial": True},
+              {"question": "Level?", "options": ["Junior", "Senior"], "kind": "fact", "source": "saved", "answer": "Junior"},
+              {"question": "Team?", "options": ["Red"], "kind": "fact", "source": "saved", "answer": "Red"},
+              {"question": "Why?", "options": [], "kind": "written", "source": "drafted", "answer": "Because."}]
+    now = form_preview.Preview(True, [{"question": "Which university?", "options": ["Aalborg", "Bath", "York"], "required": True},
+                                      {"question": "Level?", "options": ["Graduate", "Experienced"], "required": True},
+                                      {"question": "Why?", "options": [], "required": False}])
+    got = autopilot._reread(stored, now)
+    assert got[0]["options"][-1] == "York" and got[0]["required"] and "partial" not in got[0]
+    assert (got[1]["source"], got[1]["answer"]) == ("needs_you", "")         # no longer offered
+    assert got[2] == stored[2] and got[3]["answer"] == "Because."
+    for nothing in (None, form_preview.Preview(False)):
+        assert autopilot._reread(stored, nothing) == stored
 
 
 def test_a_greenhouse_school_list_is_read_whole(monkeypatch):

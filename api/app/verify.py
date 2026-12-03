@@ -40,6 +40,29 @@ def stated(question: str, polarity: bool | None, persona: dict, about_uk: bool) 
     return bool(_SPONSORSHIP.search(question) and _REQUIRES.search(question)) and core.get("require_sponsorship") is polarity
 
 
+_NEEDS_VISA = re.compile(r"\b(?:requir\w*|need\w*)\b.{0,40}\b(?:visa|work\s+permit)\b", re.I)
+# More than a plain yes or no, or not about them needing one at all.
+_MORE = re.compile(r"\bif (?:so|yes|no)\b|\bplease (?:provide|give|state|specify|explain|describe|list)\b|\bwhat\b|\bwhich\b|\bwhen\b|"
+                   r"\btype of\b|\bexpir|\bhold\b|\btransfer\b|\badjust|\btravel|\bbusiness\b", re.I)
+
+
+def plain_answer(question: str, persona: dict, about_uk: bool) -> tuple[str, bool] | None:
+    """(the profile field, yes or no) for a question that asks just what the profile states outright about working in the
+    UK; None for anything more or narrower. Someone who needs sponsorship needs a visa; not needing it doesn't say the
+    opposite, as they may hold one."""
+    core = persona.get("core_info") or {}
+    if not about_uk or _TURNED.search(question) or _MORE.search(question):
+        return None
+    right, needs = core.get("right_to_work_uk"), core.get("require_sponsorship")
+    if _RIGHT_TO_WORK.search(question) and not _NARROWER.search(question):
+        return ("right_to_work_uk", right) if isinstance(right, bool) else None
+    if _SPONSORSHIP.search(question) and _REQUIRES.search(question):
+        return ("require_sponsorship", needs) if isinstance(needs, bool) else None
+    if _NEEDS_VISA.search(question) and needs is True:
+        return "require_sponsorship", True
+    return None
+
+
 def contradiction(question: str, answer: str, polarity: bool | None, persona: dict, about_uk: bool) -> str:
     """Why a yes or no contradicts what the profile states outright about working in the UK, or ''. Only for questions
     that ask just that: anything narrower ("permanently, without a visa") isn't settled by it."""
