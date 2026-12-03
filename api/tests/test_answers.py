@@ -902,14 +902,13 @@ def written(question, answer, company=""):
 
 
 def test_a_missed_reading_is_read_again_and_stands_only_when_two_agree(model):
-    ask_q = "Do you have the right to work in the UK?"
-    found, missed = {ask_q: fact("right_to_work_uk", answer="Yes")}, {ask_q: fact()}
-    question = [{"question": ask_q, "options": ["Yes", "No"]}]
-    ids = [f.id for f in answers.profile_facts(PERSONA)]
-    right = next(i for i in ids if "right" in i)
-    found = {ask_q: fact(right, answer="Yes")}
+    ask_q = "Which university did you go to?"
+    degree = next(f for f in answers.profile_facts(PERSONA) if f.id.startswith("education"))
+    name = next(p for p in answers._parts(degree.value) if "niversity" in p or "ollege" in p).strip()
+    found, missed = {ask_q: fact(degree.id, answer=name)}, {ask_q: fact()}
+    question = [{"question": ask_q, "options": [name, "Elsewhere"]}]
     model(read=missed, later=[found, found])
-    assert alone(question)[0]["answer"] == "Yes"
+    assert alone(question)[0]["answer"] == name
     model(read=missed, later=[found, missed])
     assert alone(question)[0]["source"] == "needs_you"
     fake = model(read=missed, later=[found, found])

@@ -1219,6 +1219,21 @@ async def approved_answers(questions: list[dict], bank: list[dict], company: str
             for i, e in (await _same_written(cleaned, bank, company)).items()}
 
 
+def _stated(question: dict, persona: dict, job: dict) -> dict | None:
+    """The answer to a question that asks just what the profile states outright (verify.plain_answer), without the model:
+    a yes or no on the form's own options, or on a question that takes one."""
+    options, text = question["options"], f"{question['question']} {question.get('details') or ''}"
+    plain = verify.plain_answer(text, persona, about_uk(question["question"], job.get("location", "")))
+    if not plain or (not options and _ASKS_FOR_CONTENT.search(question["question"])):
+        return None
+    said = "Yes" if plain[1] else "No"
+    answer = pick_option(said, options)
+    fact = next((f for f in profile_facts(persona) if f.id == plain[0]), None)
+    if not answer or not fact or _polarity(answer) is not plain[1]:
+        return None
+    return {**_result(question, "fact", "profile", answer, _because([fact])), "checked": True}
+
+
 async def answer_questions(questions, persona: dict, bank: list[dict], job: dict, cover_letter: str = "",
                            extra_facts: list[Fact] = (), unattended: dict[str, str] | None = None) -> list[dict]:
     """
@@ -1258,6 +1273,8 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
                 results[i] = _result(q, "fact", "saved", *ruled) if ruled[0] else _left_blank(q, "fact", ruled[1])
             elif standing.catch_all(q):
                 results[i] = _left_blank(q, "written", "Optional, and it asks nothing in particular: left blank")
+            else:
+                results[i] = _stated(q, persona, job)
 
     pending = [i for i, r in enumerate(results) if r is None]
     if not pending:
