@@ -298,3 +298,51 @@ def test_a_field_says_whether_it_must_be_answered_and_takes_several(ba, site):
     assert ba._takes(got["Languages used"]) == {"multi": True, "required": True}
     assert ba._takes(got["Anything else?"]) == {"multi": False, "required": False}
     assert_no_chromium_left()
+
+
+def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpressed(ba, site):
+    from browser_use import BrowserSession
+
+    from app import verify
+    visa, office = "Do you require UK Visa Sponsorship?", "Are you comfortable with this arrangement?"
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/ashby.html")
+            await asyncio.sleep(1.0)
+            await session.get_browser_state_summary(include_screenshot=False)
+            assert set(await ba._empty_required_fields(session)) == {"Name", visa, "Acknowledge & Confirm"}
+            assert await form_widgets.filled_fields(session) == []
+
+            field = await form_widgets.find_by_label(session, visa)
+            info = await field.describe()
+            assert (info["kind"], info["options"], info["group"], info["required"]) == ("radio", ["Yes", "No"], visa, True)
+            assert info["details"] == ""
+            assert await form_widgets.fill_field(field, "No") == (True, "No")
+            assert await form_widgets.fill_field(field, "Yes") == (True, "Yes")         # changing it presses the other
+            assert (await form_widgets.fill_field(field, "Maybe"))[0] is False
+            # By the index of one of its buttons, as the agent may give it
+            button = await session.get_element_by_index(await session.get_index_by_id("q2yes"))
+            info = await (await form_widgets.Field(session, button).open()).describe()
+            assert (info["group"], info["required"]) == (office, False)
+            assert await form_widgets.fill(session, button, "No") == (True, "No")
+            box = await form_widgets.find_by_label(session, "Acknowledge & Confirm")
+            assert (await form_widgets.fill_field(box, "Acknowledge & Confirm"))[0]
+
+            fields = await form_widgets.filled_fields(session)
+            assert [(f["label"].split(" *")[0], f["value"]) for f in fields] == [
+                (visa, "Yes"), (office, "No"), ("Privacy Policy", "Acknowledge & Confirm")]
+            asked = [{"question": q, "answer": a, "source": "saved"} for q, a in
+                     ((visa, "Yes"), (office, "Yes"), ("Privacy Policy", "Yes"))]
+            got = {r["label"]: r["status"] for r in verify.read_back(fields, asked, {}, form_widgets.same_question)}
+            assert got == {visa: "ok", office: "mismatch", "Privacy Policy": "ok"}
+            assert await ba._empty_required_fields(session) == ["Name"]
+            # Ticked from the user's own answer under its heading: not something the agent chose
+            assert await ba._answered_outside_tools(session, {visa, office, "Privacy Policy"}, {}) == []
+            assert len(await ba._answered_outside_tools(session, {visa, office}, {"x": "acknowledge confirm"})) == 1
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()

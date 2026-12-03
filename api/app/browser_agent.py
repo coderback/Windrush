@@ -1310,7 +1310,7 @@ _EMPTY_REQUIRED_JS = r"""() => {
     const box = el.getBoundingClientRect();
     return style.display !== 'none' && style.visibility !== 'hidden' && (box.width > 0 || box.height > 0);
   };
-  const markedRequired = el => el.required || el.getAttribute('aria-required') === 'true';
+  const markedRequired = el => el.required || el.getAttribute('aria-required') === 'true' || classRequired(el.labels && el.labels[0]);
   const labelOf = (el, doc) => {
     if (el.labels && el.labels.length) return text(el.labels[0]);
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
@@ -1340,6 +1340,12 @@ _EMPTY_REQUIRED_JS = r"""() => {
       if (['submit', 'button', 'reset', 'image', 'file'].includes(type) || el.disabled) continue;
       // e.g. the unlabelled required stub react-select renders while it has no value
       if (el.closest('[aria-hidden=true]')) continue;
+      const press = pressOf(el);
+      if (press) {
+        const asked = headFor(el, pressBoxes(el));
+        if ((pressRequired(el) || markedRequired(el) || starred(asked)) && press.some(shown) && !pressed(press).length) found.push(clean(asked));
+        continue;
+      }
       if (type === 'radio' || type === 'checkbox') {
         const key = el.name || el.id || labelOf(el, doc);
         if (groupsSeen.has(key)) continue;
@@ -1645,7 +1651,7 @@ async def _answered_outside_tools(browser_session, tool_filled: set[str], person
         label, value = field["label"], field["value"]
         if any(t and form_widgets.same_question(label, t) for t in tool_filled):
             continue
-        if not _asks_something(label) and value != "checked" \
+        if not _asks_something(label) and value != "checked" and not field.get("ticked") \
                 and set(re.findall(r"[a-z0-9]+", value.lower())) <= known:
             continue
         out.append(f"{label[:120] or 'A field with no label'}: {value[:80]}")

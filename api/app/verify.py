@@ -303,7 +303,8 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
             or [i for i, f in enumerate(fields) if f["label"] and same_question(f["label"], q["question"])]
         used.update(matches)
         if expected:
-            good = next((i for i in matches if holds(expected, fields[i]["value"])), None)
+            good = next((i for i in matches if holds(expected, fields[i]["value"])
+                         or fields[i].get("ticked") and holds(expected, "checked")), None)
             if good is not None:
                 out.append({"label": q["question"], "value": fields[good]["value"], "status": "ok", "why": ""})
             elif matches and not any(_key(fields[i]["label"]) == _key(q["question"]) for i in matches) and len(matches) > 1:

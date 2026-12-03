@@ -533,11 +533,20 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
     return first + then + last
 
 
+_DETAIL_LABEL = re.compile(
+    r"^\W*(?:(?:full|first|last|middle|legal|preferred|your|given|family)\s+)*(?:name|surname|e-?mail|phone|mobile|telephone|address|city|"
+    r"town|county|postcode|zip|state|country|location|current location|linked\s?in|git\s?hub|gitlab|portfolio|website|personal site|"
+    r"resume|cv|cover letter|school|university|college|degree|discipline)\b", re.I)
+
+
 async def _preflight(user_id: str, job: dict, persona: dict, preview: form_preview.Preview,
                      skip_optional: bool, rules: dict[str, str]) -> tuple[list[dict], list[str]]:
     """(the form's questions answered, why it can't go without the user) from its preview alone. ([], []) when the
     questions couldn't be read: the filled form will tell."""
-    asked = [q for q in preview.questions if browser_agent._asks_something(q["question"])]
+    # A short label the form requires is asked too ("Last bonus", "Non-compete"): only the applicant's own details are the
+    # fill agent's to put in.
+    asked = [q for q in preview.questions if browser_agent._asks_something(q["question"])
+             or q.get("required") and not _DETAIL_LABEL.search(q["question"])]
     if not asked:
         return [], []
     about = {"title": job.get("title", ""), "company": job.get("company", ""), "location": job.get("location", ""),

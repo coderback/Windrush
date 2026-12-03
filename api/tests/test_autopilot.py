@@ -927,6 +927,17 @@ def test_a_form_isnt_sent_on_a_rule_withdrawn_while_it_was_filled(ada, world):
     assert world.filled and tracker.autopilot_sent_since(ada, "") == 0
 
 
+@pytest.mark.parametrize("label, required, parked", [
+    ("Last Bonus ***numeric form***", True, True), ("Non-Compete", True, True), ("Non-Compete", False, False),
+    ("LinkedIn Profile", True, False), ("City", True, False), ("Full name", True, False), ("School", True, False),
+])
+def test_a_short_labelled_question_the_form_requires_is_asked_before_the_form_is_opened(ada, world, label, required, parked):
+    _only(world, "alpha")
+    world.previews["alpha"] = form_preview.Preview(True, [{"question": label, "options": [], "required": required}])
+    _run(ada)
+    assert (world.filled == []) is parked
+
+
 def test_blockers_lists_the_answers_that_would_free_the_most(ada, world, client_for):
     contact = "Do you agree to let {} contact you about other jobs?"
     for name in ("alpha", "beta"):
