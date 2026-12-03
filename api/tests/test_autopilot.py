@@ -892,6 +892,30 @@ def test_a_held_drafts_question_is_settled_by_an_approved_answer(ada, world, mon
     assert asyncio.run(autopilot._answered_since(ada, row, PERSONA, False, {})) is True
 
 
+def test_a_draft_for_a_follow_up_that_doesnt_apply_is_dropped_not_sent(ada, db):
+    visa = _answer("Please select your current visa type", "profile", "Graduate")
+    draft = {**_answer("If other, please share any additional context", "drafted", "Unread.", "written"), "required": False}
+    assert _held([visa, draft])                                     # with its text on the form, it still holds
+    run_id = tracker.start_autopilot_run(ada, {"id": "j1", "title": "T", "company": "C"}, "needs_you")
+    tracker.update_autopilot_run(run_id, user_id=ada, questions=[visa, draft], hold="questions,unopened")
+    assert autopilot.blockers(ada) == []                            # and isn't put to the user to read
+    row = tracker.get_autopilot_run(ada, run_id)
+    assert asyncio.run(autopilot._answered_since(ada, row, PERSONA, False, {})) is True
+    applies = [{**visa, "answer": "Other"}, draft]
+    tracker.update_autopilot_run(run_id, user_id=ada, questions=applies)
+    assert [b["question"] for b in autopilot.blockers(ada)] == [draft["question"]]
+    row = tracker.get_autopilot_run(ada, run_id)
+    assert asyncio.run(autopilot._answered_since(ada, row, PERSONA, False, {})) is False
+
+
+def test_the_form_leaves_blank_what_the_preview_left_blank():
+    blank = {**_answer("If other, please share any additional context", "needs_you", kind="written"), "leave_blank": True}
+    cached = {answers.question_key(blank["question"]): blank}
+    assert autopilot._from_preview(cached, {"question": blank["question"]})["leave_blank"]
+    assert autopilot._from_preview(cached, {"question": blank["question"], "required": True}) is None
+    assert autopilot._from_preview(cached, {"question": blank["question"], "options": ["Yes", "No"]}) is None
+
+
 def test_a_form_isnt_sent_on_a_rule_withdrawn_while_it_was_filled(ada, world):
     autopilot.save_settings(ada, {"live": True, "rules": {"ai_notes": "yes"}})
 

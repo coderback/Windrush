@@ -962,3 +962,21 @@ def test_an_approved_answer_goes_word_for_word_to_the_same_question_in_other_wor
 def test_anything_less_than_the_same_question_is_drafted_for_the_user_to_read(model, new, entry, matches):
     model(read={new: WRITTEN}, drafts=["A fresh draft."], matches=matches)
     assert alone([new], bank=[entry])[0]["source"] == "drafted"
+
+
+VISA_TYPE = {"question": "Please select your current visa type", "options": ["Graduate", "Skilled Worker", "Other"], "required": False}
+IF_OTHER = {"question": "If other, please share any additional context", "required": False}      # Blenheim Chalcot's
+
+
+@pytest.mark.parametrize("before, follow_up, source, blank", [
+    ("Graduate", IF_OTHER, "needs_you", True),                        # ruled out: nothing is written for it
+    ("Other", IF_OTHER, "drafted", None),                             # it applies
+    (None, IF_OTHER, "drafted", None),                                # unsure: nothing asked before it
+    ("Graduate", {**IF_OTHER, "required": True}, "drafted", None),    # the form wants it anyway: theirs to read
+])
+def test_a_follow_up_that_doesnt_apply_is_never_drafted(model, before, follow_up, source, blank):
+    fake = model(read={IF_OTHER["question"]: WRITTEN}, drafts=["Unread text."])
+    bank = [{**written(VISA_TYPE["question"], before or ""), "kind": "fact"}]
+    got = alone(([VISA_TYPE] if before else []) + [follow_up], bank=bank)[-1]
+    assert (got["source"], got.get("leave_blank")) == (source, blank)
+    assert ("write_answer" in [label for label, _ in fake.seen]) is (source == "drafted")
