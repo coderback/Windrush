@@ -18,7 +18,7 @@ import {
   sendCode, STATUS_URL, stopRun,
 } from "@/lib/autopilot";
 import type {
-  AutopilotBlocker, AutopilotOutcome, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
+  AutopilotBlocker, AutopilotOutcome, AutopilotRules, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
 } from "@/lib/types";
 
 type Tab = "queue" | "sent" | "practice" | "other";
@@ -71,6 +71,12 @@ function lastRunLine(last: AutopilotStatus["last"]): string | null {
   const what = parts.length ? parts.join(", ") : "nothing new to apply to";
   return `Last run ${longAgo(last.finished_at) ?? ""}: ${what}.${last.note ? ` ${last.note}` : ""}`;
 }
+
+const RULES: { name: keyof AutopilotRules; label: string; choices: [string, string][] }[] = [
+  { name: "future_contact", label: "Employers contacting you about other jobs", choices: [["yes", "Yes, they can"], ["no", "No"]] },
+  { name: "ai_notes", label: "AI taking notes in your interviews", choices: [["yes", "Yes, I agree"], ["no", "No"]] },
+  { name: "equality", label: "Equality questions you haven't answered", choices: [["prefer_not", "Prefer not to say, or left blank"]] },
+];
 
 /* ── Settings ──────────────────────────────────────────────────────────── */
 
@@ -165,6 +171,28 @@ function Settings({ settings }: { settings: AutopilotSettings }) {
         </span>
       </div>
 
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-[2px]">
+          <span className="text-[13px] font-semibold text-ink">Decide once</span>
+          <span className="text-[12.5px] leading-[1.5] text-ink-3">
+            Questions many forms ask. Until you choose, each one waits for you. A question that asks for more than this,
+            or about your social background, still does.
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {RULES.map(({ name, label, choices }) => (
+            <label key={name} className="flex flex-col gap-[6px]">
+              <span className={labelClass}>{label}</span>
+              <select className={inputClass} value={settings.rules?.[name] ?? ""} disabled={saving}
+                onChange={(e) => save({ rules: { ...settings.rules, [name]: e.target.value || undefined } as AutopilotRules })}>
+                <option value="">Ask me each time</option>
+                {choices.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      </div>
+
       {error && <Callout>{error}</Callout>}
 
       <div className="flex flex-col gap-2 pt-4 border-t border-track">
@@ -173,8 +201,9 @@ function Settings({ settings }: { settings: AutopilotSettings }) {
           <li>it&apos;s on Greenhouse, Lever, Ashby or Workable (never LinkedIn or Indeed);</li>
           <li>the fit is at least {settings.min_fit} and the level isn&apos;t a stretch;</li>
           <li>
-            every answer came from your persona or your saved answers: nothing drafted, nothing
-            {settings.skip_optional ? " required" : ""} left blank;
+            every answer came from your persona, your saved answers or a choice above: nothing drafted that you haven&apos;t
+            approved, nothing
+            {settings.skip_optional ? " required" : ""} left blank that asks for an answer;
           </li>
           <li>you haven&apos;t applied to the job since, and sending is still on when the form is ready;</li>
           <li>no required field is empty, and the CV and cover letter say nothing your persona doesn&apos;t back;</li>
@@ -256,37 +285,32 @@ function CodeForm({ runId }: { runId: string }) {
   );
 }
 
-/** The questions held forms are waiting on, the ones that would free the most first. */
-function Blockers({ scheduled }: { scheduled: boolean }) {
-  const blockers = useResource<AutopilotBlocker[]>(BLOCKERS_URL, { staleMs: 0 });
+/** Some of the questions held forms are waiting on, the ones that would free the most first. */
+function WaitingOn({ id, title, about, list }: { id: string; title: string; about: string; list: AutopilotBlocker[] }) {
   const [all, setAll] = useState(false);
-  const list = blockers.data ?? [];
   if (list.length === 0) return null;
   const shown = all ? list : list.slice(0, 5);
-
   return (
-    <section aria-labelledby="blockers" className="flex flex-col gap-3 p-4 rounded-inner bg-subtle">
+    <section aria-labelledby={id} className="flex flex-col gap-3 p-4 rounded-inner bg-subtle">
       <div className="flex flex-col gap-[2px]">
-        <h2 id="blockers" className="m-0 text-[14px] font-semibold">Answer these first</h2>
-        <span className="text-[12.5px] text-ink-3">
-          The questions your held forms are waiting on. {scheduled
-            ? "Autopilot carries those forms on a few minutes after you answer."
-            : "Press Run now once you've answered and autopilot carries those forms on."}
-        </span>
+        <h2 id={id} className="m-0 text-[14px] font-semibold">{title}</h2>
+        <span className="text-[12.5px] text-ink-3">{about}</span>
       </div>
       <ul className="m-0 p-0 list-none flex flex-col">
         {shown.map((b) => {
           const q: FormAnswer = {
-            question: b.question, options: b.options, kind: b.kind, multi: b.multi, answer: b.draft, bank_id: "", flags: [],
-            source: b.draft ? "drafted" : "needs_you",
+            question: b.question, options: b.options, kind: b.kind, multi: b.multi, answer: b.draft, bank_id: "",
+            flags: b.flags ?? [], source: b.draft ? "drafted" : "needs_you",
             because: [
               `Asked by ${Array.from(new Set(b.jobs.map((j) => j.company))).join(", ")}`,
               b.unlocks > 0 ? `the last thing ${plural(b.unlocks, "form")} ${b.unlocks === 1 ? "needs" : "need"}` : "",
+              b.reusable ? "once approved, reused word for word" : "",
             ].filter(Boolean).join(" · "),
           };
           return (
-            <QuestionRow key={`${b.question}|${b.jobs[0].id}`} q={q} company={b.company || b.jobs[0].company}
-              savedNote="Saved, here and for later forms." onSaved={() => {}} />
+            <QuestionRow key={`${b.question}|${b.jobs[0].id}`} q={q} company={b.company || b.jobs[0].company} approve="Approve"
+              savedNote={b.kind === "fact" || b.reusable ? "Saved, here and for later forms." : "Approved for this employer."}
+              onSaved={() => {}} />
           );
         })}
       </ul>
@@ -296,6 +320,22 @@ function Blockers({ scheduled }: { scheduled: boolean }) {
         </button>
       )}
     </section>
+  );
+}
+
+/** What held forms are waiting on: facts to answer, then drafts to read. */
+function Blockers({ scheduled }: { scheduled: boolean }) {
+  const blockers = useResource<AutopilotBlocker[]>(BLOCKERS_URL, { staleMs: 0 });
+  const list = blockers.data ?? [];
+  const next = scheduled ? "Autopilot carries those forms on a few minutes after you answer."
+    : "Press Run now once you've answered and autopilot carries those forms on.";
+  return (
+    <>
+      <WaitingOn id="blockers" title="Answer these first" list={list.filter((b) => b.kind === "fact")}
+        about={`The questions your held forms are waiting on. ${next}`} />
+      <WaitingOn id="drafts" title="Drafts to read" list={list.filter((b) => b.kind === "written")}
+        about="Written for these forms, and never sent until you've approved them." />
+    </>
   );
 }
 

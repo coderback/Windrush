@@ -230,7 +230,7 @@ def world(db, ollama, monkeypatch):
         w.previewed += names
         return [w.previews.get(name) for name in names]
 
-    async def answer_questions(questions, persona, bank, job, cover_letter="", extra_facts=()):
+    async def answer_questions(questions, persona, bank, job, cover_letter="", extra_facts=(), unattended=None):
         w.asked += [q["question"] for q in questions]
         saved = {e["question"]: e["answer"] for e in bank}
         return [{**_answer(q["question"], "saved", saved[q["question"]]), "options": q.get("options") or []}
@@ -832,6 +832,75 @@ def test_an_optional_question_holds_unless_the_user_says_to_leave_it_blank():
     assert autopilot.hold_reasons(filled, []) and autopilot.hold_reasons(filled, [], skip_optional=True) == []
     # Not known to be optional: it holds either way.
     assert autopilot.hold_reasons({**filled, "questions": [unknown]}, [], skip_optional=True)
+
+
+def test_a_question_left_blank_on_purpose_holds_nothing_unless_the_form_requires_it():
+    blank = {**_answer("Additional information", "needs_you", kind="written"), "leave_blank": True}
+    assert _held([CLEAN, blank]) == []
+    assert _held([CLEAN, {**blank, "required": True}])
+
+
+def test_rules_are_settings_the_user_sets_one_at_a_time(ada, client_for):
+    client = client_for(ada)
+    assert client.get("/autopilot").json()["settings"]["rules"] == {}
+    set_to = client.put("/autopilot/settings", json={"rules": {"ai_notes": "no"}, "rules_at": "9999"}).json()
+    assert set_to["rules"] == {"ai_notes": "no"} and set_to["rules_at"] < "9999" and autopilot._nudged[ada]
+    assert client.put("/autopilot/settings", json={"rules": {"ai_notes": "perhaps"}}).status_code == 400
+    assert client.put("/autopilot/settings", json={"daily_cap": 2}).json()["rules"] == {"ai_notes": "no"}
+    cleared = client.put("/autopilot/settings", json={"rules": {"ai_notes": ""}}).json()
+    assert cleared["rules"] == {}
+
+
+def test_a_rule_frees_the_forms_it_settles(ada, world, client_for):
+    contact = "Can we contact you about future job opportunities?"
+    world.previews["alpha"] = form_preview.Preview(True, [{"question": contact, "options": ["Yes", "No"]}])
+    world.answers[contact] = {**_answer(contact, "needs_you"), "options": ["Yes", "No"]}
+    _run(ada)
+    assert "alpha" not in world.filled
+    assert [b["question"] for b in client_for(ada).get("/autopilot/blockers").json()] == [contact]
+    autopilot.save_settings(ada, {"rules": {"future_contact": "yes"}})
+    assert client_for(ada).get("/autopilot/blockers").json() == []
+    world.answers[contact] = {**_answer(contact, "saved", "Yes"), "options": ["Yes", "No"]}   # as the rule answers it
+    _run(ada)
+    assert "alpha" in world.filled
+
+
+def test_a_held_form_is_asked_again_after_a_while_though_nothing_changed(ada, world, monkeypatch):
+    world.previews["alpha"] = _preview(CLEARANCE)
+    _run(ada)
+    asked = len(world.asked)
+    world.answers[CLEARANCE] = _answer(CLEARANCE, "profile", "No")      # the model missed it the first time
+    _run(ada)
+    assert world.asked.count(CLEARANCE) == 1 and len(world.asked) >= asked and "alpha" not in world.filled
+    monkeypatch.setattr(autopilot, "_RETRY_AFTER", autopilot.timedelta(0))
+    _run(ada)
+    assert "alpha" in world.filled
+
+
+def test_a_held_drafts_question_is_settled_by_an_approved_answer(ada, world, monkeypatch):
+    draft = _answer("The hardest thing you've built?", "drafted", "A draft.", "written")
+    box = _answer("Additional information", "drafted", "More.", "written")
+    run_id = tracker.start_autopilot_run(ada, {"id": "j1", "title": "T", "company": "C"}, "needs_you")
+    tracker.update_autopilot_run(run_id, user_id=ada, questions=[draft, box], hold="questions")
+    approved = {**draft, "source": "saved", "answer": "Approved."}
+
+    async def approved_answers(questions, bank, company):
+        assert [q["question"] for q in questions] == [draft["question"]]      # the catch-all isn't asked about
+        return {answers.question_key(draft["question"]): approved}
+    monkeypatch.setattr(answers, "approved_answers", approved_answers)
+    row = tracker.get_autopilot_run(ada, run_id)
+    assert asyncio.run(autopilot._answered_since(ada, row, PERSONA, False, {})) is True
+
+
+def test_a_form_isnt_sent_on_a_rule_withdrawn_while_it_was_filled(ada, world):
+    autopilot.save_settings(ada, {"live": True, "rules": {"ai_notes": "yes"}})
+
+    async def withdraw(company):
+        autopilot.save_settings(ada, {"rules": {} if company == "alpha" else {"ai_notes": "yes"}})
+    _only(world, "alpha")
+    world.while_filling = withdraw
+    _run(ada)
+    assert world.filled and tracker.autopilot_sent_since(ada, "") == 0
 
 
 def test_blockers_lists_the_answers_that_would_free_the_most(ada, world, client_for):

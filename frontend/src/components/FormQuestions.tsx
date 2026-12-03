@@ -31,14 +31,16 @@ const namesEmployer = (text: string, company: string) => {
 const parts = (value: string) => value.split(";").map((p) => p.trim()).filter(Boolean);
 
 /** One question with its answer, editable: saving puts it in the answer bank. */
-export function QuestionRow({ q, company, savedNote, onSaved }: {
+export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save for next time" }: {
   q: FormAnswer; company: string; savedNote: string;
+  /** What keeping a draft as it stands is called. */
+  approve?: string;
   /** Called once the answer is saved, when it differs from what the agent put on the form. */
   onSaved: (a: ReviewAnswer) => void;
 }) {
   const [value, setValue] = useState(q.answer);
   const [every, setEvery] = useState(false);
-  const [editing, setEditing] = useState(q.source === "needs_you");
+  const [editing, setEditing] = useState(q.source === "needs_you" && !q.leave_blank);
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
   const labelId = useId();
@@ -69,7 +71,9 @@ export function QuestionRow({ q, company, savedNote, onSaved }: {
     <li className="flex flex-col gap-2 py-[14px] border-t border-track first:border-t-0 first:pt-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <span id={labelId} className="flex-1 min-w-[200px] text-[13.5px] font-medium text-ink">{q.question}</span>
-        <Chip tone={TONE[source]} size="sm" className="font-semibold">{SOURCE_LABEL[source]}</Chip>
+        <Chip tone={TONE[source]} size="sm" className="font-semibold">
+          {q.leave_blank && source === "needs_you" ? "Left blank" : SOURCE_LABEL[source]}
+        </Chip>
       </div>
 
       {editing ? (
@@ -104,7 +108,7 @@ export function QuestionRow({ q, company, savedNote, onSaved }: {
             <button type="button" onClick={save} disabled={!canSave} className={buttonClass("primary", "sm")}>
               {state === "saving" ? <Spinner /> : null}Save answer
             </button>
-            {q.source !== "needs_you" && (
+            {(q.source !== "needs_you" || q.leave_blank) && (
               <button type="button" onClick={() => { setEditing(false); setValue(q.answer); }} className={buttonClass("quiet", "sm")}>
                 Cancel
               </button>
@@ -126,20 +130,22 @@ export function QuestionRow({ q, company, savedNote, onSaved }: {
       )}
       {state === "saved" ? (
         <span role="status" className="flex items-center gap-[6px] text-[12.5px] text-teal-deep">
-          <Icon name="check" size={13} strokeWidth={2.4} />{q.source === "needs_you" ? savedNote : "Saved for your next form."}
+          <Icon name="check" size={13} strokeWidth={2.4} />{q.source === "needs_you" || approve === "Approve" ? savedNote : "Saved for your next form."}
         </span>
       ) : q.because ? (
         <span className="text-[12px] leading-[1.45] text-ink-3">{q.because}</span>
       ) : null}
 
-      {q.source === "drafted" && !editing && state !== "saved" && (
+      {(q.source === "drafted" || q.leave_blank) && !editing && state !== "saved" && (
         <span className="flex flex-wrap gap-2">
           <button type="button" onClick={() => setEditing(true)} className={buttonClass("secondary", "xs")}>
             <Icon name="edit" size={13} />Edit
           </button>
-          <button type="button" onClick={save} disabled={!canSave} className={buttonClass("secondary", "xs")}>
-            {state === "saving" ? <Spinner /> : null}Save for next time
-          </button>
+          {q.source === "drafted" && (
+            <button type="button" onClick={save} disabled={!canSave} className={buttonClass("secondary", "xs")}>
+              {state === "saving" ? <Spinner /> : null}{approve}
+            </button>
+          )}
         </span>
       )}
       {error && <p role="alert" className="m-0 text-[12.5px] text-red">{error}</p>}
@@ -191,7 +197,8 @@ export default function FormQuestions({ questions, company, savedNote, onFill }:
     }
   };
   const sorted = [...questions].sort((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source));
-  const counts = ORDER.map((s) => [s, questions.filter((q) => q.source === s).length] as const).filter(([, n]) => n > 0);
+  const counts = ORDER.map((s) => [s, questions.filter((q) => q.source === s && !q.leave_blank).length] as const)
+    .filter(([, n]) => n > 0);
 
   return (
     <Card className="p-5 flex flex-col gap-4" aria-labelledby="form-questions">

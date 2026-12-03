@@ -83,6 +83,8 @@ export interface FormAnswer {
   multi?: boolean;
   /** Whether the form requires an answer, when that's known. */
   required?: boolean;
+  /** Left blank on purpose: it isn't waiting for you. */
+  leave_blank?: boolean;
 }
 
 export interface SavedAnswer {
@@ -347,7 +349,11 @@ export interface AutopilotSettings {
   daily_cap: number;
   /** A question the form doesn't require and Windrush can't answer is left blank, instead of holding the form. */
   skip_optional: boolean;
+  /** What you decided once for questions that come up everywhere; a missing one asks you each time. */
+  rules: AutopilotRules;
 }
+
+export interface AutopilotRules { future_contact?: "yes" | "no"; ai_notes?: "yes" | "no"; equality?: "prefer_not" }
 
 export interface AutopilotStatus {
   settings: AutopilotSettings;
@@ -402,6 +408,10 @@ export interface AutopilotBlocker {
   kind: "fact" | "written";
   multi: boolean;
   draft: string;
+  /** Claims the document check flags in the draft. */
+  flags: string[];
+  /** A written question about you rather than the employer: approved once, the answer is reused word for word. */
+  reusable: boolean;
   /** The employer asking; "" when several do. */
   company: string;
   names_employer: boolean;
