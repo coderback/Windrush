@@ -12,7 +12,11 @@ RULES: dict[str, tuple[str, ...]] = {"future_contact": ("yes", "no"), "ai_notes"
 _NAMES = {"future_contact": "contact about future jobs", "ai_notes": "AI notes of interviews",
           "equality": "equality questions", "heard": "how you heard of a job"}
 _HEARD_AS = {"job_board": ("Job board", re.compile(r"\bjob\s*(?:board|site|portal)s?\b|\bonline\s+(?:job|advert)", re.I)),
-             "company_site": ("Company website", re.compile(r"\b(?:company|our|corporate|careers?)\b.{0,15}\b(?:web\s*site|site|page)\b|^careers?\b", re.I))}
+             "company_site": ("Company website", re.compile(r"\b(?:company|our|corporate|careers?)\b.{0,15}\b(?:web\s*site|site|page)\b|^\W*careers?\W*$", re.I))}
+# The employer's own site, named ("Palantir Website"); and a page that is somebody else's ("Company LinkedIn page").
+_OWN_SITE = re.compile(r"\b(?:web\s*site|site|page|careers)\b", re.I)
+_NOT_OWN_SITE = re.compile(r"\b(?:linked\s*in|facebook|instagram|twitter|x|tik\s*tok|you\s*tube|glassdoor|indeed|social|job\s*(?:board|site)s?|"
+                           r"universit\w+|college|school|student|fairs?|events?)\b", re.I)
 
 
 def clean(raw, strict: bool = True) -> dict[str, str]:
@@ -109,14 +113,17 @@ def settle(question: dict, rules: dict[str, str]) -> tuple[str, str] | None:
     return answer, f"Your rule for {_NAMES[name]}"
 
 
-def settle_heard(question: dict, rules: dict[str, str]) -> tuple[str, str] | None:
-    """The same for "how did you hear about us?", which autopilot's own finding answers: the one option that says it."""
+def settle_heard(question: dict, rules: dict[str, str], named=lambda option: False) -> tuple[str, str] | None:
+    """The same for "how did you hear about us?", which autopilot's own finding answers: the one option that says it.
+    `named` tells whether an option names the employer."""
     wanted = (rules or {}).get("heard")
     if not wanted:
         return None
     text, pattern = _HEARD_AS[wanted]
     options = question.get("options") or []
     found = [o for o in options if pattern.search(o)]
+    if wanted == "company_site":
+        found = [o for o in options if (o in found or named(o) and _OWN_SITE.search(o)) and not _NOT_OWN_SITE.search(o)]
     if options and len(found) != 1:
         return None
     return (found[0] if options else text), f"Your rule for {_NAMES['heard']}"

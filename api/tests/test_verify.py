@@ -49,6 +49,14 @@ def test_where_they_heard_of_one_employer_isnt_where_they_heard_of_another(user,
     (["LinkedIn", "Job Board (Indeed, Monster, etc.)", "Friend"], "job_board", "Job Board (Indeed, Monster, etc.)"),
     (["LinkedIn", "Company website", "Friend"], "company_site", "Company website"),
     (["LinkedIn", "Friend"], "job_board", ""), ([], "job_board", "Job board"),
+    (["LinkedIn", "Harbourline Blog", "Harbourline Event", "Harbourline Website"], "company_site", "Harbourline Website"),  # Palantir's
+    (["Harbourline Careers Page", "Careers Fair", "LinkedIn"], "company_site", "Harbourline Careers Page"),                # Starling's
+    (["Careers", "LinkedIn"], "company_site", "Careers"), ([], "company_site", "Company website"),
+    (["Harbourline Website", "Careers page"], "company_site", ""),                    # two of them
+    (["Acme Website", "LinkedIn"], "company_site", ""),                               # another company's
+    (["Our LinkedIn page", "Friend"], "company_site", ""), (["Harbourline Facebook page"], "company_site", ""),
+    (["University careers site", "Careers fair"], "company_site", ""),
+    (["I'm a user", "News article", "Job board", "Other (please specify)"], "company_site", ""),     # ElevenLabs'
 ])
 def test_a_rule_says_how_a_job_autopilot_found_was_heard_of(model, options, rule, answer):
     q = "How did you hear about this role?"
