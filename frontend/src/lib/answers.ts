@@ -15,9 +15,12 @@ export const SOURCE_LABEL: Record<AnswerSource, string> = {
 const json = (method: string, body: object): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-/** Save your answer to a question; `company` keeps it for that employer only when either names it. */
-export async function saveAnswer(question: string, answer: string, kind: "fact" | "written", company = "") {
-  const saved = await requestJson<SavedAnswer>(ANSWERS_URL, json("POST", { question, answer, kind, company }));
+/** Save your answer to a question; `company` keeps it for that employer only when either names it, unless you say it
+    goes for every employer. */
+export async function saveAnswer(question: string, answer: string, kind: "fact" | "written", company = "", everyEmployer = false) {
+  const saved = await requestJson<SavedAnswer>(ANSWERS_URL, json("POST", {
+    question, answer, kind, company, ...(everyEmployer ? { every_employer: true } : {}),
+  }));
   mutate<SavedAnswer[]>(ANSWERS_URL, (prev) => [saved, ...(prev ?? []).filter((a) => a.id !== saved.id)]);
   return saved;
 }

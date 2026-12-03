@@ -21,12 +21,23 @@ function count(source: AnswerSource, n: number): string {
 /** An answer you gave in the review, for the agent to put on the form. */
 export interface ReviewAnswer { question: string; answer: string; kind: FormAnswer["kind"]; options: string[] }
 
-function Row({ q, company, savedNote, onSaved }: {
+/** Whether a question names the employer asking it, so its answer is kept for them alone unless you say otherwise. */
+const namesEmployer = (text: string, company: string) => {
+  const words = company.match(/[A-Za-z0-9]+/g);
+  return !!words && new RegExp(`(^|[^A-Za-z0-9])${words.join("[^A-Za-z0-9]+")}([^A-Za-z0-9]|$)`, "i").test(text);
+};
+
+/** Choices joined the way Windrush saves them. */
+const parts = (value: string) => value.split(";").map((p) => p.trim()).filter(Boolean);
+
+/** One question with its answer, editable: saving puts it in the answer bank. */
+export function QuestionRow({ q, company, savedNote, onSaved }: {
   q: FormAnswer; company: string; savedNote: string;
   /** Called once the answer is saved, when it differs from what the agent put on the form. */
   onSaved: (a: ReviewAnswer) => void;
 }) {
   const [value, setValue] = useState(q.answer);
+  const [every, setEvery] = useState(false);
   const [editing, setEditing] = useState(q.source === "needs_you");
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -34,13 +45,15 @@ function Row({ q, company, savedNote, onSaved }: {
 
   const source: AnswerSource = state === "saved" ? "saved" : q.source;
   const canSave = value.trim().length > 0 && state !== "saving";
+  const canGeneralise = q.kind === "fact" && namesEmployer(q.question, company) && !namesEmployer(value, company);
+  const chosen = parts(value);
 
   const save = async () => {
     setState("saving");
     setError(null);
     try {
       const answer = value.trim();
-      await saveAnswer(q.question, answer, q.kind, company);
+      await saveAnswer(q.question, answer, q.kind, company, every && canGeneralise);
       setState("saved");
       setEditing(false);
       if (q.source === "needs_you" || answer !== q.answer.trim()) {
@@ -61,7 +74,17 @@ function Row({ q, company, savedNote, onSaved }: {
 
       {editing ? (
         <div className="flex flex-col gap-2">
-          {q.options.length > 0 ? (
+          {q.multi && q.options.length > 1 ? (
+            <div role="group" aria-labelledby={labelId} className="flex flex-col gap-1 max-h-[260px] overflow-y-auto">
+              {q.options.map((o) => (
+                <label key={o} className="flex items-start gap-2 text-[13.5px] text-ink">
+                  <input type="checkbox" className="mt-[3px]" checked={chosen.includes(o)}
+                    onChange={(e) => setValue(q.options.filter((x) => (x === o ? e.target.checked : chosen.includes(x))).join("; "))} />
+                  <span>{o}</span>
+                </label>
+              ))}
+            </div>
+          ) : q.options.length > 0 ? (
             <select aria-labelledby={labelId} className={inputClass} value={value} onChange={(e) => setValue(e.target.value)}>
               <option value="">Choose an answer…</option>
               {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
@@ -70,6 +93,12 @@ function Row({ q, company, savedNote, onSaved }: {
             <textarea aria-labelledby={labelId} rows={6} className={textareaClass} value={value} onChange={(e) => setValue(e.target.value)} />
           ) : (
             <input aria-labelledby={labelId} className={inputClass} value={value} onChange={(e) => setValue(e.target.value)} />
+          )}
+          {canGeneralise && (
+            <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+              <input type="checkbox" checked={every} onChange={(e) => setEvery(e.target.checked)} />
+              Use this answer when any employer asks
+            </label>
           )}
           <span className="flex flex-wrap gap-2">
             <button type="button" onClick={save} disabled={!canSave} className={buttonClass("primary", "sm")}>
@@ -193,7 +222,7 @@ export default function FormQuestions({ questions, company, savedNote, onFill }:
       {fillError && <Callout>{fillError}</Callout>}
       <ul className="m-0 p-0 list-none flex flex-col">
         {sorted.map((q) => (
-          <Row key={`${q.question}|${q.source}`} q={q} company={company} savedNote={savedNote}
+          <QuestionRow key={`${q.question}|${q.source}`} q={q} company={company} savedNote={savedNote}
             onSaved={(a) => setPending((prev) => ({ ...prev, [a.question]: a }))} />
         ))}
       </ul>

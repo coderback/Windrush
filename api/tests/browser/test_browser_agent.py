@@ -562,6 +562,64 @@ def test_without_a_code_the_form_is_left_unsent(ba, site, monkeypatch):
     assert_no_chromium_left()
 
 
+class SaysItSentLLM(ScriptedLLM):
+    """A submit agent that reports success, or runs out of steps, after `clicks` on the button (or none)."""
+
+    def __init__(self, clicks: bool, says: bool):
+        super().__init__(submit_success=says)
+        self.clicks, self.says, self.sending = clicks, says, True
+
+    def next_action(self, text: str) -> list[dict]:
+        if "candidate has reviewed" in text and self.clicks:
+            self.clicks = False
+            return [{"evaluate": {"code": "(function(){document.getElementById('submit').click();return 1})()"}}]
+        self.sending = True
+        return super().next_action(text)
+
+
+@pytest.mark.parametrize("clicks, says, sent", [
+    (True, True, True),
+    (True, False, True),      # it went in, though the agent stopped before seeing so
+    (False, True, False),     # it says so, and the form is still there, unsent
+    (False, False, False),
+])
+def test_whether_it_went_is_read_off_the_page_not_taken_from_the_agent(ba, site, monkeypatch, clicks, says, sent):
+    monkeypatch.setattr(ba, "_make_browser_llm", lambda: SaysItSentLLM(clicks, says))
+
+    async def flow():
+        return [event async for event in ba.apply_with_browser(
+            f"{site}/form.html", {"core_info": {"first_name": "Ada"}}, "", asyncio.Queue(),
+            decide=lambda filled: asyncio.sleep(0, result=True))]
+    final = asyncio.run(flow())[-1]
+    assert final["submit_attempted"] and final["submitted"] is sent
+    if says and not sent:
+        assert "still on the page" in final["submit_detail"]
+    assert_no_chromium_left()
+
+
+class SlowLLM(ScriptedLLM):
+    async def ainvoke(self, messages, output_format=None, **kwargs):
+        await asyncio.sleep(60)
+
+
+def test_an_unattended_fill_that_never_ends_is_stopped(ba, site, monkeypatch):
+    monkeypatch.setattr(ba, "_make_browser_llm", lambda: SlowLLM())
+    monkeypatch.setattr(ba, "_UNATTENDED_FILL_S", 8)
+    shown = []
+
+    async def decide(filled):
+        shown.append(filled)
+        return False
+
+    async def flow():
+        return [event async for event in ba.apply_with_browser(
+            f"{site}/form.html", {"core_info": {"first_name": "Ada"}}, "", asyncio.Queue(), decide=decide)]
+    final = asyncio.run(asyncio.wait_for(flow(), 50))[-1]
+    assert final["done"] and not final["submitted"]
+    assert shown and "still filling the form in" in shown[0]["error"] and not shown[0]["ready"]
+    assert_no_chromium_left()
+
+
 class GreenhouseLLM(ScriptedLLM):
     """Fills greenhouse.html the way the task asks: applicant details with fill_fields, questions through
     answer_questions with their indexes, then tries to fill a question that was left for the candidate."""

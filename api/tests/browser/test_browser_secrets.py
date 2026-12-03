@@ -200,12 +200,14 @@ def test_password_mirrored_into_the_dom_never_reaches_either_agents_prompt(ba, s
     async def inspect(session):
         return {"attr": await _js(ba, session, "document.getElementById('pw').getAttribute('value')")}
 
-    events, page = _run(ba, f"{site}/react_form.html", llm, monkeypatch, ["submit"], inspect)
+    events, page = _run(ba, f"{site}/react_form.html", llm, monkeypatch, ["submit", "done"], inspect)
 
     assert page["attr"] == SECRET                              # the page really mirrored it
     assert llm.fill_seen and llm.submit_seen                   # both agents ran
     _no_secret_anywhere(events, log_lines, llm)
     masked_field = re.compile(r"<input[^\n]*id=pw[^\n]*value=" + re.escape(PLACEHOLDER))
     assert any(masked_field.search(t) for t in llm.submit_seen)   # the submit agent saw the field, masked
-    assert events[-1]["submitted"] is True
+    # The scripted agent says it sent the form without clicking anything: the page is what counts.
+    assert any("Couldn't confirm the submission" in e["action"] for e in events)
+    assert events[-1]["submitted"] is True                        # "done": the user sent it themselves
     assert_no_chromium_left()

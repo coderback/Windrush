@@ -283,7 +283,86 @@ def test_a_long_dropdown_keeps_every_option(model):
     persona = {**PERSONA, "education": [{**PERSONA["education"][0], "institution": "The Northfield University"}]}
     got = ask([{"question": question, "options": unis}], persona=persona)
     assert (got[0]["source"], got[0]["answer"]) == ("profile", "Northfield, NU")
-    assert "Academy 28" in fake.prompts()
+    # A list this long is shown cut to what a fact could name; the answer is checked against all of it.
+    assert "Northfield, NU" in fake.prompts() and "not shown" in fake.prompts() and "College 318" not in fake.prompts()
+
+
+def test_a_list_of_thousands_keeps_its_last_options(model):
+    # Palantir lists over a thousand universities: cut at 1000, the ones starting with U never had a chance.
+    unis = [f"Academy {i}" for i in range(1500)] + ["University of Northfield"]
+    question = "Which university did you last attend?"
+    model(read={question: fact("education_1", answer="University of Northfield")})
+    persona = {**PERSONA, "education": [{**PERSONA["education"][0], "institution": "University of Northfield"}]}
+    assert ask([{"question": question, "options": unis}], persona=persona)[0]["answer"] == "University of Northfield"
+
+
+UWE = {**PERSONA, "education": [{**PERSONA["education"][0],
+                                 "institution": "The University of the West of England, Bristol"}]}
+OTHER_IF_MISSING = "Which university did you last attend? Please select \"Other (School Not Listed)\" if your school is not listed."
+
+
+@pytest.mark.parametrize("question, listed, expected", [
+    (OTHER_IF_MISSING, ["University of Bristol", "University of Bath"], "Other (School Not Listed)"),
+    (OTHER_IF_MISSING, ["University of Bristol", "Bristol, UWE"], "Bristol, UWE"),            # listed under its initials
+    (OTHER_IF_MISSING, ["University of West England (Bristol)"], "University of West England (Bristol)"),
+    (OTHER_IF_MISSING, ["West of England College"], None),                                     # too close to call unlisted
+    ("Which university did you last attend?", ["University of Bristol"], None),                 # the form doesn't say to
+])
+def test_other_is_chosen_only_when_the_form_says_to_and_the_university_isnt_listed(question, listed, expected):
+    facts = {f.id: f for f in answers.profile_facts(UWE)}
+    got = answers.resolve_fact({"question": question, "options": [*listed, "Other (School Not Listed)"]},
+                               fact("education_1"), facts)
+    assert (got[0] if got else None) == expected
+
+
+SETTINGS = ["1 - Personal Projects", "2 - Classwork", "3 - Internship/Workplace", "4 - Not Used"]
+USED = "In which settings have you used Python? Select all that apply."
+
+
+def test_every_saved_choice_goes_on_a_question_that_takes_several(model):
+    bank = [answers_entry(USED, "1 - Personal Projects; 3 - Internship/Workplace")]
+    model(read={USED: fact()})
+    several = ask([{"question": USED, "options": SETTINGS, "multi": True}], bank=bank)[0]
+    assert (several["source"], several["answer"]) == ("saved", "1 - Personal Projects; 3 - Internship/Workplace")
+    assert several["multi"] is True
+    # A list that takes one answer: the first of them isn't picked with the rest dropped.
+    assert ask([{"question": USED, "options": SETTINGS}], bank=bank)[0]["source"] == "needs_you"
+
+
+def test_none_saved_for_a_holding_says_no_to_a_yes_or_no():
+    assert answers.pick_option("None", ["Yes", "No"]) == "No"
+    assert answers.pick_option("None", ["Yes", "No", "Pending"]) is None
+    assert answers.pick_option("None", ["None", "SC", "DV"]) == "None"
+
+
+def test_a_country_given_as_an_example_isnt_the_country_asked_about():
+    question = "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, etc.)?"
+    assert answers.about_uk(question, "London, United Kingdom") is True
+    assert answers.about_uk(question, "New York, NY") is False
+    assert answers.about_uk("Do you need an H-1B visa?", "London, United Kingdom") is False
+
+
+def test_an_answer_for_every_employer_is_reused_under_the_next_ones_name(user, model):
+    model()
+    asked = "Do you agree to let {} contact you about future jobs?"
+    saved = answers.save(user, asked.format("Harbourline"), "Yes", "fact", "Harbourline", every_employer=True)
+    assert saved["company"] == "" and "Harbourline" not in saved["question"]
+    got = ask([{"question": asked.format("Acme Ltd"), "options": ["Yes", "No"]}], bank=tracker.list_answers(user),
+              job={**JOB, "company": "Acme Ltd"})
+    assert (got[0]["source"], got[0]["answer"]) == ("saved", "Yes")
+    for kind, answer in (("written", "Because."), ("fact", "Harbourline's site")):
+        with pytest.raises(ValueError):
+            answers.save(user, "How did you find Harbourline?", answer, kind, "Harbourline", every_employer=True)
+
+
+def test_the_tracker_only_ever_says_yes_to_having_applied_before(user):
+    assert answers.history_facts(user, "Acme") == []
+    tracker.add_application(user, {"title": "Engineer", "company": "Acme"}, {}, "", {}, status="Saved")
+    assert answers.history_facts(user, "Acme") == []            # saved isn't applied
+    tracker.add_application(user, {"title": "Analyst", "company": "ACME"}, {}, "", {}, status="Interview")
+    assert {f.id: f.value for f in answers.history_facts(user, "acme")} == {
+        "applied_before": "Yes", "interviewed_before": "Yes"}
+    assert answers.history_facts(user, "") == []
 
 
 @pytest.mark.parametrize("end, month", [

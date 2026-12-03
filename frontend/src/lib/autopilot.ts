@@ -6,6 +6,7 @@ import type { AutopilotRun, AutopilotSettings, AutopilotStatus } from "./types";
 
 export const STATUS_URL = "/api/autopilot";
 export const RUNS_URL = "/api/autopilot/runs";
+export const BLOCKERS_URL = "/api/autopilot/blockers";
 
 const json = (method: string, body?: object): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -19,6 +20,12 @@ export async function saveSettings(changes: Partial<AutopilotSettings>) {
 
 export async function runNow() {
   await requestJson(`${STATUS_URL}/run`, json("POST"));
+  await load(STATUS_URL, { force: true });
+}
+
+/** Stop the run in progress: the browser closes, and a form that hasn't been submitted isn't sent. */
+export async function stopRun() {
+  await requestJson(`${STATUS_URL}/stop`, json("POST"));
   await load(STATUS_URL, { force: true });
 }
 

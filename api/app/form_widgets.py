@@ -100,7 +100,12 @@ _DESCRIBE_JS = r"""function () {
     details = details.replace(/\s+/g, ' ').trim();
     if (!/[a-z]{3}/i.test(details)) details = '';
   }
-  return JSON.stringify({kind, label: labelOf(el), group, options, details: details.slice(0, 800),
+  // Required when marked so, or when the label or the group's heading says so ("Degree *").
+  const starred = t => /[*✱]\s*$/.test((t || '').trim());
+  const required = [...own].some(c => c.required || c.getAttribute('aria-required') === 'true')
+    || starred(group) || starred(labelOf(el))
+    || !!(el.closest('fieldset') && el.closest('fieldset').getAttribute('aria-required') === 'true');
+  return JSON.stringify({kind, label: labelOf(el), group, options, details: details.slice(0, 800), required,
     maxLength: el.maxLength > 0 ? el.maxLength : null,
     connected: el.isConnected,
     multi: !!(el.multiple ||
@@ -293,6 +298,20 @@ _FAR_DOWN = 10
 
 
 async def _choose_in_combobox(field: Field, value: str) -> tuple[bool, str]:
+    parts = [p.strip() for p in value.split(";") if p.strip()]
+    if len(parts) > 1 and (await field.describe())["multi"]:
+        # Several choices, as Windrush saves them: each picked in turn.
+        picked = []
+        for part in parts:
+            ok, detail = await _choose_one(field, part)
+            if not ok:
+                return False, detail
+            picked.append(detail)
+        return True, "; ".join(picked)
+    return await _choose_one(field, value)
+
+
+async def _choose_one(field: Field, value: str) -> tuple[bool, str]:
     # Already picked (a multi-select no longer lists it): done.
     already = best_option(value, [h for h in await field.held() if h])
     if already and (await field.describe())["multi"]:
@@ -413,7 +432,8 @@ def same_question(label: str, question: str) -> bool:
     a, b = question_key(label), question_key(question)
     if not a or not b:
         return False
-    if a in b or b in a:
+    # As whole words: "Age" isn't in "What languages do you speak?", nor "City" in "Ethnicity".
+    if f" {a} " in f" {b} " or f" {b} " in f" {a} ":
         return True
     wa, wb = _words(a), _words(b)
     return bool(wa and wb) and len(wa & wb) / min(len(wa), len(wb)) >= 0.7

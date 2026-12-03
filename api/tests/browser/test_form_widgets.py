@@ -240,3 +240,35 @@ def test_a_lever_question_is_named_by_its_heading_not_its_options(ba, site):
     assert found == {"Language Skill(s) (Check all that apply)": "checkbox",
                      "What is the hardest technical challenge you've faced?": "text"}
     assert_no_chromium_left()
+
+
+def test_a_field_says_whether_it_must_be_answered_and_takes_several(ba, site):
+    from browser_use import BrowserSession
+    got = {}
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/form.html")
+            await asyncio.sleep(0.5)
+            page, _ = await ba._focused_page(session)
+            await page.evaluate("""() => { document.body.innerHTML = `
+              <div><label>Name <input id="n" required></label></div>
+              <div><label for="o">Anything else?</label><input id="o"></div>
+              <fieldset><legend>Languages used *</legend>
+                <label><input type="checkbox" name="l"> Python</label><label><input type="checkbox" name="l"> Rust</label>
+              </fieldset>`; return '1'; }""")
+            for label in ("Name", "Anything else?", "Languages used"):
+                field = await form_widgets.find_by_label(session, label)
+                got[label] = await (await field.open()).describe()
+            # Every one of several saved choices is ticked.
+            assert await form_widgets.fill_field(field, "Python; Rust") == (True, "Python, Rust")
+        finally:
+            await session.kill()
+
+    asyncio.run(run())
+    assert [info["required"] for info in got.values()] == [True, False, True]
+    assert ba._takes(got["Languages used"]) == {"multi": True, "required": True}
+    assert ba._takes(got["Anything else?"]) == {"multi": False, "required": False}
+    assert_no_chromium_left()

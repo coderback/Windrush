@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import FormQuestions from "@/components/FormQuestions";
+import FormQuestions, { QuestionRow } from "@/components/FormQuestions";
 import Icon from "@/components/ui/Icon";
 import TopBar, { Page } from "@/components/ui/TopBar";
 import { Segmented, TabPanel, UnderlineTabs } from "@/components/ui/Tabs";
@@ -14,10 +14,12 @@ import { load, useResource } from "@/lib/store";
 import { documentFileName, jobKey, longAgo } from "@/lib/format";
 import { jobHref, rememberJob } from "@/lib/jobs";
 import {
-  dismissRun, downloadDocument, downloadPack, retryRun, RUNS_URL, runNow, saveSettings, screenshotUrl, sendCode,
-  STATUS_URL,
+  BLOCKERS_URL, dismissRun, downloadDocument, downloadPack, retryRun, RUNS_URL, runNow, saveSettings, screenshotUrl,
+  sendCode, STATUS_URL, stopRun,
 } from "@/lib/autopilot";
-import type { AutopilotOutcome, AutopilotRun, AutopilotSettings, AutopilotStatus, Job, Persona } from "@/lib/types";
+import type {
+  AutopilotBlocker, AutopilotOutcome, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
+} from "@/lib/types";
 
 type Tab = "queue" | "sent" | "practice" | "other";
 
@@ -63,6 +65,7 @@ function lastRunLine(last: AutopilotStatus["last"]): string | null {
     c.needs_you && `${c.needs_you} need you`,
     c.unconfirmed && `${c.unconfirmed} to check`,
     c.skipped && `${c.skipped} skipped`,
+    c.closed && `${c.closed} closed since`,
     c.failed && `${c.failed} didn't work`,
   ].filter(Boolean);
   const what = parts.length ? parts.join(", ") : "nothing new to apply to";
@@ -147,7 +150,19 @@ function Settings({ settings }: { settings: AutopilotSettings }) {
       <div className="flex flex-col gap-2">
         <Switch checked={settings.enabled} disabled={saving} label="Run on its own every 6 hours"
           onChange={(v) => save({ enabled: v })} />
-        <span className="text-[12.5px] text-ink-3">Off: it only runs when you press Run now.</span>
+        <span className="text-[12.5px] text-ink-3">
+          {settings.enabled
+            ? "It also carries on a held form a few minutes after you answer what it was waiting for."
+            : "Off: it only runs when you press Run now."}
+        </span>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <Switch checked={settings.skip_optional} disabled={saving} label="Leave optional questions blank"
+          onChange={(v) => save({ skip_optional: v })} />
+        <span className="text-[12.5px] text-ink-3">
+          Off: a question nobody has answered holds the form, even one the form doesn&apos;t require.
+        </span>
       </div>
 
       {error && <Callout>{error}</Callout>}
@@ -157,7 +172,11 @@ function Settings({ settings }: { settings: AutopilotSettings }) {
         <ul className="m-0 pl-5 list-disc marker:text-ink-3 flex flex-col gap-1 text-[12.5px] leading-[1.5] text-ink-2">
           <li>it&apos;s on Greenhouse, Lever, Ashby or Workable (never LinkedIn or Indeed);</li>
           <li>the fit is at least {settings.min_fit} and the level isn&apos;t a stretch;</li>
-          <li>every answer came from your persona or your saved answers: nothing drafted, nothing left blank;</li>
+          <li>
+            every answer came from your persona or your saved answers: nothing drafted, nothing
+            {settings.skip_optional ? " required" : ""} left blank;
+          </li>
+          <li>you haven&apos;t applied to the job since, and sending is still on when the form is ready;</li>
           <li>no required field is empty, and the CV and cover letter say nothing your persona doesn&apos;t back;</li>
           <li>fewer than {settings.daily_cap} went out in the last 24 hours.</li>
         </ul>
@@ -237,6 +256,49 @@ function CodeForm({ runId }: { runId: string }) {
   );
 }
 
+/** The questions held forms are waiting on, the ones that would free the most first. */
+function Blockers({ scheduled }: { scheduled: boolean }) {
+  const blockers = useResource<AutopilotBlocker[]>(BLOCKERS_URL, { staleMs: 0 });
+  const [all, setAll] = useState(false);
+  const list = blockers.data ?? [];
+  if (list.length === 0) return null;
+  const shown = all ? list : list.slice(0, 5);
+
+  return (
+    <section aria-labelledby="blockers" className="flex flex-col gap-3 p-4 rounded-inner bg-subtle">
+      <div className="flex flex-col gap-[2px]">
+        <h2 id="blockers" className="m-0 text-[14px] font-semibold">Answer these first</h2>
+        <span className="text-[12.5px] text-ink-3">
+          The questions your held forms are waiting on. {scheduled
+            ? "Autopilot carries those forms on a few minutes after you answer."
+            : "Press Run now once you've answered and autopilot carries those forms on."}
+        </span>
+      </div>
+      <ul className="m-0 p-0 list-none flex flex-col">
+        {shown.map((b) => {
+          const q: FormAnswer = {
+            question: b.question, options: b.options, kind: b.kind, multi: b.multi, answer: b.draft, bank_id: "", flags: [],
+            source: b.draft ? "drafted" : "needs_you",
+            because: [
+              `Asked by ${Array.from(new Set(b.jobs.map((j) => j.company))).join(", ")}`,
+              b.unlocks > 0 ? `the last thing ${plural(b.unlocks, "form")} ${b.unlocks === 1 ? "needs" : "need"}` : "",
+            ].filter(Boolean).join(" · "),
+          };
+          return (
+            <QuestionRow key={`${b.question}|${b.jobs[0].id}`} q={q} company={b.company || b.jobs[0].company}
+              savedNote="Saved, here and for later forms." onSaved={() => {}} />
+          );
+        })}
+      </ul>
+      {list.length > 5 && (
+        <button type="button" onClick={() => setAll((a) => !a)} className={cx(buttonClass("quiet", "xs"), "self-start")}>
+          {all ? "Show fewer" : `Show all ${list.length}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
   const [open, setOpen] = useState(run.outcome === "needs_you" || run.outcome === "unconfirmed");
   const [busy, setBusy] = useState<"retry" | "dismiss" | null>(null);
@@ -244,6 +306,8 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
   const meta = OUTCOME[run.outcome];
   const job = asJob(run);
   const blank = run.questions.filter((q) => q.source === "needs_you").length;
+  const unopened = run.outcome === "needs_you" && (run.hold ?? "").split(",").includes("unopened");
+  const retryable = RETRYABLE.has(run.outcome) && !run.submit_clicked_at;
 
   const act = async (kind: "retry" | "dismiss") => {
     setBusy(kind);
@@ -281,6 +345,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
             </span>
           )}
           {run.practice && run.outcome !== "skipped" && <Chip size="sm" tone="outline">Practice</Chip>}
+          {unopened && <Chip size="sm" tone="outline">Not filled in yet</Chip>}
           <Chip size="sm" tone={meta.tone} className="font-semibold">{meta.label}</Chip>
         </span>
       </div>
@@ -302,11 +367,11 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
             <Icon name={open ? "chevronUp" : "chevronDown"} size={13} />{open ? "Hide details" : "Details"}
           </button>
         )}
-        {RETRYABLE.has(run.outcome) && (
+        {retryable && (
           <button type="button" onClick={() => act("retry")} disabled={busy !== null || running} className={buttonClass("secondary", "xs")}
             title={running ? "Autopilot is running" : undefined}>
             {busy === "retry" ? <Spinner /> : <Icon name="refresh" size={13} />}
-            {run.outcome === "needs_you" && blank > 0 ? "Try again with my answers" : "Try again"}
+            {unopened ? "Fill it in now" : run.outcome === "needs_you" && blank > 0 ? "Try again with my answers" : "Try again"}
           </button>
         )}
         {run.outcome !== "submitted" && run.job_url && (
@@ -347,7 +412,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           )}
           {run.questions.length > 0 && (
             <FormQuestions questions={run.questions} company={run.company}
-              savedNote="Saved. Press Try again and autopilot fills it in, here and on later forms." />
+              savedNote={`Saved. Press ${unopened ? "Fill it in now" : "Try again"} and autopilot fills it in, here and on later forms.`} />
           )}
           {run.notes && (
             <details className="text-[12.5px] text-ink-2">
@@ -393,6 +458,15 @@ export default function AutopilotPage() {
     return out;
   }, [all]);
 
+  const stop = async () => {
+    setError(null);
+    try {
+      await stopRun();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't stop autopilot.");
+    }
+  };
+
   const start = async () => {
     setStarting(true);
     setError(null);
@@ -411,12 +485,17 @@ export default function AutopilotPage() {
     queue: "Nothing is waiting for you. Forms autopilot holds back show up here with the reasons.",
     sent: settings?.live ? "Nothing sent yet." : "Nothing is sent in practice mode. Switch to Send applications when you're ready.",
     practice: "Practice runs show here: forms that passed every check and would have been sent.",
-    other: "Jobs autopilot skipped (fit too low, a stretch) or couldn't fill show here.",
+    other: "Jobs autopilot skipped (fit too low, a stretch, closed since) or couldn't fill show here.",
   };
 
   return (
     <>
       <TopBar crumbs={[{ label: "Workspace" }, { label: "Autopilot" }]}>
+        {running && (
+          <button type="button" onClick={stop} disabled={s?.stopping} className={buttonClass("secondary", "top")}>
+            {s?.stopping ? <><Spinner />Stopping…</> : "Stop"}
+          </button>
+        )}
         <button type="button" onClick={start} disabled={!s || running || starting} className={buttonClass("primary", "top")}>
           {running || starting ? <Spinner /> : <Icon name="play" size={15} />}
           {running ? "Running…" : "Run now"}
@@ -484,6 +563,7 @@ export default function AutopilotPage() {
                     <EmptyState>{empty[k]}</EmptyState>
                   ) : (
                     <>
+                      {k === "queue" && !running && <Blockers key={runs.data?.[0]?.updated_at} scheduled={!!settings?.enabled} />}
                       {k === "other" && (
                         <p className="m-0 mb-3 text-[12.5px] text-ink-3">
                           {plural(byTab.other.length, "job")}. Try again on one to have autopilot apply to it anyway.
