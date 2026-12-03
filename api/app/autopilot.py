@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from . import (agent, answers, browser_agent, doc_check, doc_render, form_preview, jobs_db, pdf_generator, semantic,
-               standing, tracker)
+               standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
 
@@ -173,6 +173,10 @@ def hold_reasons(filled: dict, document_problems: list[str], skip_optional: bool
     if self_answered:
         reasons.append(f"{_plural(len(self_answered), 'answer')} the agent chose itself, not from your saved "
                        f"answers or persona: {_listed(self_answered)}")
+    wrong = verify.failures(filled.get("receipt") or [])
+    if wrong:
+        reasons.append(f"{_plural(len(wrong), 'field')} on the form didn't read back as it should: " + "; ".join(wrong[:4])
+                       + (f" and {len(wrong) - 4} more" if len(wrong) > 4 else ""))
     return reasons + list(document_problems)
 
 
@@ -189,7 +193,8 @@ def _hold_kinds(filled: dict, problems: list[str], skip_optional: bool) -> list[
     blank = [q["question"] for q in filled.get("questions") or [] if q.get("source") == "needs_you"]
     # A question left for the user is usually a required field still empty too: that isn't the form's doing.
     left = [e for e in filled.get("empty") or [] if not any(browser_agent.form_widgets.same_question(e, b) for b in blank)]
-    if filled.get("error") or not filled.get("ready") or filled.get("self_answered") or left:
+    if filled.get("error") or not filled.get("ready") or filled.get("self_answered") or left \
+            or verify.failures(filled.get("receipt") or []):
         kinds.append("form")
     if problems:
         kinds.append("documents")
@@ -417,8 +422,9 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
     for q in drafted + other:
         # Read and saved by the user, or still theirs to read: never drafted again here.
         saved = answers._saved_match(q, bank, row["company"])
-        if saved:
-            q.update(source="saved", answer=saved["answer"], because=f"Saved answer to “{saved['question']}”",
+        answer = answers.pick_answer(q, saved["answer"]) if saved and q.get("kind") == "fact" else (saved or {}).get("answer")
+        if saved and answer:
+            q.update(source="saved", answer=answer, because=f"Saved answer to “{saved['question']}”",
                      bank_id=saved["id"], flags=[])
         elif q.get("source") == "drafted" and standing.catch_all(q):
             q.update(answers._left_blank({**q, "options": []}, "written", "Optional, and it asks nothing in particular: left blank"))
@@ -444,8 +450,9 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
         by_key = {answers.question_key(r["question"]): r for r in results}
         for q in asked:
             got = by_key.get(answers.question_key(q["question"]))
-            if got and (got["answer"] or got.get("leave_blank")):
-                q.update(got)
+            if got:
+                q.update(got if got["answer"] or got.get("leave_blank")
+                         else {k: got[k] for k in ("because", "suggestion") if k in got})
     for i, q in enumerate(questions):
         if q.get("source") == "drafted" and answers.ruled_out(questions, i):
             q.update(answers.left_out(q))
@@ -636,6 +643,21 @@ def _park(user_id: str, job: dict, verdict: dict, live: bool, persona: dict, que
     return "needs_you"
 
 
+_SCHOOL = re.compile(r"^\W*(?:school|university|college|institution)\b", re.I)
+
+
+async def _whole_lists(questions: list[dict], url: str) -> list[dict]:
+    """The questions, with a school list the form shows only the start of read in full."""
+    out = []
+    for q in questions:
+        if _SCHOOL.search(q.get("question") or "") and answers.cut_short(q.get("options") or []):
+            schools = await form_preview.greenhouse_schools(url)
+            if schools:
+                q = {**q, "options": schools, "partial": False}
+        out.append(q)
+    return out
+
+
 _SENDING = ("The submit button was being clicked when this was last seen. Check whether it went through before applying "
             "again.")
 
@@ -685,6 +707,7 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
         history = answers.history_facts(user_id, job.get("company", ""))
 
         async def answerer(asked: list[dict]) -> list[dict]:
+            asked = await _whole_lists(asked, job.get("url", ""))
             # What the preview already answered is used again: asking the model twice can get two answers.
             known = [_from_preview(candidate.cached, q) for q in asked]
             rest = [q for q, k in zip(asked, known) if k is None]
@@ -818,6 +841,7 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
         reused += "Sent after you typed in the code the job site emailed you. "
     tracker.update_autopilot_run(run_id, user_id=user_id, outcome=outcome, reasons=reasons, questions=questions,
                                  notes=(reused + str(final.get("notes") or ""))[:2000], application_id=app_id,
+                                 receipt=final.get("receipt") or [],
                                  hold=",".join(kinds) if outcome == "needs_you" else None,
                                  # A site still waiting for its code took nothing.
                                  submit_clicked_at=_clicked_now() if outcome in ("submitted", "unconfirmed") else None)
@@ -1004,6 +1028,84 @@ def nudge(user_id: str) -> None:
 
 # ── What's holding applications up ────────────────────────────────────────────────────────────
 
+async def shown_runs(user_id: str) -> list[dict]:
+    """The user's runs as the page shows them: questions with their context, and lists in full on forms still held."""
+    runs = tracker.list_autopilot_runs(user_id)
+    for run in runs:
+        if run["outcome"] == "needs_you":
+            run["questions"] = await _whole_lists(run["questions"], run["job_url"])
+        run["questions"] = answers.presentable(run["questions"])
+    return runs
+
+
+def audit(user_id: str) -> list[dict]:
+    """
+    What the checks of today say about what past runs answered, sent or not: [{run_id, company, title, outcome, question,
+    answer, kind, why}], kind wrong (an answer that isn't true or isn't an answer), draft (a draft to fix before it's
+    used) or question (one that was put badly). Plain rules only, so it's the same every time.
+    """
+    persona, bank = tracker.get_user_persona(user_id), {e["id"]: e for e in tracker.list_answers(user_id)}
+    facts = {f"Your profile: {f.label}": f for f in answers.profile_facts(persona)}
+    out = []
+    for run in tracker.list_autopilot_runs(user_id, limit=100_000):
+        questions = run["questions"]
+
+        def found(q, kind, why):
+            out.append({"run_id": run["id"], "company": run["company"], "title": run["job_title"], "outcome": run["outcome"],
+                        "question": answers.clean_label(q["question"])[:200], "answer": q.get("answer") or "", "kind": kind,
+                        "why": why})
+
+        for i, q in enumerate(questions):
+            answer, options, text = q.get("answer") or "", q.get("options") or [], q["question"]
+            if answers.unclear(q):
+                found(q, "question", "the form's question wasn't read: this is one of its options")
+            elif q.get("source") == "needs_you" and not q.get("leave_blank") and answers.ruled_out(questions, i):
+                found(q, "question", "it was put to you though the answer before it rules it out")
+            if answers.cut_short(options):
+                found(q, "question", f"its list was cut short, at “{options[-1]}”")
+            if not answer:
+                continue
+            if q.get("kind") == "written":
+                if q.get("source") == "drafted":
+                    for f in verify.unasked(text, answer):
+                        found(q, "draft", f["message"])
+                    if answers.ruled_out(questions, i):
+                        found(q, "draft", "it was drafted for a follow-up that doesn't apply")
+                continue
+            why = verify.contradiction(text, answer, answers._polarity(answer), persona, answers.about_uk(text, run["location"] or ""))
+            if why:
+                found(q, "wrong", why)
+                continue
+            parts = answer.split("; ") if q.get("multi") else [answer]
+            if options and not answers.cut_short(options) and not all(answers._in_options(p, options) for p in parts):
+                found(q, "wrong", "it isn't one of the form's options")
+                continue
+            if not options:
+                _, why = verify.in_format(text, answer)
+                if why or answer != verify.in_format(text, answer)[0]:
+                    found(q, "wrong", why or "the form asks for a month and a year")
+                    continue
+            rests_on = [f for label, f in facts.items() if label in (q.get("because") or "")]
+            if answers._SPOKEN.search(text) and any(f.id == "skills" for f in rests_on):
+                found(q, "wrong", "it rests on your skills list, which doesn't say what your first language is")
+            elif options and answers._INSTITUTION.search(answer) and any(f.id.startswith("education") for f in rests_on):
+                mine = [answers.pick_option(p, options) for f in rests_on for p in answers._runs(answers._parts(f.value)[1:])]
+                mine = [m for m in mine if m]
+                if mine and answer not in mine:
+                    found(q, "wrong", f"your profile's university is “{mine[0]}” on this list")
+            elif answers._HEARD.search(text) and q.get("source") == "saved" and not (bank.get(q.get("bank_id")) or {}).get("company"):
+                found(q, "wrong", "it was saved for another employer, and says nothing about this one")
+    order = {"wrong": 0, "draft": 1, "question": 2}
+    return sorted(out, key=lambda f: order[f["kind"]])
+
+
+async def shown_blockers(user_id: str) -> list[dict]:
+    """blockers(), with school lists in full."""
+    listed = blockers(user_id)
+    urls = {r["id"]: r["job_url"] for r in tracker.list_autopilot_runs(user_id, limit=100_000)}
+    return [(await _whole_lists([b], urls.get(b["jobs"][0]["id"], "")))[0] for b in listed]
+
+
 def blockers(user_id: str) -> list[dict]:
     """
     The questions held forms are waiting on, most useful first: {question, options, kind, multi, company, jobs, unlocks,
@@ -1016,6 +1118,7 @@ def blockers(user_id: str) -> list[dict]:
     for row in tracker.list_autopilot_runs(user_id, limit=100_000):
         if row["outcome"] != "needs_you":
             continue
+        row["questions"] = answers.presentable(row["questions"])
         blank, drafted, other = open_questions(row["questions"], skip_optional)
         # One answered since is waiting on autopilot's next run, not on the user.
         waiting = [q for q in blank + drafted + other
@@ -1035,6 +1138,8 @@ def blockers(user_id: str) -> list[dict]:
                                            "kind": q.get("kind") or "fact", "multi": bool(q.get("multi")),
                                            "draft": q.get("answer") or "", "jobs": [], "unlocks": 0,
                                            "flags": q.get("flags") or [], "reusable": reusable,
+                                           **{k: q[k] for k in ("details", "after", "partial", "unclear", "suggestion", "because",
+                                                                "required") if q.get(k)},
                                            "names_employer": general != q["question"], "company": row["company"]})
             entry["jobs"].append({"id": row["id"], "title": row["job_title"], "company": row["company"]})
             entry["unlocks"] += int(len(waiting) == 1 and not others)

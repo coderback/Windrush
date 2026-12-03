@@ -92,8 +92,10 @@ class ScriptedLLM:
         is_submit = "candidate has reviewed" in text
         if is_submit and self.submit_results[0] is True and not self.sending:
             # A send that works: the page confirms it, which is what counts (browser_agent._went_in).
-            self.sending = True
-            return [{"evaluate": {"code": "(function(){document.body.innerHTML='<h1>Application received</h1>';return 1})()"}}]
+            button = re.findall(r"\[(\d+)\]<button", text)
+            if button:
+                self.sending = True
+                return [{"click": {"index": int(button[-1])}}]
         self.sending = False
         self.tasks.append("submit" if is_submit else "fill")
         ok = (self.submit_results.pop(0) if len(self.submit_results) > 1 else self.submit_results[0]) if is_submit \

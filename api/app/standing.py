@@ -6,11 +6,13 @@ and stays the user's to answer. Every rule starts unset and does nothing until t
 import re
 
 # future_contact - may the employer contact them about other jobs. ai_notes - may an AI take notes of, or transcribe,
-# their interviews. equality - what to do with an equality question neither their answers nor their profile answers.
+# their interviews. heard - where to say they found a job that autopilot found for them. equality - what to do with an equality question neither their answers nor their profile answers.
 RULES: dict[str, tuple[str, ...]] = {"future_contact": ("yes", "no"), "ai_notes": ("yes", "no"),
-                                     "equality": ("prefer_not",)}
+                                     "equality": ("prefer_not",), "heard": ("job_board", "company_site")}
 _NAMES = {"future_contact": "contact about future jobs", "ai_notes": "AI notes of interviews",
-          "equality": "equality questions"}
+          "equality": "equality questions", "heard": "how you heard of a job"}
+_HEARD_AS = {"job_board": ("Job board", re.compile(r"\bjob\s*(?:board|site|portal)s?\b|\bonline\s+(?:job|advert)", re.I)),
+             "company_site": ("Company website", re.compile(r"\b(?:company|our|corporate|careers?)\b.{0,15}\b(?:web\s*site|site|page)\b|^careers?\b", re.I))}
 
 
 def clean(raw, strict: bool = True) -> dict[str, str]:
@@ -107,6 +109,19 @@ def settle(question: dict, rules: dict[str, str]) -> tuple[str, str] | None:
     return answer, f"Your rule for {_NAMES[name]}"
 
 
+def settle_heard(question: dict, rules: dict[str, str]) -> tuple[str, str] | None:
+    """The same for "how did you hear about us?", which autopilot's own finding answers: the one option that says it."""
+    wanted = (rules or {}).get("heard")
+    if not wanted:
+        return None
+    text, pattern = _HEARD_AS[wanted]
+    options = question.get("options") or []
+    found = [o for o in options if pattern.search(o)]
+    if options and len(found) != 1:
+        return None
+    return (found[0] if options else text), f"Your rule for {_NAMES['heard']}"
+
+
 def settle_equality(question: dict, rules: dict[str, str]) -> tuple[str, str] | None:
     """The same for an equality question with no answer: its "prefer not to say", or blank where the form has none."""
     text, options = _text(question), question.get("options") or []
@@ -160,6 +175,17 @@ def reusable(entry: dict) -> bool:
     """Whether a written answer the user approved may go to another employer word for word."""
     return (entry.get("kind") == "written" and not entry.get("company") and about_candidate(entry.get("question") or "")
             and not _ANSWERS_EMPLOYER.search(entry.get("answer") or ""))
+
+
+_NAME = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][A-Za-z0-9]+\b")
+_COMMON = {"I", "The", "It", "This", "My", "We", "In", "AI", "UK", "CV", "London", "England", "English", "Python"}
+
+
+def only_their_own_names(answer: str, theirs: str) -> bool:
+    """Whether every name in an answer is one the candidate's own data has: "… building applications in Foundry" was
+    written for Palantir, though nothing else in it says so."""
+    known = theirs.lower()
+    return all(n in _COMMON or n.lower() in known for n in _NAME.findall(answer))
 
 
 _SENTENCES = re.compile(r"\b(one|a\s+single|1|two|a\s+couple(?:\s+of)?|2|1-2|three|3|2-3|a\s+few)\s+(?:short\s+)?sentences?\b", re.I)

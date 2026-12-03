@@ -577,14 +577,27 @@ async def label_count(browser_session, label: str) -> int:
         return 0
 
 
-async def filled_fields(browser_session) -> list[dict]:
-    """[{label, value}] for every field on the page that holds something; [] if the page can't be read."""
+async def filled_fields(browser_session) -> list[dict] | None:
+    """[{label, value}] for every field on the page that holds something; None if the page can't be read."""
     try:
         send, session_id = await _tab(browser_session)
         result = await send.Runtime.evaluate(params={"expression": f"({_FILLED_JS})()", "returnByValue": True},
                                              session_id=session_id)
-        found = json.loads((result.get("result") or {}).get("value") or "[]")
+        found = json.loads(result["result"]["value"])
     except Exception:
-        return []
+        return None
     return [{"label": str(f.get("label") or "")[:200], "value": str(f.get("value") or "")[:300]}
             for f in found if isinstance(f, dict)]
+
+
+async def page_text(browser_session) -> str:
+    """What the page shows as text, its same-origin frames included; '' if it can't be read."""
+    script = """() => { let t = document.body ? document.body.innerText : '';
+      for (const f of document.querySelectorAll('iframe')) { try { t += '\\n' + f.contentDocument.body.innerText; } catch (e) {} }
+      return t.slice(0, 60000); }"""
+    try:
+        send, session_id = await _tab(browser_session)
+        result = await send.Runtime.evaluate(params={"expression": f"({script})()", "returnByValue": True}, session_id=session_id)
+        return str(result["result"]["value"])
+    except Exception:
+        return ""

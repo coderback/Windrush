@@ -85,6 +85,27 @@ export interface FormAnswer {
   required?: boolean;
   /** Left blank on purpose: it isn't waiting for you. */
   leave_blank?: boolean;
+  /** What the form says with the question. */
+  details?: string;
+  /** The question before it and its answer, when this one's wording leans on them. */
+  after?: { question: string; answer: string };
+  /** Its list goes on past what could be read. */
+  partial?: boolean;
+  /** What the form asks couldn't be read. */
+  unclear?: boolean;
+  /** What autopilot would have answered, held back because a check didn't agree (`because` says why). */
+  suggestion?: string;
+  /** An inferred answer a second check agreed with. */
+  checked?: boolean;
+}
+
+/** What one field of the filled form held when it was read back before sending. */
+export interface ReceiptLine { label: string; value: string; status: "ok" | "mismatch" | "missing" | "unread"; why: string }
+
+/** Something today's checks say about a past run (GET /autopilot/audit). */
+export interface AuditFinding {
+  run_id: string; company: string; title: string; outcome: AutopilotOutcome; question: string; answer: string;
+  kind: "wrong" | "draft" | "question"; why: string;
 }
 
 export interface SavedAnswer {
@@ -353,7 +374,7 @@ export interface AutopilotSettings {
   rules: AutopilotRules;
 }
 
-export interface AutopilotRules { future_contact?: "yes" | "no"; ai_notes?: "yes" | "no"; equality?: "prefer_not" }
+export interface AutopilotRules { future_contact?: "yes" | "no"; ai_notes?: "yes" | "no"; equality?: "prefer_not"; heard?: "job_board" | "company_site" }
 
 export interface AutopilotStatus {
   settings: AutopilotSettings;
@@ -395,6 +416,8 @@ export interface AutopilotRun {
   screenshots: ("form" | "confirm")[];
   /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */
   hold?: string | null;
+  /** The filled form read back, field by field. */
+  receipt?: ReceiptLine[];
   /** Set when the submit button may have been clicked. */
   submit_clicked_at?: string | null;
   created_at: string;
@@ -418,6 +441,13 @@ export interface AutopilotBlocker {
   jobs: { id: string; title: string; company: string }[];
   /** How many of those forms wait on nothing else. */
   unlocks: number;
+  details?: string;
+  after?: { question: string; answer: string };
+  partial?: boolean;
+  unclear?: boolean;
+  suggestion?: string;
+  because?: string;
+  required?: boolean;
 }
 
 /* ── Gmail tracking (mirrors api/app/gmail.py) ──────────────────────── */

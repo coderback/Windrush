@@ -634,11 +634,23 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
       application_id: null, screenshots: [], hold: "questions,unopened", submit_clicked_at: null,
       created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }],
+    "GET /api/autopilot/audit": [
+      { run_id: "1", company: "Acme", title: "Engineer 1", outcome: "needs_you", question: "Which university?",
+        answer: "University of the West", kind: "wrong", why: "your profile's university is “UWE”" },
+      { run_id: "1", company: "Acme", title: "Engineer 1", outcome: "needs_you", question: "School", answer: "", kind: "question",
+        why: "its list was cut short" },
+    ],
     "GET /api/autopilot/blockers": [
       { question: ask, options: ["Yes", "No"], kind: "fact", multi: false, draft: "", company: "", names_employer: true,
         jobs: [job("1", "Acme"), job("2", "Beta")], unlocks: 2 },
       { question: used, options: ["Projects", "Study", "Work"], kind: "fact", multi: true, draft: "", company: "Beta",
         names_employer: false, jobs: [job("2", "Beta")], unlocks: 0 },
+      { question: "If so, what are the dates?", options: ["August", "September"], kind: "fact", multi: false, draft: "", flags: [],
+        company: "Beta", names_employer: false, reusable: false, jobs: [job("2", "Beta")], unlocks: 0,
+        after: { question: "Any offer deadlines?", answer: "Yes" }, details: "Pick the nearest", suggestion: "August",
+        because: "Not trusted: nothing says which" },
+      { question: "School", options: Array.from({ length: 100 }, (_, i) => `A${i} University`), kind: "fact", multi: false, draft: "",
+        flags: [], company: "Beta", names_employer: false, reusable: false, jobs: [job("2", "Beta")], unlocks: 0, partial: true },
       { question: hard, options: [], kind: "written", multi: false, draft: "Moving a live database.", flags: [], company: "Beta",
         names_employer: false, reusable: true, jobs: [job("2", "Beta")], unlocks: 1 },
     ],
@@ -664,15 +676,34 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   // A question that takes several choices is answered with several
   await first.getByRole("checkbox", { name: "Work" }).check();
   await first.getByRole("checkbox", { name: "Projects" }).check();
-  await first.getByRole("button", { name: "Save answer" }).click();
+  await first.getByRole("button", { name: "Save answer" }).first().click();
   await expect.poll(() => saved[1]).toEqual({ question: used, answer: "Projects; Work", kind: "fact", company: "Beta" });
+
+  // A question says what it follows and what the form adds, and offers what autopilot wasn't sure enough to use
+  await expect(first).toContainText("Follows “Any offer deadlines?”, answered “Yes”");
+  await expect(first).toContainText("The form adds: Pick the nearest");
+  await expect(first).toContainText("Not trusted: nothing says which");
+  await first.getByRole("button", { name: "That's right, save it" }).click();
+  await expect.poll(() => saved[2]).toMatchObject({ question: "If so, what are the dates?", answer: "August" });
+
+  // A list that goes on past what could be read is typed into, not cut off at A
+  await first.getByRole("combobox", { name: "School" }).fill("Zephyr University");
+  await expect(first).toContainText("goes on past what could be read");
+  await first.getByRole("button", { name: "Save answer" }).last().click();
+  await expect.poll(() => saved[3]).toMatchObject({ question: "School", answer: "Zephyr University" });
+
+  // What today's checks say about past runs
+  const audit = page.getByRole("region", { name: "Past runs, checked again" });
+  await expect(audit).toContainText("None of these was sent");
+  await audit.getByRole("button", { name: "Show" }).click();
+  await expect(audit).toContainText("Which university?: “University of the West”");
 
   // Drafts have their own list, approved as they stand
   const drafts = page.getByRole("region", { name: "Drafts to read" });
   await expect(drafts).toContainText("once approved, reused word for word");
   await expect(first).not.toContainText(hard);
   await drafts.getByRole("button", { name: "Approve" }).click();
-  await expect.poll(() => saved[2]).toEqual({ question: hard, answer: "Moving a live database.", kind: "written", company: "Beta" });
+  await expect.poll(() => saved[4]).toEqual({ question: hard, answer: "Moving a live database.", kind: "written", company: "Beta" });
 
   const queue = page.getByRole("tabpanel");
   await expect(queue).toContainText("Not filled in yet");
@@ -698,7 +729,9 @@ test("autopilot: practice runs, the queue, answering a held question and turning
   const runs = [
     run("1", "needs_you", { reasons: ["1 question only you can answer: “Do you hold SC clearance?”"], questions: [blank],
                             cv_doc_id: "c".repeat(32), letter_doc_id: "d".repeat(32) }),
-    run("2", "ready", { practice: true }),
+    run("2", "ready", { practice: true, screenshots: [], receipt: [
+      { label: "Email", value: "sam@example.com", status: "ok", why: "" },
+      { label: "Visa", value: "Yes", status: "mismatch", why: "it should say “No”" }] }),
     run("3", "skipped", { reasons: ["Fit 60 is under your threshold of 75."] }),
     run("4", "awaiting_code", { reasons: ["The job site emailed you a code: “A verification code was sent to "
                                           + "sam@example.com.” Type it in here within 10 minutes and Windrush will "
@@ -711,6 +744,7 @@ test("autopilot: practice runs, the queue, answering a held question and turning
     ...SHELL,
     "GET /api/autopilot/runs": runs,
     "GET /api/autopilot/blockers": [],
+    "GET /api/autopilot/audit": [],
     "GET /api/autopilot": () => ({ settings, running: false, step: "", job: "", started_at: null, sent_last_day: 0,
                                    last_run_at: null, next_run_at: null, last: null }),
     "PUT /api/autopilot/settings": (request) => {

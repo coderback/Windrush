@@ -7,6 +7,7 @@ import type { AutopilotRun, AutopilotSettings, AutopilotStatus } from "./types";
 export const STATUS_URL = "/api/autopilot";
 export const RUNS_URL = "/api/autopilot/runs";
 export const BLOCKERS_URL = "/api/autopilot/blockers";
+export const AUDIT_URL = "/api/autopilot/audit";
 
 const json = (method: string, body?: object): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });

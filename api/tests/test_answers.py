@@ -27,7 +27,8 @@ class FakeModel:
     """Stands in for agent._llm_json: `read` maps a question's text to its reading ({kind, fact_ids,
     answer}); written questions get `drafts` in turn (then `revisions`). Every prompt is kept in `.seen`."""
 
-    def __init__(self, read=None, drafts=(), revisions=(), matches=(), later=None):
+    def __init__(self, read=None, drafts=(), revisions=(), matches=(), later=None, verdicts=None, unbacked=()):
+        self.verdicts, self.unbacked = verdicts or {}, list(unbacked)
         self.read, self.drafts, self.revisions = read or {}, list(drafts), list(revisions)
         self.matches, self.later = list(matches), list(later or [])   # later: the readings after the first, in turn
         self.seen: list[tuple[str, str]] = []
@@ -42,6 +43,11 @@ class FakeModel:
             return {"answers": [{"n": int(n), **read[q]} for n, q in numbered if q in read]}
         if label == "write_answer":
             return {"answer": self.drafts.pop(0)} if self.drafts else None
+        if label == "second_opinion":
+            count = len(re.findall(r"^\d+\. QUESTION:", user, re.M))
+            return {"items": [{"n": n, "verdict": self.verdicts.get(n, "ok"), "why": "because"} for n in range(1, count + 1)]}
+        if label == "check_claims":
+            return {"unbacked": self.unbacked, "answers_question": True}
         if label == "match_written":
             return {"matches": self.matches.pop(0)} if self.matches else None
         if label == "revise_answer":
