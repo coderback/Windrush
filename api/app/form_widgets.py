@@ -45,6 +45,20 @@ QUESTION_HEAD_JS = r"""
     }
     return '';
   };
+  // Ashby asks a yes or no with two buttons beside a hidden checkbox: which one is pressed shows only in aria-pressed.
+  const pressOf = e => {
+    const box = e.tagName === 'BUTTON' && e.hasAttribute('aria-pressed') || e.type === 'checkbox' ? e.parentElement : null;
+    const buttons = box ? [...box.children].filter(c => c.tagName === 'BUTTON' && c.hasAttribute('aria-pressed')) : [];
+    return buttons.length > 1 ? buttons : null;
+  };
+  const pressBoxes = e => [...e.parentElement.querySelectorAll('input')];
+  const pressed = buttons => buttons.filter(b => b.getAttribute('aria-pressed') === 'true');
+  // A label marked as required only by its class.
+  const classRequired = node => !!node && /(^|[\s_-])required/i.test(node.className || '');
+  const pressRequired = e => {
+    const entry = e.parentElement.parentElement;
+    return !!entry && classRequired(entry.querySelector('label, legend, [class*=label], [class*=Label]'));
+  };
 """
 
 _DESCRIBE_JS = r"""function () {
@@ -62,7 +76,9 @@ _DESCRIBE_JS = r"""function () {
   };
   const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
   let kind = 'other', options = [], group = '';
-  if (tag === 'select') { kind = 'select'; options = [...el.options].map(o => text(o)).filter(Boolean); }
+  const press = pressOf(el);
+  if (press) { kind = 'radio'; options = press.map(text); group = headFor(el, pressBoxes(el)); }
+  else if (tag === 'select') { kind = 'select'; options = [...el.options].map(o => text(o)).filter(Boolean); }
   else if (type === 'checkbox' || type === 'radio') {
     kind = type;
     const members = el.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el];
@@ -80,7 +96,7 @@ _DESCRIBE_JS = r"""function () {
   // What the form says with the field besides its label and options, e.g. the statement under Catapult's bare
   // "GDPR Statement": the text in the widest box around it that holds no other question's control.
   const controls = 'input:not([type=hidden]), select, textarea, [contenteditable=true]';
-  const own = new Set(el.name && (kind === 'checkbox' || kind === 'radio')
+  const own = new Set(press ? pressBoxes(el) : el.name && (kind === 'checkbox' || kind === 'radio')
     ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el]);
   let block = el;
   while (block.parentElement && block.parentElement !== doc.body
@@ -88,7 +104,7 @@ _DESCRIBE_JS = r"""function () {
   let details = '';
   if (block !== el) {
     const copy = block.cloneNode(true);
-    copy.querySelectorAll('label, legend, select, input, textarea, [class*=select__control], [class*=select__menu], ' +
+    copy.querySelectorAll('button[aria-pressed], label, legend, select, input, textarea, [class*=select__control], [class*=select__menu], ' +
                           'script, style, [aria-hidden=true]').forEach(n => n.remove());
     const parts = [], walk = doc.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) parts.push(walk.currentNode.nodeValue);
@@ -103,9 +119,9 @@ _DESCRIBE_JS = r"""function () {
   // Required when marked so, or when the label or the group's heading says so ("Degree *").
   const starred = t => /[*✱]\s*$/.test((t || '').trim());
   const required = [...own].some(c => c.required || c.getAttribute('aria-required') === 'true')
-    || starred(group) || starred(labelOf(el))
+    || starred(group) || starred(labelOf(el)) || (press ? pressRequired(el) : classRequired(el.labels && el.labels[0]))
     || !!(el.closest('fieldset') && el.closest('fieldset').getAttribute('aria-required') === 'true');
-  return JSON.stringify({kind, label: labelOf(el), group, options, details: details.slice(0, 800), required,
+  return JSON.stringify({kind, press: !!press, label: press ? group : labelOf(el), group, options, details: details.slice(0, 800), required,
     maxLength: el.maxLength > 0 ? el.maxLength : null,
     connected: el.isConnected,
     multi: !!(el.multiple ||
@@ -132,6 +148,9 @@ _OPTIONS_JS = r"""function () {
 _HELD_JS = r"""function () {
   const el = this;
   const text = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
+""" + QUESTION_HEAD_JS + r"""
+  const press = pressOf(el);
+  if (press) return JSON.stringify(pressed(press).map(text));
   const box = el.closest('[class*=select__container]');
   if (box) {
     const picked = [...box.querySelectorAll('[class*=single-value], [class*=multi-value__label]')].map(text);
@@ -158,6 +177,12 @@ _SET_CHECKS_JS = r"""function (wanted, single) {
   const el = this, doc = el.ownerDocument;
   const text = n => (n && n.textContent || '').replace(/\s+/g, ' ').trim();
   const labelOf = e => (e.labels && e.labels.length) ? text(e.labels[0]) : (e.getAttribute('aria-label') || '');
+""" + QUESTION_HEAD_JS + r"""
+  const press = pressOf(el);
+  if (press) {
+    for (const b of press) if (JSON.parse(wanted).includes(text(b)) && b.getAttribute('aria-pressed') !== 'true') b.click();
+    return JSON.stringify(pressed(press).map(text));
+  }
   const type = el.type;
   const members = el.name ? [...doc.querySelectorAll('input[type=' + type + ']')].filter(m => m.name === el.name) : [el];
   const want = JSON.parse(wanted);
@@ -403,7 +428,13 @@ async def fill_field(field: Field, value: str) -> tuple[bool, str]:
                 wanted = [best_option(p, info["options"]) for p in parts]
                 if not parts or None in wanted:
                     return False, f"“{value}” isn't one of its choices: " + "; ".join(info["options"][:20])
+                if info.get("press") and len(wanted) > 1:
+                    return False, f"it takes one answer, and “{value}” is several"
                 checked = json.loads(await field.call(_SET_CHECKS_JS, json.dumps(wanted), False))
+                if info.get("press"):
+                    await asyncio.sleep(0.3)        # the page shows what's pressed once it has drawn again
+                    checked = await field.held()
+                    return (True, checked[0]) if checked == wanted else (False, f"it shows {checked or 'nothing'} pressed")
                 ok = set(wanted) <= set(checked)
                 return (True, ", ".join(checked)) if ok else (False, f"it shows {checked} checked")
             on = bool(_YES.search(value.strip()))
@@ -454,6 +485,7 @@ _CONTROLS_JS = r"""
     const ids = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
     if (ids.length) return ids.map(i => text(doc.getElementById(i))).join(' ');
     if (e.getAttribute('aria-label')) return e.getAttribute('aria-label');
+    if (pressOf(e)) return headFor(e, pressBoxes(e));
     // A checkbox or radio without its own label is named by its group (groupOf); anything else by its heading.
     return ['checkbox', 'radio'].includes(e.type) ? '' : headFor(e, [e]);
   };
@@ -514,6 +546,12 @@ _FILLED_JS = "() => {" + _CONTROLS_JS + r"""
       if (picked.length) out.push({label: labelOf(el, doc), value: picked.join(', ')});
       continue;
     }
+    const press = pressOf(el);
+    if (press) {
+      const on = pressed(press).map(text);
+      if (on.length) out.push({label: labelOf(el, doc), value: on.join(', ')});
+      continue;
+    }
     if (!shown(el)) continue;
     if (el.type === 'checkbox' || el.type === 'radio') {
       const group = groupOf(el, doc);
@@ -522,7 +560,13 @@ _FILLED_JS = "() => {" + _CONTROLS_JS + r"""
         seen.add(group.members[0]);
         const on = group.members.filter(m => m.checked).map(m => labelOf(m, doc));
         if (on.length) out.push({label: group.label, value: on.join(', ')});
-      } else if (el.checked) out.push({label: labelOf(el, doc), value: 'checked'});
+      } else if (el.checked) {
+        // A lone box under its own heading ("Privacy Policy": "Acknowledge & Confirm") is that heading's answer.
+        const set = el.closest('fieldset'), head = set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
+        const own = labelOf(el, doc);
+        if (head && own && head !== own) out.push({label: head, value: own, ticked: true});
+        else out.push({label: own || head, value: 'checked'});
+      }
       continue;
     }
     const value = el.tagName === 'SELECT' ? [...el.selectedOptions].map(text).join(', ')
@@ -586,7 +630,8 @@ async def filled_fields(browser_session) -> list[dict] | None:
         found = json.loads(result["result"]["value"])
     except Exception:
         return None
-    return [{"label": str(f.get("label") or "")[:200], "value": str(f.get("value") or "")[:300]}
+    return [{"label": str(f.get("label") or "")[:200], "value": str(f.get("value") or "")[:300],
+             **({"ticked": True} if f.get("ticked") else {})}
             for f in found if isinstance(f, dict)]
 
 
