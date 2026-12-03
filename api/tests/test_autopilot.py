@@ -1005,3 +1005,9 @@ def test_a_restart_finishes_runs_left_running(ada, world):
     tracker.finish_stale_autopilot_runs()
     run = tracker.get_autopilot_run(ada, run_id)
     assert run["outcome"] == "failed" and "restarted" in run["reasons"][0]
+
+
+def test_an_optional_field_for_a_case_nothing_says_is_theirs_doesnt_hold_a_form():
+    legal = {**_answer("Legal Name (if different than above)", "needs_you"), "required": False}
+    assert autopilot.hold_reasons({"ready": True, "questions": [legal]}, []) == []
+    assert autopilot.hold_reasons({"ready": True, "questions": [{**legal, "required": True}]}, [])

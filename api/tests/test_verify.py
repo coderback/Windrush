@@ -369,3 +369,21 @@ def test_the_audit_says_what_past_runs_got_wrong(user, client_for):
         ("draft", "Additional information"), ("question", "If so, what are the dates?"), ("question", "Yes")]
     run = client_for(user).get("/autopilot/runs").json()[0]
     assert run["receipt"][0]["status"] == "ok" and run["questions"][4]["leave_blank"]
+
+
+@pytest.mark.parametrize("question, asked", [
+    ("Are you currently in full-time education?", True), ("Are you in full time education?", True),
+    ("Are you currently studying?", True), ("Are you still a student?", True), ("Are you a current student?", True),
+    ("Are you currently enrolled at a university?", True), ("Are you currently studying for a degree?", True),
+    ("Are you currently a student or a recent graduate?", False),                 # either would do
+    ("Are you currently in full-time education or employment?", False),
+    ("Are you currently on a student visa?", False), ("Do you still have a student discount?", False),
+    ("Are you currently studying for a professional qualification?", False),
+    ("Are you currently enrolled in a pension scheme?", False),
+    ("Are you not currently in full-time education?", False),
+    ("What university are you currently studying at or have most recently graduated from?", False),
+    ("Are you currently in education? If yes, please give your course.", False),
+    ("Do you have experience working with students?", False),
+])
+def test_whether_a_question_asks_just_if_theyre_studying(question, asked):
+    assert verify.asks_if_studying(question) is asked
