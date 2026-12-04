@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Lever-style details and consent</title></head>
+<body>
+<!-- Lever's markup: the location search's own messages are inside the field's <label>, and a consent is one box whose
+     label is the whole statement. -->
+<form>
+  <label><div class="application-label">Current location<span class="required">&#x2731;</span></div>
+    <div class="application-field"><input type="text" id="location" name="location" required>
+      <div class="dropdown-container"><div class="dropdown-results"></div>
+        <div class="dropdown-no-results" style="display:none">No location found. Try entering a different location</div>
+        <div class="dropdown-loading-results" style="display:none">Loading</div></div></div></label>
+  <label><input type="checkbox" id="consent" name="consent[marketing]" value="1">
+    <span class="application-answer-alternative">Harbourline has my consent to contact me about future job opportunities.</span></label>
+</form>
+</body>
+</html>

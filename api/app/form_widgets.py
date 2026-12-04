@@ -458,7 +458,9 @@ async def fill_field(field: Field, value: str) -> tuple[bool, str]:
                     return (True, checked[0]) if checked == wanted else (False, f"it shows {checked or 'nothing'} pressed")
                 ok = set(wanted) <= set(checked)
                 return (True, ", ".join(checked)) if ok else (False, f"it shows {checked} checked")
-            on = bool(_YES.search(value.strip()))
+            # Answered with its own words, as the form's one option ("Acme has my consent to contact me …"): ticked.
+            own = _norm(value) and _norm(value) == _norm(info["label"])
+            on = bool(own or _YES.search(value.strip()))
             if not on and not _NO.search(value.strip()):
                 return False, f"a single checkbox takes yes or no, not “{value}”"
             checked = json.loads(await field.call(_SET_CHECKS_JS, json.dumps(on), True))

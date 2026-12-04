@@ -664,6 +664,8 @@ def test_draft_endpoint_answers_without_saving(client, model):
     ("Privacy Policy", True), ("Declaration", True), ("I agree", True),
     ("School*", False), ("Country", False), ("Location (City)", False), ("Undergrad Discipline(s)", False),
     ("Confirm email", False), ("Notice period", False),
+    ("Current location ✱No location found. Try entering a different locationLoading", False),        # Lever's
+    ("Do you consent to a check? No results found. Try again", True),
 ])
 def test_a_label_that_asks_or_states_something_is_told_from_a_plain_detail(label, asks):
     assert ba._asks_something(label) is asks

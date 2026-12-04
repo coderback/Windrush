@@ -1573,8 +1573,10 @@ _CONSENT_WORDS = re.compile(r"\b(?:terms|conditions|consent\w*|privacy|gdpr|disc
 
 def _asks_something(label: str) -> bool:
     """Whether a field's label asks or states something (a question, a consent, a declaration) rather than naming
-    a plain detail like "School" or "Country": it ends in "?", runs to six words or more, or names a consent."""
-    label = label.replace("*", "").strip()
+    a plain detail like "School" or "Country": it ends in "?", runs to six words or more, or names a consent. A
+    widget's own words run on to the label (Lever's "Current location ✱No location found. Try entering …") don't count."""
+    from .answers import clean_label        # answers imports agent, which imports this module
+    label = clean_label(label).replace("*", "").strip()
     return label.endswith("?") or len(label.split()) >= 6 or bool(_CONSENT_WORDS.search(label))
 
 

@@ -278,13 +278,16 @@ _DETAILS: tuple[tuple[str, re.Pattern, str], ...] = (
     ("phone", re.compile(r"^(?:mobile |phone|telephone|contact )(?:phone |tele)?(?:number)?$|^phone\b|^mobile\b", re.I), "phone"),
     ("linkedin", re.compile(r"^linkedin", re.I), "LinkedIn"),
     ("github", re.compile(r"^github", re.I), "GitHub"),
+    # Only labels that are plainly where they live: a bare "Location" or "City" may be a job's or an employer's.
+    ("city", re.compile(r"^(?:your )?current (?:location|city|town)$|^location \(city\)$|^(?:city|town) of residence$", re.I), "town or city"),
 )
 
 
 def _detail(label: str, persona: dict) -> tuple[str, list[str]] | None:
     """(what a field is, the values it may hold) for an applicant detail the profile states exactly."""
+    from .answers import clean_label        # answers imports this module
     core = persona.get("core_info") or {}
-    text = " ".join(str(label).replace("*", " ").split())
+    text = " ".join(re.sub(r"[*✱]", " ", clean_label(label)).split())
     if re.fullmatch(r"(?:full |legal |your )?name|full legal name", text, re.I):
         full = f"{core.get('first_name') or ''} {core.get('last_name') or ''}".strip()
         return ("name", [full]) if full else None
@@ -317,12 +320,16 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
     used: set[int] = set()
     for q in questions:
         expected = q.get("answer") if q.get("source") != "needs_you" else ""
+        # A lone box whose option is its answer ("Acme has my consent to contact me …"): ticked, it holds it.
+        lone = bool(expected) and len(q.get("options") or []) == 1 and _key(q["options"][0]) == _key(expected)
         matches = [i for i, f in enumerate(fields) if f["label"] and _key(f["label"]) == _key(q["question"])] \
             or [i for i, f in enumerate(fields) if f["label"] and same_question(f["label"], q["question"])]
         used.update(matches)
         if expected:
             good = next((i for i in matches if holds(expected, fields[i]["value"])
-                         or fields[i].get("ticked") and holds(expected, "checked")), None)
+                         or fields[i].get("ticked") and holds(expected, "checked")
+                         or lone and fields[i]["value"] == "checked"
+                         and _key(fields[i]["label"]) in (_key(q["question"]), _key(expected))), None)
             if good is not None:
                 out.append({"label": q["question"], "value": fields[good]["value"], "status": "ok", "why": ""})
             elif matches and not any(_key(fields[i]["label"]) == _key(q["question"]) for i in matches) and len(matches) > 1:
@@ -346,7 +353,8 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
         if not detail:
             continue
         name, values = detail
-        good = any(holds(v, f["value"]) or _same_link(v, f["value"]) for v in values)
+        good = any(holds(v, f["value"]) or _same_link(v, f["value"]) for v in values) \
+            or name == "town or city" and any(f" {_key(v)} " in f" {_key(f['value'])} " for v in values)
         out.append({"label": f["label"], "value": f["value"], "status": "ok" if good else "mismatch",
                     "why": "" if good else f"it isn't the {name} in your profile"})
     for name in uploads or []:
