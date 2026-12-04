@@ -473,10 +473,24 @@ async def fill_field(field: Field, value: str) -> tuple[bool, str]:
             held = (await field.held() or [""])[0]
             if " ".join(held.split()) == " ".join(value.split()):
                 return True, value
+            if same_amount(held, value):
+                return True, held
             return False, f"it holds “{held[:80]}” instead"
         return False, "it isn't a field that takes a value"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"[:200]
+
+
+# No leading zero: a phone number that lost its own isn't the same.
+_AMOUNT = re.compile(r"([£$€]?) ?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(\.\d{1,2})?")
+
+
+def same_amount(held: str, value: str) -> bool:
+    """Whether a box that keeps figures in its own way ("30,000", "30000.00") holds the amount put in ("£30,000").
+    It may drop the currency sign, but not show another."""
+    a, b = _AMOUNT.fullmatch(held.strip()), _AMOUNT.fullmatch(value.strip())
+    return bool(a and b) and a[1] in ("", b[1]) \
+        and float(a[2].replace(",", "") + (a[3] or "")) == float(b[2].replace(",", "") + (b[3] or ""))
 
 
 def same_question(label: str, question: str) -> bool:

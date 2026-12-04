@@ -361,6 +361,43 @@ def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpress
     assert_no_chromium_left()
 
 
+@pytest.mark.parametrize("held, value, same", [
+    ("30,000", "£30,000", True), ("30000", "£30,000", True), ("£30,000", "£30,000", True), ("30,000.00", "30000", True),
+    ("€30,000", "£30,000", False), ("£30,000", "30000", False), ("30,00", "£30,000", False), ("3,000", "£30,000", False),
+    ("", "£30,000", False), ("30,00035,000", "£30,000 - £35,000", False), ("30,000", "£30,000 a year", False),
+    ("7700900456", "07700900456", False),
+])
+def test_an_amount_kept_in_the_boxs_own_way_is_the_same(held, value, same):
+    assert form_widgets.same_amount(held, value) is same
+
+
+def test_workables_salary_box_is_filled_and_its_split_file_name_is_seen(ba, site):
+    from browser_use import BrowserSession
+    name = "Augusta_Ada_King_Lovelace_CV.pdf"
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/workable_details.html")
+            await asyncio.sleep(1.0)
+            await session.get_browser_state_summary(include_screenshot=False)
+            salary = "What is your annual gross salary expectation?"
+            assert await form_widgets.fill_field(await form_widgets.find_by_label(session, salary), "£30,000") == (True, "30,000")
+            assert not (await form_widgets.fill_field(await form_widgets.find_by_label(session, salary), "£30,000 to £32,000"))[0]
+            await form_widgets.fill_field(await form_widgets.find_by_label(session, salary), "£30,000")
+            assert name not in await form_widgets.page_text(session)
+            asked = [{"question": salary, "answer": "£30,000", "source": "profile", "options": []}]
+            for cv, status in ((name, "ok"), ("Augusta_Ada_King_Byron_CV.pdf", "missing")):
+                got = await ba._receipt(session, asked, {}, {salary}, cv)
+                assert [r["status"] for r in got] == ["ok", status]
+            assert await ba._answered_outside_tools(session, {salary}, {}) == []
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()
+
+
 def test_levers_location_and_consent_read_back_as_they_are(ba, site):
     from browser_use import BrowserSession
 

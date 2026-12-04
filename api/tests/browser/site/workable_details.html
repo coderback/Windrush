@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Workable-style salary and file</title></head>
+<body>
+<!-- Workable's markup: a figure box that keeps digits and commas only, and an attached file whose long name is shown in
+     two spans of a flex row. -->
+<form>
+  <label for="salary"><span>*</span>What is your annual gross salary expectation?</label>
+  <input id="salary" type="text" inputmode="numeric" required>
+  <div><label id="cv_label">Resume</label>
+    <div data-role="dropzone"><section><div style="display:flex" data-id="filename"><span>Augusta_Ada_King_Lovel</span><span>ace_CV.pdf</span></div></section>
+      <input type="file" aria-labelledby="cv_label" style="clip:rect(0,0,0,0);position:absolute;width:1px;height:1px"></div></div>
+</form>
+<script>
+  const box = document.getElementById('salary');
+  box.addEventListener('input', () => {
+    box.value = box.value.replace(/\D/g, '').replace(/\B(?=(\d{3})+$)/g, ',');
+  });
+</script>
+</body>
+</html>
