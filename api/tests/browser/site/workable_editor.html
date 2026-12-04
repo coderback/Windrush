@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Workable-style address, dates and current box</title>
+<style>
+  .hidden-box { position: absolute; opacity: 0; width: 16px; height: 16px; margin: 0; }
+  dialog { position: absolute; }
+</style>
+</head>
+<body>
+<!-- Workable's markup: an info icon whose fallback text sits inside the address label, month pickers that ignore
+     typing (react-datepicker's month mode, each open beside its own box), and a checkbox drawn by a role=checkbox over a real one hidden from
+     screen readers. -->
+<form>
+  <div><label><span><span id="address_label"><strong>Address</strong></span><span> (Optional)</span>
+    <span><svg width="12" height="12"><desc>SVGs not supported by this browser.</desc><foreignObject><p>SVGs not supported by this browser.</p></foreignObject></svg></span></span>
+    <div><input id="address" name="address" aria-labelledby="address_label" type="text" value="Southfield, United Kingdom"></div></label></div>
+
+  <div><label><span><span id="start_date_label"><strong>Start date</strong></span><span> (Optional)</span></span>
+    <div><input type="text" inputmode="tel" id="start_date" name="start_date" aria-labelledby="start_date_label" placeholder="MM/YYYY" value=""></div></label></div>
+  <div><label><span><span id="end_date_label"><strong>End date</strong></span><span> (Optional)</span></span>
+    <div><input type="text" inputmode="tel" id="end_date" name="end_date" aria-labelledby="end_date_label" placeholder="MM/YYYY" value=""></div></label></div>
+
+  <label data-checked="false"><div aria-labelledby="checkbox_label_current" role="checkbox" aria-checked="false" tabindex="0" id="current">
+    <input class="hidden-box" tabindex="-1" aria-hidden="true" type="checkbox" name="current">
+    <svg width="16" height="16"><desc>SVGs not supported by this browser.</desc></svg></div>
+    <span id="checkbox_label_current">I currently work here</span></label>
+</form>
+<script>
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+                  'November', 'December'];
+  const today = new Date(2026, 11, 1);
+  for (const box of document.querySelectorAll('[placeholder="MM/YYYY"]')) {
+    let held = '';
+    box.addEventListener('input', () => { box.value = held; });     // typing is ignored
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    const close = () => box.closest('div').querySelectorAll('dialog').forEach(d => d.remove());   // its own only
+    box.addEventListener('click', () => {
+      close();
+      let year = held ? Number(held.slice(3)) : today.getFullYear();
+      const dlg = document.createElement('dialog');
+      dlg.setAttribute('role', 'dialog');
+      dlg.open = true;
+      const draw = () => {
+        dlg.innerHTML = '<div tabindex="-1" aria-hidden="true"><button type="button" aria-label="Previous Year">&lt;</button>' +
+          '<button type="button" aria-label="Next Year">&gt;</button><div>' + year + '</div>' +
+          '<div role="listbox" aria-label="month  ' + year + '-12">' +
+          MONTHS.map(m => '<div tabindex="-1" role="option" aria-label="Choose ' + m + ' ' + year + '">' + m.slice(0, 3) + '</div>').join('') +
+          '</div></div>';
+        dlg.querySelector('[aria-label="Previous Year"]').onclick = () => { year -= 1; setTimeout(draw, 50); };
+        dlg.querySelector('[aria-label="Next Year"]').onclick = () => { year += 1; setTimeout(draw, 50); };
+        dlg.querySelectorAll('[role=option]').forEach((o, i) => o.onclick = () => {
+          held = String(i + 1).padStart(2, '0') + '/' + year;
+          box.value = held;
+          close();
+        });
+      };
+      draw();
+      box.closest('div').appendChild(dlg);
+    });
+  }
+  const current = document.getElementById('current'), real = current.querySelector('input');
+  const show = () => { current.setAttribute('aria-checked', String(real.checked));
+                       current.closest('label').dataset.checked = String(real.checked); };
+  real.addEventListener('change', show);
+  current.addEventListener('click', e => { if (e.target === current) { real.checked = !real.checked; show(); } });
+</script>
+</body>
+</html>

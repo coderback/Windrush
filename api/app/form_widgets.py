@@ -83,7 +83,9 @@ QUESTION_HEAD_JS = r"""
 
 _DESCRIBE_JS = r"""function () {
   const el = this, doc = el.ownerDocument;
-  const text = n => (n && n.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
 """ + QUESTION_HEAD_JS + r"""
   const labelOf = e => {
     if (e.labels && e.labels.length) return text(e.labels[0]);
@@ -152,7 +154,9 @@ _DESCRIBE_JS = r"""function () {
 # The options a combobox shows now: inside its own container (react-select), else in the listbox it names.
 _OPTIONS_JS = r"""function () {
   const el = this, doc = el.ownerDocument;
-  const text = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
   const box = el.closest('[class*=select__container]');
   let opts = box ? [...box.querySelectorAll('[class*=select__option], [role=option]')] : [];
   if (!opts.length) {
@@ -168,7 +172,9 @@ _OPTIONS_JS = r"""function () {
 # What a field holds now, as the user would read it.
 _HELD_JS = r"""function () {
   const el = this;
-  const text = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
 """ + QUESTION_HEAD_JS + r"""
   const press = pressOf(el);
   if (press) return JSON.stringify(pressed(press).map(text));
@@ -196,7 +202,9 @@ _SET_SELECT_JS = r"""function (wanted) {
 # Check exactly the group members named in `wanted` (a JSON list of labels), or set one box to `wanted`.
 _SET_CHECKS_JS = r"""function (wanted, single) {
   const el = this, doc = el.ownerDocument;
-  const text = n => (n && n.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
   const labelOf = e => (e.labels && e.labels.length) ? text(e.labels[0]) : (e.getAttribute('aria-label') || '');
 """ + QUESTION_HEAD_JS + r"""
   const press = pressOf(el);
@@ -252,6 +260,76 @@ def _queries(value: str) -> list[str]:
     return out
 
 
+# A widget drawn as a checkbox (role=checkbox) over a real one it hides: the real one, which takes the click.
+_BOX_INSIDE_JS = r"""function () {
+  if (!this.matches || !this.matches('[role=checkbox], [role=radio]')) return null;
+  const box = this.querySelector('input[type=checkbox], input[type=radio]')
+              || (this.closest('label') && this.closest('label').querySelector('input[type=checkbox], input[type=radio]'));
+  return box || null;
+}"""
+
+# Text read off the page (`text` in the scripts here) leaves out an icon's own words (Workable's info icon says "SVGs not
+# supported by this browser.") and an open list or picker inside a label.
+
+# A month picker (react-datepicker's, as on Workable): typing is ignored, a month is picked from a year's twelve.
+# Opens it, then each call moves one year towards `year` or picks the month: "picked", "moved", or "none".
+_PICK_MONTH_JS = r"""function (label, year) {
+  const doc = this.ownerDocument;
+  const seen = e => { const b = e.getBoundingClientRect(); return b.width > 0 || b.height > 0; };
+  // Its own: in the box around it that holds no other field (Workable keeps two open, each beside its box).
+  const own = () => { let box = this;
+    while (box.parentElement && [...box.parentElement.querySelectorAll('input, select, textarea')].every(e => e === this)) {
+      box = box.parentElement;
+      const found = [...box.querySelectorAll('[role=listbox][aria-label^=month]')].filter(seen);
+      if (found.length) return found[0]; }
+    return null; };
+  let list = own();
+  if (!list) { this.focus(); this.click(); list = own(); }
+  if (!list) return 'none';
+  const option = [...list.querySelectorAll('[role=option]')].find(o => o.getAttribute('aria-label') === label);
+  if (option) { option.click(); return 'picked'; }
+  const shown = Number(((list.getAttribute('aria-label') || '').match(/\d{4}/) || [0])[0]);
+  const box = list.closest('[role=dialog], dialog') || doc;
+  const step = box.querySelector(shown > year ? '[aria-label="Previous Year"]' : '[aria-label="Next Year"]');
+  if (!shown || shown === year || !step) return 'none';
+  step.click();
+  return 'moved';
+}"""
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+
+
+def month_year(value: str) -> tuple[int, int] | None:
+    """(month, year) for a value that is one month: "06/2021", "2021-06", "June 2021", "Jun 2021"; else None."""
+    value = " ".join(str(value or "").split())
+    m = re.fullmatch(r"(\d{1,2}) ?[/.-] ?(\d{4})", value)
+    if m:
+        month, year = int(m[1]), int(m[2])
+    elif m := re.fullmatch(r"(\d{4}) ?[/.-] ?(\d{1,2})(?: ?[/.-] ?\d{1,2})?", value):
+        month, year = int(m[2]), int(m[1])
+    elif m := re.fullmatch(r"([A-Za-z]{3,9})\.?,? (\d{4})", value):
+        names = [n for n in _MONTHS if n.lower().startswith(m[1].lower()) and (len(m[1]) == 3 or n.lower() == m[1].lower())]
+        if len(names) != 1:
+            return None
+        month, year = _MONTHS.index(names[0]) + 1, int(m[2])
+    else:
+        return None
+    return (month, year) if 1 <= month <= 12 and 1900 <= year <= 2100 else None
+
+
+async def _pick_month(field: "Field", month: int, year: int) -> str | None:
+    """Pick the month in the field's month picker; what the field then holds, or None if it isn't one."""
+    label = f"Choose {_MONTHS[month - 1]} {year}"
+    for _ in range(120):
+        done = await field.call(_PICK_MONTH_JS, label, year)
+        if done == "none":
+            return None
+        await asyncio.sleep(0.15)
+        if done == "picked":
+            return (await field.held() or [""])[0]
+    return None
+
+
 _KEYS = {"ArrowDown": ("ArrowDown", 40), "Enter": ("Enter", 13), "Escape": ("Escape", 27), "Backspace": ("Backspace", 8)}
 
 
@@ -271,6 +349,11 @@ class Field:
         resolved = await self.send.DOM.resolveNode(params={"backendNodeId": self.node.backend_node_id},
                                                    session_id=self.session_id)
         self.object_id = resolved["object"]["objectId"]
+        inner = await self.send.Runtime.callFunctionOn(
+            params={"objectId": self.object_id, "functionDeclaration": _BOX_INSIDE_JS, "returnByValue": False},
+            session_id=self.session_id)
+        if (inner.get("result") or {}).get("subtype") == "node":
+            self.object_id = inner["result"]["objectId"]
         return self
 
     async def call(self, js: str, *args):
@@ -475,6 +558,12 @@ async def fill_field(field: Field, value: str) -> tuple[bool, str]:
                 return True, value
             if same_amount(held, value):
                 return True, held
+            wanted = month_year(value)
+            if wanted and month_year(held) != wanted:
+                # Never Escape to close it: on Workable that closes the whole application.
+                held = await _pick_month(field, *wanted) or held
+            if wanted and month_year(held) == wanted:
+                return True, held
             return False, f"it holds “{held[:80]}” instead"
         return False, "it isn't a field that takes a value"
     except Exception as exc:
@@ -513,7 +602,9 @@ def same_question(label: str, question: str) -> bool:
 # by that: in the page and in any same-origin frame (a cross-origin frame's document can't be read from here).
 
 _CONTROLS_JS = r"""
-  const text = n => (n && n.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
   const docs = [document];
   for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
 """ + QUESTION_HEAD_JS + r"""
@@ -537,6 +628,11 @@ _CONTROLS_JS = r"""
   };
   const shown = el => { const s = el.ownerDocument.defaultView.getComputedStyle(el); const b = el.getBoundingClientRect();
                         return s.display !== 'none' && s.visibility !== 'hidden' && (b.width > 0 || b.height > 0); };
+  // Out of sight, unless it's a box hidden from screen readers only because its own widget draws it and is read out
+  // instead (Workable's "I currently work here": the input inside its label, beside a role=checkbox).
+  const unseen = el => !!el.closest('[aria-hidden=true]')
+    && !(['checkbox', 'radio'].includes(el.type) && el.getAttribute('aria-hidden') === 'true'
+         && !(el.parentElement && el.parentElement.closest('[aria-hidden=true]')) && !!el.closest('label, [role=checkbox], [role=radio]'));
   // Never a password box: what's typed there must not leave the browser.
   const controls = 'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=password]), select, textarea, [contenteditable=true]';
 """
@@ -548,7 +644,7 @@ _LABELLED_JS = r"""
     const w = key(wanted), exact = [], close = [];
     if (!w) return {exact, close};
     for (const doc of docs) for (const el of doc.querySelectorAll(controls)) {
-      if (el.closest('[aria-hidden=true]')) continue;
+      if (unseen(el)) continue;
       const isBox = el.type === 'checkbox' || el.type === 'radio';
       const group = isBox ? groupOf(el, doc) : null;
       if (group && group.members[0] !== el) continue;
@@ -577,7 +673,7 @@ _FIND_NTH_JS = "(wanted, n) => {" + _CONTROLS_JS + _LABELLED_JS + r"""
 _FILLED_JS = "() => {" + _CONTROLS_JS + r"""
   const out = [], seen = new Set();
   for (const doc of docs) for (const el of doc.querySelectorAll(controls)) {
-    if (el.closest('[aria-hidden=true]') || el.disabled) continue;
+    if (unseen(el) || el.disabled) continue;
     const box = el.closest('[class*=select__container]');
     if (box) {
       const picked = [...box.querySelectorAll('[class*=single-value], [class*=multi-value__label]')].map(text).filter(Boolean);
