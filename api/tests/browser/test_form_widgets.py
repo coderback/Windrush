@@ -371,6 +371,52 @@ def test_an_amount_kept_in_the_boxs_own_way_is_the_same(held, value, same):
     assert form_widgets.same_amount(held, value) is same
 
 
+@pytest.mark.parametrize("value, month", [
+    ("06/2021", (6, 2021)), ("6/2021", (6, 2021)), ("2021-06", (6, 2021)), ("2021-06-01", (6, 2021)),
+    ("June 2021", (6, 2021)), ("Jun 2021", (6, 2021)), ("Sept 2021", None), ("Sep 2021", (9, 2021)),
+    ("Ju 2021", None), ("Present", None), ("2021", None), ("13/2021", None), ("June 2021 - May 2022", None),
+])
+def test_a_month_is_read_from_how_its_written(value, month):
+    assert form_widgets.month_year(value) == month
+
+
+def test_workables_dates_location_and_current_box_are_filled(ba, site):
+    from browser_use import BrowserSession
+
+    from app import browser_agent
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/workable_editor.html")
+            await asyncio.sleep(1.0)
+            await session.get_browser_state_summary(include_screenshot=False)
+            address = await form_widgets.find_by_label(session, "Address")
+            info = await address.describe()
+            assert info["label"] == "Address (Optional)" and not browser_agent._asks_something(info["label"])
+            assert await form_widgets.fill_field(address, "Northfield, United Kingdom") == (True, "Northfield, United Kingdom")
+            start = await form_widgets.find_by_label(session, "Start date")
+            assert await form_widgets.fill_field(start, "June 2021") == (True, "06/2021")
+            assert await form_widgets.fill_field(start, "2019-11") == (True, "11/2019")       # back, then forward again
+            assert not (await form_widgets.fill_field(start, "Present"))[0]
+            end = await form_widgets.find_by_label(session, "End date")
+            assert await form_widgets.fill_field(end, "03/2027") == (True, "03/2027")
+            current = await form_widgets.find_by_label(session, "I currently work here")
+            assert current and await form_widgets.fill_field(current, "Yes") == (True, "checked")
+            # Named by its drawn box, as the agent sees it: the same.
+            drawn = await session.get_browser_state_summary(include_screenshot=False)
+            widget = next(n for n in drawn.dom_state.selector_map.values() if n.attributes.get("role") == "checkbox")
+            assert await form_widgets.fill(session, widget, "No") == (True, "unchecked")
+            fields = {f["label"]: f["value"] for f in await form_widgets.filled_fields(session)}
+            assert fields == {"Address (Optional)": "Northfield, United Kingdom", "Start date (Optional)": "11/2019",
+                              "End date (Optional)": "03/2027"}
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()
+
+
 def test_workables_salary_box_is_filled_and_its_split_file_name_is_seen(ba, site):
     from browser_use import BrowserSession
     name = "Augusta_Ada_King_Lovelace_CV.pdf"

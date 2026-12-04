@@ -74,7 +74,8 @@ def without_company(question: str, company: str) -> str:
 
 
 # What a page's own widgets leave in a label: a search box's "nothing found", and a hint run on to the question.
-_WIDGET_WORDS = re.compile(r"\s*\b(?:No (?:location|results?|options?|matches) found\b.*|Loading\W*$)", re.I)
+_WIDGET_WORDS = re.compile(r"\s*\b(?:No (?:location|results?|options?|matches) found\b.*|Loading\W*$)"
+                           r"|\s*\bSVGs? (?:are )?not supported by (?:this|your) browser\.?", re.I)    # an icon's own words
 _RUN_ON = re.compile(r"(?<=[a-z?:.])(?=(?:Select|Choose|Check|Tick) (?:all|one|up to)\b)")
 
 
