@@ -336,6 +336,34 @@ def test_a_field_holds_an_answer_as_its_widget_shows_it(expected, value, ok):
     assert verify.holds(expected, value) is ok
 
 
+CONSENT = "Harbourline Technologies has my consent to contact me about future job opportunities."      # Lever's
+
+
+@pytest.mark.parametrize("answer, options, label, value, status", [
+    (CONSENT, [CONSENT], CONSENT, "checked", "ok"),
+    (CONSENT, [CONSENT], "Harbourline Technologies has my consent to share my details", "checked", "mismatch"),    # like it, not it
+    (CONSENT, [CONSENT, "No"], CONSENT, "checked", "mismatch"),          # which of two isn't known
+    ("No", [CONSENT], CONSENT, "checked", "mismatch"), (CONSENT, [], CONSENT, "checked", "mismatch"),
+    (CONSENT, [CONSENT], CONSENT, "Something else", "mismatch"),
+])
+def test_a_lone_box_ticked_holds_its_own_option(answer, options, label, value, status):
+    assert back([(label, value)], [{**q(CONSENT, answer), "options": options}]) == {CONSENT: status}
+
+
+LEVERS = "Current location ✱No location found. Try entering a different locationLoading"
+
+
+@pytest.mark.parametrize("label, value, status", [
+    (LEVERS, "Northfield", "ok"), ("Current location", "Northfield, England, United Kingdom", "ok"),
+    (LEVERS, "Southfield, United Kingdom", "mismatch"), ("Location (City)", "Southfield", "mismatch"),
+    ("Current city", "North", "mismatch"), ("Location", "Southfield", None), ("Preferred location", "Southfield", None),
+])
+def test_where_they_live_reads_back_as_the_profile_has_it(label, value, status):
+    persona = {"core_info": {**CORE["core_info"], "city": "Northfield"}}
+    got = verify.read_back([{"label": label, "value": value}], [], persona, same_question)
+    assert [r["status"] for r in got] == ([status] if status else [])
+
+
 def test_an_answer_checked_as_it_went_in_neednt_show_again():
     assert back([], [q("Are you 18?", "Yes")], checked={"Are you 18?"}) == {"Are you 18?": "ok"}
 

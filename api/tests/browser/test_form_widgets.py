@@ -359,3 +359,38 @@ def test_ashbys_yes_and_no_buttons_are_filled_read_back_and_noticed_when_unpress
             await session.kill()
     asyncio.run(run())
     assert_no_chromium_left()
+
+
+def test_levers_location_and_consent_read_back_as_they_are(ba, site):
+    from browser_use import BrowserSession
+
+    from app import verify
+    contact = "Harbourline has my consent to contact me about future job opportunities."
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/lever_details.html")
+            await asyncio.sleep(1.0)
+            await session.get_browser_state_summary(include_screenshot=False)
+            box = await form_widgets.find_by_label(session, contact)
+            assert not (await form_widgets.fill_field(box, "Harbourline has my consent"))[0]           # only its own words
+            assert await form_widgets.fill_field(box, "No") == (True, "unchecked")
+            assert await form_widgets.fill_field(box, contact) == (True, "checked")
+            assert (await form_widgets.fill_field(await form_widgets.find_by_label(session, "Current location"), "Northfield"))[0]
+            fields = await form_widgets.filled_fields(session)
+            assert "No location found" in fields[0]["label"] and [f["value"] for f in fields] == ["Northfield", "checked"]
+            asked = [{"question": contact, "answer": contact, "source": "saved", "options": [contact]}]
+            for city, status in (("Northfield", "ok"), ("Southfield", "mismatch")):
+                got = verify.read_back(fields, asked, {"core_info": {"city": city}}, form_widgets.same_question)
+                assert [r["status"] for r in got] == ["ok", status]
+            # The location is from the profile, so not something the agent chose; a consent ticked without an answer is.
+            persona = {"core_info": {"city": "Northfield"}}
+            assert await ba._answered_outside_tools(session, {contact}, persona) == []
+            assert len(await ba._answered_outside_tools(session, set(), persona)) == 1
+            assert len(await ba._answered_outside_tools(session, {contact}, {})) == 1
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()
