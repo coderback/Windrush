@@ -357,8 +357,9 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
             or name == "town or city" and any(f" {_key(v)} " in f" {_key(f['value'])} " for v in values)
         out.append({"label": f["label"], "value": f["value"], "status": "ok" if good else "mismatch",
                     "why": "" if good else f"it isn't the {name} in your profile"})
+    joined = "".join(page_text.split()).lower()     # Workable shows a long file name in two pieces, one to a line
     for name in uploads or []:
-        seen = name.lower() in page_text.lower() or any(name.lower() in f["value"].lower() for f in fields)
+        seen = "".join(name.split()).lower() in joined or any(name.lower() in f["value"].lower() for f in fields)
         out.append({"label": "Uploaded file", "value": name, "status": "ok" if seen else "missing",
                     "why": "" if seen else "the page doesn't show this file as attached"})
     return out

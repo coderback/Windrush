@@ -372,6 +372,15 @@ def test_a_cv_the_page_doesnt_show_as_attached_is_caught():
     assert back([], [], uploads=["Ada_CV.pdf"], page_text="Resume: attach")["Uploaded file"] == "missing"
 
 
+@pytest.mark.parametrize("text, status", [
+    ("Resume\nAugusta_Ada_King_Lovel\nace_CV.pdf\nReplace file", "ok"),           # Workable's
+    ("Resume\nAugusta_Ada_King_Lovel\nace_Cover_Letter.pdf\nReplace file", "missing"),
+    ("Resume\nSomething went wrong. Please try again later.\nReplace file", "missing"),     # it drops the name
+])
+def test_a_cv_whose_name_is_shown_in_two_pieces_is_seen(text, status):
+    assert back([], [], uploads=["Augusta_Ada_King_Lovelace_CV.pdf"], page_text=text)["Uploaded file"] == status
+
+
 @pytest.mark.parametrize("status", ["mismatch", "missing", "unread"])
 def test_a_form_that_doesnt_read_back_right_is_held(status):
     filled = {"ready": True, "error": "", "questions": [], "empty": [],
