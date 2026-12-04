@@ -283,6 +283,17 @@ _DETAILS: tuple[tuple[str, re.Pattern, str], ...] = (
 )
 
 
+# Where the user's own directives say they live for applications ("On applications, my location is Southfield (open
+# to Eastfield)"): the place named straight after, never one they're only open to.
+_DIRECTED_TOWN = re.compile(r"\b(?i:my (?:current )?(?:location|city|town|home town) is|I(?:'m| am) (?:based|living) in|I live in)"
+                            r"\s+([A-Z][\w.'-]*(?:[ -](?:upon[ -]|on[ -]|under[ -])?[A-Z][\w.'-]*)*)")
+
+
+def directed_towns(persona: dict) -> list[str]:
+    """The towns the user's custom directives give as where they live for applications."""
+    return [t.rstrip(".'-") for t in _DIRECTED_TOWN.findall(str(persona.get("custom_directives") or ""))]
+
+
 def _detail(label: str, persona: dict) -> tuple[str, list[str]] | None:
     """(what a field is, the values it may hold) for an applicant detail the profile states exactly."""
     from .answers import clean_label        # answers imports this module
@@ -296,6 +307,8 @@ def _detail(label: str, persona: dict) -> tuple[str, list[str]] | None:
             values = [str(v) for k, v in core.items() if v and (k == key or key in k and key in ("linkedin", "github", "email", "phone"))]
             if key == "first_name" and core.get("preferred_name"):
                 values.append(str(core["preferred_name"]))
+            if key == "city":           # the town the directives tell the agent to give, as well as the profile's
+                values += [t for t in directed_towns(persona) if t not in values]
             return (name, values) if values else None
     return None
 
@@ -356,7 +369,8 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
         good = any(holds(v, f["value"]) or _same_link(v, f["value"]) for v in values) \
             or name == "town or city" and any(f" {_key(v)} " in f" {_key(f['value'])} " for v in values)
         out.append({"label": f["label"], "value": f["value"], "status": "ok" if good else "mismatch",
-                    "why": "" if good else f"it isn't the {name} in your profile"})
+                    "why": "" if good else f"it isn't the {name} in your profile"
+                                           + (" or your directives" if name == "town or city" and directed_towns(persona) else "")})
     joined = "".join(page_text.split()).lower()     # Workable shows a long file name in two pieces, one to a line
     for name in uploads or []:
         seen = "".join(name.split()).lower() in joined or any(name.lower() in f["value"].lower() for f in fields)

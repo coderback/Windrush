@@ -364,6 +364,34 @@ def test_where_they_live_reads_back_as_the_profile_has_it(label, value, status):
     assert [r["status"] for r in got] == ([status] if status else [])
 
 
+@pytest.mark.parametrize("label, value, status", [
+    (LEVERS, "Southfield", "ok"), ("Current location", "Southfield, England, United Kingdom", "ok"),
+    (LEVERS, "Northfield", "ok"),                                                       # the profile's still is
+    (LEVERS, "Eastfield", "mismatch"),                                                   # only open to it
+    (LEVERS, "Westfield", "mismatch"),
+])
+def test_the_town_the_directives_give_reads_back_as_theirs(label, value, status):
+    persona = {"core_info": {**CORE["core_info"], "city": "Northfield"},
+               "custom_directives": "Keep it short. On applications, my location is Southfield (open to Eastfield / hybrid)."}
+    got = verify.read_back([{"label": label, "value": value}], [], persona, same_question)
+    assert [r["status"] for r in got] == [status]
+    if status == "mismatch":
+        assert got[0]["why"] == "it isn't the town or city in your profile or your directives"
+
+
+@pytest.mark.parametrize("directives, towns", [
+    ("On applications, my location is Southfield (open to Eastfield / hybrid).", ["Southfield"]),
+    ("I'm based in Newcastle upon Tyne, and open to Leeds.", ["Newcastle upon Tyne"]),
+    ("I live in Milton Keynes.", ["Milton Keynes"]),
+    ("My current city is Stoke-on-Trent", ["Stoke-on-Trent"]),
+    ("Open to London. Never mention where I live.", []),
+    ("my location is flexible", []),
+    ("", []),
+])
+def test_the_towns_the_directives_give_are_read_from_them(directives, towns):
+    assert verify.directed_towns({"custom_directives": directives}) == towns
+
+
 def test_an_answer_checked_as_it_went_in_neednt_show_again():
     assert back([], [q("Are you 18?", "Yes")], checked={"Are you 18?"}) == {"Are you 18?": "ok"}
 
