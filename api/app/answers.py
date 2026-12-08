@@ -272,8 +272,14 @@ def profile_facts(persona: dict, today: date | None = None) -> list[Fact]:
             facts.append(Fact(fact_id, label, value, **kw))
 
     add("full_name", "Full name", " ".join(p for p in (core.get("first_name"), core.get("last_name")) if p))
+    # Where the user's directives say they're based for applications answers a "current location" question; the
+    # profile's town is then only their street address's.
+    based = next(iter(verify.directed_towns(persona)), "")
     for field, label, private in _CORE_TEXT_FACTS:
+        if field == "city" and based:
+            label = "Town or city in their street address (for an address only)"
         add(field, label, core.get(field), private=private)
+    add("based_in", "Town or city where they live and are based: their current location", based)
     for section, field, label, uk in _YES_NO_FACTS:
         value = sections[section].get(field)
         if isinstance(value, bool):

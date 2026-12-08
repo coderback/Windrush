@@ -722,6 +722,25 @@ _NOT_WHEN_SENDING = ["input", "upload_file", "select_dropdown", "send_keys", "na
                      "replace_file", "switch", "close"]
 
 
+async def _escape_on_workable(action, browser_session) -> str | None:
+    """Why an Escape key the agent sends is refused: on Workable it closes the whole application, filled or not.
+    None for any other action, key or site."""
+    from urllib.parse import urlparse
+    try:
+        calls = action.model_dump(exclude_unset=True)
+        keys = str((calls.get("send_keys") or {}).get("keys") or "")
+        if not re.search(r"\besc(?:ape)?\b", keys, re.I):
+            return None
+        host = urlparse(await browser_session.get_current_page_url() or "").hostname or ""
+    except Exception:
+        return None
+    if host != "workable.com" and not host.endswith(".workable.com"):
+        return None
+    logger.info("refused Escape on a Workable page")
+    return ("Refused 'send_keys': on Workable, Escape closes the whole application form. To close an open "
+            "dropdown or list, click an empty part of the page instead. Nothing was done.")
+
+
 def _secret_scoped_tools(exclude: list[str] = ()) -> "Tools":
     """
     Tools for an Agent that holds the job-site password: the password can only be TYPED, into a field
@@ -734,6 +753,9 @@ def _secret_scoped_tools(exclude: list[str] = ()) -> "Tools":
     act = tools.act
 
     async def guarded_act(action, browser_session, sensitive_data=None, **kwargs):
+        refused = await _escape_on_workable(action, browser_session)
+        if refused:
+            return ActionResult(error=refused)
         if sensitive_data:
             # The same view of the action that Tools.act executes (an ActionModel or its RootModel union).
             calls = {name: params for name, params in action.model_dump(exclude_unset=True).items()

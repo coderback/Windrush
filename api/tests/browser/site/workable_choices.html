@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Workable-style dropdown, checkbox group and radio group</title>
+<style>
+  .hidden-box { position: absolute; opacity: 0; width: 16px; height: 16px; margin: 0; }
+  ul[role=listbox] { list-style: none; margin: 0; padding: 0; }
+</style>
+</head>
+<body>
+<!-- Workable's markup: a read-only combobox that lists its options in the listbox it names and marks the one it
+     would pick with data-active; a checkbox group whose boxes have names of their own, under a role=group named by
+     its question; a radio group in a role=radiogroup fieldset with no legend. Every box is hidden from screen
+     readers inside its own label. Escape anywhere closes the whole application, as on Workable. -->
+<form id="application">
+  <div><span><span><strong>*</strong></span><span id="source_label"><strong>Where did you hear about this role?</strong></span></span>
+    <div data-ui="CA_1" data-open="false" data-input-type="select"><label><div><div>
+      <input id="source" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-owns="source_listbox"
+             aria-controls="source_listbox" aria-autocomplete="list" autocomplete="off" aria-labelledby="source_label"
+             placeholder="Select an option…" type="text" value="" readonly="true"></div></div></label>
+      <input name="CA_1" required tabindex="-1" aria-hidden="true" value=""></div></div>
+
+  <div><span><span><strong>*</strong></span><span id="ties_label"><strong>Close Personal Relationship Declaration: do you have a relationship to disclose?</strong></span></span>
+    <div role="group" data-ui="CA_2" aria-labelledby="ties_label">
+      <label aria-labelledby="ties_label" data-checked="false"><div aria-labelledby="ties_label ties_no_label" role="checkbox" aria-checked="false" aria-required="true" tabindex="0">
+        <input class="hidden-box" aria-required="true" tabindex="-1" aria-hidden="true" type="checkbox" required name="901"></div>
+        <span id="ties_no_label">No, I do not have a close personal relationship to disclose.</span></label>
+      <label aria-labelledby="ties_label" data-checked="false"><div aria-labelledby="ties_label ties_yes_label" role="checkbox" aria-checked="false" aria-required="true" tabindex="0">
+        <input class="hidden-box" aria-required="true" tabindex="-1" aria-hidden="true" type="checkbox" required name="902"></div>
+        <span id="ties_yes_label">Yes, a spouse/partner, family member or housemate.</span></label>
+    </div></div>
+
+  <div><span><span><strong>*</strong></span><span id="rtw_label"><strong>Do you have the right to work in the UK without requiring sponsorship?</strong></span></span>
+    <div><fieldset role="radiogroup" data-ui="QA_3" aria-labelledby="rtw_label">
+      <div data-ui="option" aria-labelledby="rtw_label rtw_yes_label" role="radio" aria-checked="false" aria-required="true" tabindex="0"><label>
+        <input class="hidden-box" aria-required="true" required tabindex="-1" aria-hidden="true" type="radio" name="QA_3" value="true">
+        <div><div><span id="rtw_yes_label">YES</span></div></div></label></div>
+      <div data-ui="option" aria-labelledby="rtw_label rtw_no_label" role="radio" aria-checked="false" aria-required="true" tabindex="-1"><label>
+        <input class="hidden-box" aria-required="true" required tabindex="-1" aria-hidden="true" type="radio" name="QA_3" value="false">
+        <div><div><span id="rtw_no_label">NO</span></div></div></label></div>
+    </fieldset></div></div>
+</form>
+<p id="elsewhere">An empty part of the page.</p>
+<script>
+  const OPTIONS = ['Careers Page', 'LinkedIn', 'Agency', 'Referral'];
+  const box = document.getElementById('source'), wrap = box.closest('[data-ui]'), hidden = document.querySelector('input[name=CA_1]');
+  let list = null, active = 0;
+  const draw = () => {
+    list.innerHTML = OPTIONS.map((o, i) => '<li role="option" aria-selected="' + (box.value === o) + '" id="opt_' + i +
+      '"><div role="presentation" data-active="' + (i === active) + '"><span data-role="option-label">' + o + '</span></div></li>').join('');
+    list.querySelectorAll('li').forEach((li, i) => li.onmousedown = e => { e.preventDefault(); pick(i); });
+  };
+  const open = () => {
+    if (list) return;
+    list = document.createElement('ul'); list.setAttribute('role', 'listbox'); list.id = 'source_listbox';
+    active = Math.max(0, OPTIONS.indexOf(box.value)); draw(); wrap.appendChild(list);
+    box.setAttribute('aria-expanded', 'true'); wrap.dataset.open = 'true';
+  };
+  const shut = () => { if (list) list.remove(); list = null; box.setAttribute('aria-expanded', 'false'); wrap.dataset.open = 'false'; };
+  const pick = i => { box.value = OPTIONS[i]; hidden.value = String(i); shut(); };
+  box.addEventListener('click', open);
+  box.addEventListener('blur', shut);
+  box.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (!list) open(); else { active = (active + 1) % OPTIONS.length; draw(); } }
+    else if (e.key === 'Enter' && list) { e.preventDefault(); pick(active); }
+  });
+  // Workable: Escape closes the whole application, filled or not.
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('application').remove(); }, true);
+  // Workable's radio group shows a choice only once it has drawn again, a moment after the click.
+  for (const radio of document.querySelectorAll('input[type=radio]')) radio.addEventListener('click', e => {
+    if (radio.dataset.redrawn) { delete radio.dataset.redrawn; return; }
+    e.preventDefault();
+    setTimeout(() => { radio.dataset.redrawn = '1'; radio.click(); }, 200);
+  });
+  for (const real of document.querySelectorAll('.hidden-box')) {
+    const drawn = real.closest('[role=checkbox], [role=radio]');
+    real.addEventListener('change', () => {
+      for (const other of document.querySelectorAll('.hidden-box')) {
+        const d = other.closest('[role=checkbox], [role=radio]');
+        d.setAttribute('aria-checked', String(other.checked));
+        const label = other.closest('label'); if (label) label.dataset.checked = String(other.checked);
+      }
+    });
+  }
+</script>
+</body>
+</html>
