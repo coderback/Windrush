@@ -392,6 +392,31 @@ def test_the_towns_the_directives_give_are_read_from_them(directives, towns):
     assert verify.directed_towns({"custom_directives": directives}) == towns
 
 
+NOTETAKER = ("In interviews we may use AI notetakers to keep accurate notes. Opting in or out won't affect your "
+             "application.")
+CHOICES = ["Yes, I consent", "No, I do not consent"]
+
+
+@pytest.mark.parametrize("held, page, heading_answer, status", [
+    ("Yes, I consent", f"Links\nAI Notetaker\n{NOTETAKER}\nYes, I consent\nNo, I do not consent", "Yes, I consent", "ok"),
+    ("Yes, I consent", f"Links\n{NOTETAKER}\nYes, I consent", "Yes, I consent", "missing"),           # no such heading
+    ("Yes, I consent", f"AI Notetaker\n{'x ' * 200}\n{NOTETAKER}", "Yes, I consent", "missing"),        # not over it
+    ("Yes, I consent", f"AI Notetaker\n{NOTETAKER}", "No, I do not consent", "missing"),               # another answer
+    ("", f"AI Notetaker\n{NOTETAKER}", "Yes, I consent", "missing"),                                  # not held
+])
+def test_a_question_asked_again_under_its_heading_is_the_same_one(held, page, heading_answer, status):
+    questions = [{**q("AI Notetaker", heading_answer), "options": CHOICES},
+                 {**q(NOTETAKER, "Yes, I consent"), "options": CHOICES}]
+    assert back([(NOTETAKER, held)], questions, page_text=page)["AI Notetaker"] == status
+
+
+def test_a_second_consent_with_its_own_empty_box_is_still_caught():
+    other = "I agree to be contacted about future roles."
+    questions = [{**q(other, "Yes, I consent"), "options": CHOICES}, {**q(NOTETAKER, "Yes, I consent"), "options": CHOICES}]
+    got = back([(NOTETAKER, "Yes, I consent"), (other, "")], questions, page_text=f"{other}\n{NOTETAKER}")
+    assert got == {NOTETAKER: "ok", other: "mismatch"}
+
+
 def test_an_answer_checked_as_it_went_in_neednt_show_again():
     assert back([], [q("Are you 18?", "Yes")], checked={"Are you 18?"}) == {"Are you 18?": "ok"}
 
