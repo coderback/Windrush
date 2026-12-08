@@ -319,6 +319,29 @@ def _same_link(a: str, b: str) -> bool:
     return bool(bare(a)) and bare(a) == bare(b)
 
 
+def _asked_again(q: dict, questions: list[dict], fields: list[dict], page_text: str, same_question) -> bool:
+    """Whether a question that matches no field on the form was asked again in the form's own words: its words are a
+    heading over the other's ("AI Notetaker" over "As part of our interview process, we may use AI notetakers ..."),
+    with the same choices and answer, and the field the other names holds that answer."""
+    head, text = _key(q["question"]), f" {_key(page_text)} "
+    if not head:
+        return False
+    for other in questions:
+        if other is q or other.get("source") == "needs_you" or _key(other.get("answer")) != _key(q.get("answer")) \
+                or sorted(map(_key, other.get("options") or [])) != sorted(map(_key, q.get("options") or [])):
+            continue
+        own = [f for f in fields if f["label"] and (_key(f["label"]) == _key(other["question"])
+                                                    or same_question(f["label"], other["question"]))]
+        if not any(holds(q["answer"], f["value"]) or f.get("ticked") and holds(q["answer"], "checked") for f in own):
+            continue
+        words, at = _key(other["question"])[:60], text.find(f" {head} ")
+        while words and at >= 0:
+            if words in text[at + len(head) + 1: at + len(head) + 300]:
+                return True
+            at = text.find(f" {head} ", at + 1)
+    return False
+
+
 def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, same_question, checked: set[str] = frozenset(),
               uploads: list[str] | None = None, page_text: str = "") -> list[dict]:
     """
@@ -353,6 +376,9 @@ def read_back(fields: list[dict] | None, questions: list[dict], persona: dict, s
                             "why": f"it should say “{expected[:120]}”"})
             elif any(c and same_question(c, q["question"]) for c in checked):
                 out.append({"label": q["question"], "value": expected, "status": "ok", "why": "checked as it was filled in"})
+            elif _asked_again(q, questions, fields, page_text, same_question):
+                out.append({"label": q["question"], "value": expected, "status": "ok",
+                            "why": "asked again in the form's own words, and that field holds it"})
             else:
                 out.append({"label": q["question"], "value": expected, "status": "missing", "why": "its answer isn't seen on the form"})
         else:
