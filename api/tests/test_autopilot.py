@@ -900,6 +900,39 @@ def test_a_held_form_is_asked_again_after_a_while_though_nothing_changed(ada, wo
     assert "alpha" in world.filled
 
 
+def test_a_question_misread_as_one_of_its_options_has_the_form_filled_again(ada, world, monkeypatch):
+    misread = {**_answer("YES", "needs_you"), "options": ["YES", "NO"], "unclear": True, "required": True}
+    world.forms["alpha"]["questions"] = [CLEAN, misread]
+    _run(ada)
+    assert _runs(ada)["alpha"]["outcome"] == "needs_you" and world.filled.count("alpha") == 1
+    world.forms["alpha"]["questions"] = [CLEAN]                      # read properly this time
+    monkeypatch.setattr(autopilot, "_RETRY_AFTER", autopilot.timedelta(0))
+    _run(ada)
+    assert world.filled.count("alpha") == 2 and _runs(ada)["alpha"]["outcome"] == "ready"
+    assert "YES" not in world.asked                                  # nobody was asked what it meant
+
+
+def test_a_misread_question_is_dropped_but_a_real_one_still_holds(ada, world, monkeypatch):
+    misread = {**_answer("No", "needs_you"), "options": ["Yes", "No"], "required": True}
+    world.forms["alpha"]["questions"] = [CLEAN, misread, _answer(CLEARANCE, "needs_you")]
+    _run(ada)
+    monkeypatch.setattr(autopilot, "_RETRY_AFTER", autopilot.timedelta(0))
+    _run(ada)
+    row = _runs(ada)["alpha"]
+    assert world.filled.count("alpha") == 1 and row["outcome"] == "needs_you"
+    assert [q["question"] for q in row["questions"]] == [CLEAN["question"], CLEARANCE]
+    assert not any("“No”" in r for r in row["reasons"]) and any(CLEARANCE in r for r in row["reasons"])
+
+
+def test_a_misread_question_stays_once_the_tries_are_used_up():
+    misread = {**_answer("YES", "needs_you"), "options": ["YES", "NO"]}
+    questions = [_answer(CLEARANCE, "saved", "No"), misread]
+    assert autopilot._misreads_dropped({"attempts": 1}, questions) == questions[:1]
+    assert autopilot._misreads_dropped({"attempts": autopilot._MAX_TRIES}, questions) == questions
+    answered = {**misread, "source": "saved", "answer": "YES"}       # the user said what it was
+    assert autopilot._misreads_dropped({"attempts": 1}, [answered]) == [answered]
+
+
 def test_a_held_drafts_question_is_settled_by_an_approved_answer(ada, world, monkeypatch):
     draft = _answer("The hardest thing you've built?", "drafted", "A draft.", "written")
     box = _answer("Additional information", "drafted", "More.", "written")

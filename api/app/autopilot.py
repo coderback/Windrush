@@ -483,6 +483,15 @@ def _reread(questions: list[dict], preview: form_preview.Preview | None) -> list
     return out
 
 
+def _misreads_dropped(row: dict, questions: list[dict]) -> list[dict]:
+    """A held form's questions without the ones that were misread, not asked: a question named only by one of its own
+    options ("YES") is a field the fill couldn't name, and nobody can answer it. Filling the form again reads it anew,
+    so it holds the form only while tries are left; after that it stays for the user to see on the form."""
+    if (row.get("attempts") or 0) >= _MAX_TRIES:
+        return questions
+    return [q for q in questions if not (answers.unclear(q) and (q.get("source") == "needs_you" or not q.get("answer")))]
+
+
 async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> list[_Candidate]:
     """The jobs earlier runs left that are worth another go now, in the order to take them."""
     key, answered_at = profile_key(persona), tracker.answers_changed_at(user_id)
@@ -517,7 +526,7 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
         elif any(open_questions(row["questions"], cfg["skip_optional"])):
             if row["id"] in forms and rechecked < _RECHECK_PER_RUN:
                 rechecked += 1
-                row = {**row, "questions": _reread(row["questions"], forms[row["id"]])}
+                row = {**row, "questions": _misreads_dropped(row, _reread(row["questions"], forms[row["id"]]))}
                 into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"], cfg["rules"]) else None
         elif "unopened" in kinds or not kinds & {"form", "documents"}:
             into = first
