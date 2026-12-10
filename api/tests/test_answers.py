@@ -120,6 +120,17 @@ def test_a_uk_fact_answers_only_questions_about_the_uk(question, location, uk):
 FACTS = {f.id: f for f in answers.profile_facts(PERSONA)}
 
 
+def test_the_town_the_directives_give_is_where_they_are_based():
+    core = {"first_name": "Ada", "address_line_1": "1 High Street", "city": "Northfield", "postcode": "NF1 1AA",
+            "country": "United Kingdom"}
+    plain = {f.id: f for f in answers.profile_facts({"core_info": core})}
+    assert "based_in" not in plain and plain["city"].label == "Town or city where they live"
+    directed = {f.id: f for f in answers.profile_facts(
+        {"core_info": core, "custom_directives": "On applications, my location is Southfield (open to Eastfield)."})}
+    assert directed["based_in"].value == "Southfield" and "current location" in directed["based_in"].label
+    assert directed["city"].value == "Northfield" and "address only" in directed["city"].label
+
+
 def resolve(question, reading, options=(), location="London, UK"):
     return answers.resolve_fact({"question": question, "options": list(options)}, reading, FACTS, location)
 

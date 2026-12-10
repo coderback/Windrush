@@ -283,6 +283,41 @@ def test_input_into_a_frame_from_elsewhere_is_refused(scoped_tools, frame_url):
     assert result.error.startswith("Refused 'input'") and ran == []
 
 
+class _OnPage(_Session):
+    def __init__(self, url):
+        super().__init__()
+        self.url = url
+
+    async def get_current_page_url(self):
+        return self.url
+
+
+@pytest.mark.parametrize("keys, url, refused", [
+    ("Escape", "https://jobs.workable.com/view/abc/apply", True),
+    ("escape", "https://apply.workable.com/acme/j/123/apply", True),
+    ("Shift+Esc", "https://apply.workable.com/acme/j/123/apply", True),
+    ("Escape", "https://job-boards.greenhouse.io/acme/jobs/1", False),
+    ("Escape", "https://notworkable.com/apply", False),
+    ("Tab", "https://apply.workable.com/acme/j/123/apply", False),
+    ("Enter Escape", "https://apply.workable.com/acme/j/123/apply", True),
+])
+def test_escape_is_refused_on_workable_where_it_closes_the_application(monkeypatch, keys, url, refused):
+    ran = []
+
+    async def recording_act(self, action, browser_session, sensitive_data=None, **kwargs):
+        ran.append(action.model_dump(exclude_unset=True))
+        return ba.ActionResult(extracted_content="ran")
+
+    monkeypatch.setattr(ba.Tools, "act", recording_act)
+    tools = ba._secret_scoped_tools()
+    action = tools.registry.create_action_model().model_validate({"send_keys": {"keys": keys}})
+    result = asyncio.run(tools.act(action=action, browser_session=_OnPage(url), sensitive_data=None, file_system=None))
+    if refused:
+        assert result.error.startswith("Refused 'send_keys'") and ran == []
+    else:
+        assert not result.error and len(ran) == 1
+
+
 def test_without_sensitive_data_actions_pass_through(scoped_tools):
     act, ran = scoped_tools
     act({"navigate": {"url": f"https://x.example/{PLACEHOLDER}", "new_tab": False}}, sensitive_data=None)

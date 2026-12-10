@@ -380,6 +380,37 @@ def test_a_month_is_read_from_how_its_written(value, month):
     assert form_widgets.month_year(value) == month
 
 
+def test_workables_dropdown_and_box_groups_are_filled_without_escape(ba, site):
+    from browser_use import BrowserSession
+    source = "Where did you hear about this role?"
+    ties = "Close Personal Relationship Declaration: do you have a relationship to disclose?"
+    rtw = "Do you have the right to work in the UK without requiring sponsorship?"
+    no_ties = "No, I do not have a close personal relationship to disclose."
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/workable_choices.html")
+            await asyncio.sleep(1.0)
+            await session.get_browser_state_summary(include_screenshot=False)
+            field = await form_widgets.find_by_label(session, source)
+            assert field and (await field.describe())["kind"] == form_widgets.COMBOBOX
+            assert await form_widgets.read_options(field) == ["Careers Page", "LinkedIn", "Agency", "Referral"]
+            assert not (await form_widgets.fill_field(field, "A job fair"))[0]       # none of its options
+            assert await form_widgets.fill_field(field, "Referral") == (True, "Referral")
+            assert await form_widgets.fill_field(await form_widgets.find_by_label(session, ties), "No") == (True, no_ties)
+            assert await form_widgets.fill_field(await form_widgets.find_by_label(session, rtw), "Yes") == (True, "YES")
+            fields = {f["label"]: f["value"] for f in await form_widgets.filled_fields(session)}
+            assert fields == {source: "Referral", ties: no_ties, rtw: "YES"}
+            # Escape there closes the whole application: it was never pressed.
+            assert await form_widgets.label_count(session, source) == 1
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()
+
+
 def test_workables_dates_location_and_current_box_are_filled(ba, site):
     from browser_use import BrowserSession
 

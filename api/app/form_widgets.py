@@ -65,13 +65,23 @@ QUESTION_HEAD_JS = r"""
     const told = set.querySelector('[class*=description] p') || set.querySelector('[class*=description]');
     return legend || title || words(told);
   };
+  // Workable's checkbox and radio groups: the question is the aria-labelledby of a role=group or role=radiogroup
+  // around the boxes, each box named by its own label (a checkbox group's boxes even have names of their own).
+  const ariaSet = e => ['checkbox', 'radio'].includes(e.type) && e.closest
+    ? e.closest('[role=group][aria-labelledby], [role=radiogroup][aria-labelledby]') : null;
+  const ariaHead = set => (set.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+    .map(i => { const n = set.ownerDocument.getElementById(i); return (n && n.textContent || '').replace(/\s+/g, ' ').trim(); })
+    .join(' ').trim();
   const boxesOf = (e, doc) => {
     const set = checkSet(e);
     if (set) return [...set.querySelectorAll('input[type=checkbox]')];
+    const aria = ariaSet(e);
+    if (aria) { const own = [...aria.querySelectorAll('input[type=' + e.type + ']')]; if (own.length > 1) return own; }
     return e.name ? [...doc.querySelectorAll('input[type=' + e.type + ']')].filter(m => m.name === e.name && !checkSet(m)) : [e];
   };
   // A lone box's own heading, when it has one beside its option ("Privacy Policy": "Acknowledge & Confirm").
   const loneHead = e => {
+    if (!checkSet(e) && ariaSet(e)) return ariaHead(ariaSet(e));
     const set = checkSet(e) || e.closest('fieldset');
     return !set ? '' : checkSet(e) ? setHead(set) : (set.querySelector('legend') ? setHead(set) : '');
   };
@@ -88,7 +98,7 @@ _DESCRIBE_JS = r"""function () {
                       return t.replace(/\s+/g, ' ').trim(); };
 """ + QUESTION_HEAD_JS + r"""
   const labelOf = e => {
-    if (e.labels && e.labels.length) return text(e.labels[0]);
+    if (e.labels && e.labels.length && text(e.labels[0])) return text(e.labels[0]);
     const ids = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
     if (ids.length) return ids.map(i => text(doc.getElementById(i))).join(' ');
     if (e.getAttribute('aria-label')) return e.getAttribute('aria-label');
@@ -109,6 +119,7 @@ _DESCRIBE_JS = r"""function () {
     group = set && set.querySelector('legend') ? text(set.querySelector('legend')) : '';
     // Greenhouse and Lever: the group's question is the heading of the box around the checkboxes.
     if (!group && checkSet(el)) group = setHead(checkSet(el));
+    if (!group && ariaSet(el) && members.length > 1) group = ariaHead(ariaSet(el));
     if (!group && members.length > 1) group = headFor(el, members);
   }
   else if (type === 'file') kind = 'file';
@@ -163,8 +174,9 @@ _OPTIONS_JS = r"""function () {
     const ids = [el.getAttribute('aria-controls'), el.getAttribute('aria-owns')].filter(Boolean).join(' ').split(/\s+/);
     for (const id of ids) { const list = id && doc.getElementById(id); if (list) opts = [...list.querySelectorAll('[role=option]')]; }
   }
-  const focused = opts.find(o => /option--is-focused/.test(o.className) || o.getAttribute('aria-selected') === 'true'
-                                 || o.id && o.id === el.getAttribute('aria-activedescendant'));
+  const focused = opts.find(o => o.getAttribute('data-active') === 'true' || o.querySelector('[data-active=true]'))
+    || opts.find(o => /option--is-focused/.test(o.className) || o.getAttribute('aria-selected') === 'true'
+                      || o.id && o.id === el.getAttribute('aria-activedescendant'));
   const shown = opts.map(text).filter(t => t && !/^no options$/i.test(t) && !/^loading/i.test(t));
   return JSON.stringify({options: shown, focused: focused ? text(focused) : null});
 }"""
@@ -189,6 +201,12 @@ _HELD_JS = r"""function () {
 }"""
 
 _FOCUS_JS = "function () { this.scrollIntoView({block: 'center'}); this.focus(); }"
+
+# Whether a dropdown left (blurred) is still open, and Escape may close it: never on Workable, where Escape closes
+# the whole application.
+_STILL_OPEN_JS = r"""function () {
+  return this.getAttribute('aria-expanded') === 'true' && !/(^|\.)workable\.com$/i.test(this.ownerDocument.location.hostname);
+}"""
 
 _SET_SELECT_JS = r"""function (wanted) {
   const opt = [...this.options].find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
@@ -220,6 +238,17 @@ _SET_CHECKS_JS = r"""function (wanted, single) {
     if (m.checked !== on && (on || type === 'checkbox')) m.click();
   }
   return JSON.stringify(members.filter(m => m.checked).map(labelOf));
+}"""
+
+# The labels of a checkbox or radio group's members checked now.
+_CHECKED_JS = r"""function () {
+  const el = this, doc = el.ownerDocument;
+  const text = n => { if (!n) return ''; let t = n.textContent || '';
+                      if (n.querySelectorAll) for (const g of n.querySelectorAll('svg, [role=listbox], [role=dialog], dialog')) if (g.textContent) t = t.replace(g.textContent, ' ');
+                      return t.replace(/\s+/g, ' ').trim(); };
+  const labelOf = e => (e.labels && e.labels.length) ? text(e.labels[0]) : (e.getAttribute('aria-label') || '');
+""" + QUESTION_HEAD_JS + r"""
+  return JSON.stringify(boxesOf(el, doc).filter(m => m.checked).map(labelOf));
 }"""
 
 _STOP = {"the", "of", "and", "a", "an", "in", "at", "for", "to", "or", "on"}
@@ -370,6 +399,14 @@ class Field:
                 params={"type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code}, session_id=self.session_id)
         await asyncio.sleep(0.05)
 
+    async def close(self) -> None:
+        """Close the field's open list by leaving the field; Escape only where that leaves it open, and never on
+        Workable (Escape closes its whole application)."""
+        await self.call("function () { this.blur(); }")
+        await asyncio.sleep(0.15)
+        if await self.call(_STILL_OPEN_JS):
+            await self.key("Escape")
+
     async def type(self, text: str) -> None:
         await self.send.Input.insertText(params={"text": text}, session_id=self.session_id)
 
@@ -404,7 +441,7 @@ async def read_options(field: Field) -> list[str]:
         options = await _wait_options(field, 1.5)
         if options:
             break
-    await field.key("Escape")
+    await field.close()
     if info.get("multi"):
         # A multi-select stops listing what's already picked: those are still its options.
         held = [h for h in await field.held() if h]
@@ -474,7 +511,7 @@ async def _choose_one(field: Field, value: str) -> tuple[bool, str]:
             options = await _wait_options(field, 1.0)
     if not target:
         await field.clear_typed()
-        await field.key("Escape")
+        await field.close()
         listed = "; ".join(f"“{o}”" for o in seen[:15]) + (" …" if len(seen) > 15 else "")
         return False, (f"none of its options matches “{value}”" + (f". It lists: {listed}" if seen else
                                                                     ", and it listed nothing for it"))
@@ -485,12 +522,12 @@ async def _choose_one(field: Field, value: str) -> tuple[bool, str]:
             break
         await field.key("ArrowDown")
     else:
-        await field.key("Escape")
+        await field.close()
         return False, f"couldn't move to “{target}” in its list"
     await asyncio.sleep(0.3)
     held = await field.held()
     if (await field.describe())["multi"]:
-        await field.key("Escape")
+        await field.close()
     # A dropdown can show less than the option it picked: a dial-code box shows "+44" for "United Kingdom +44".
     if any(h and (h == target or f" {_norm(h)} " in f" {_norm(target)} ") for h in held):
         return True, target
@@ -535,6 +572,10 @@ async def fill_field(field: Field, value: str) -> tuple[bool, str]:
                 if info.get("press") and len(wanted) > 1:
                     return False, f"it takes one answer, and “{value}” is several"
                 checked = json.loads(await field.call(_SET_CHECKS_JS, json.dumps(wanted), False))
+                if not info.get("press") and not set(wanted) <= set(checked):
+                    # Workable redraws a radio group a moment after the click, before it shows as checked.
+                    await asyncio.sleep(0.4)
+                    checked = json.loads(await field.call(_CHECKED_JS))
                 if info.get("press"):
                     await asyncio.sleep(0.3)        # the page shows what's pressed once it has drawn again
                     checked = await field.held()
@@ -609,7 +650,7 @@ _CONTROLS_JS = r"""
   for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
 """ + QUESTION_HEAD_JS + r"""
   const labelOf = (e, doc) => {
-    if (e.labels && e.labels.length) return text(e.labels[0]);
+    if (e.labels && e.labels.length && text(e.labels[0])) return text(e.labels[0]);
     const ids = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
     if (ids.length) return ids.map(i => text(doc.getElementById(i))).join(' ');
     if (e.getAttribute('aria-label')) return e.getAttribute('aria-label');
@@ -624,6 +665,7 @@ _CONTROLS_JS = r"""
     if (checkSet(e)) return {label: setHead(checkSet(e)), members};
     const set = e.closest('fieldset');
     if (set && set.querySelector('legend')) return {label: text(set.querySelector('legend')), members};
+    if (ariaSet(e)) return {label: ariaHead(ariaSet(e)), members};
     return {label: headFor(e, members), members};
   };
   const shown = el => { const s = el.ownerDocument.defaultView.getComputedStyle(el); const b = el.getBoundingClientRect();
