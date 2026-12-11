@@ -208,6 +208,14 @@ _STILL_OPEN_JS = r"""function () {
   return this.getAttribute('aria-expanded') === 'true' && !/(^|\.)workable\.com$/i.test(this.ownerDocument.location.hostname);
 }"""
 
+_OPEN_JS = r"""function () { return this.getAttribute('aria-expanded') === 'true'; }"""
+
+_MIDDLE_JS = r"""function () {
+  this.scrollIntoView({block: 'nearest'});
+  const r = this.getBoundingClientRect();
+  return JSON.stringify(r.width && r.height ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null);
+}"""
+
 _SET_SELECT_JS = r"""function (wanted) {
   const opt = [...this.options].find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
   if (!opt) return false;
@@ -400,12 +408,25 @@ class Field:
         await asyncio.sleep(0.05)
 
     async def close(self) -> None:
-        """Close the field's open list by leaving the field; Escape only where that leaves it open, and never on
-        Workable (Escape closes its whole application)."""
+        """Close the field's open list by leaving the field; where that leaves it open (Workable's), by clicking the
+        field itself; Escape only after both, and never on Workable (Escape closes its whole application)."""
         await self.call("function () { this.blur(); }")
         await asyncio.sleep(0.15)
+        if await self.call(_OPEN_JS):
+            await self.click()
+            await asyncio.sleep(0.3)
         if await self.call(_STILL_OPEN_JS):
             await self.key("Escape")
+
+    async def click(self) -> None:
+        """A real mouse click in the middle of the field, as a person's: some lists open and shut only on one."""
+        spot = json.loads(await self.call(_MIDDLE_JS))
+        if not spot:
+            return
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            await self.send.Input.dispatchMouseEvent(
+                params={"type": kind, "x": spot["x"], "y": spot["y"], "button": "left", "clickCount": 1},
+                session_id=self.session_id)
 
     async def type(self, text: str) -> None:
         await self.send.Input.insertText(params={"text": text}, session_id=self.session_id)
@@ -482,6 +503,9 @@ async def _choose_one(field: Field, value: str) -> tuple[bool, str]:
     already = best_option(value, [h for h in await field.held() if h])
     if already and (await field.describe())["multi"]:
         return True, already
+    if await field.call(_OPEN_JS):
+        # Left open (the agent opened it to look): Workable picks nothing from a list it didn't open itself.
+        await field.close()
     await field.call(_FOCUS_JS)
     await field.clear_typed()
     await field.key("ArrowDown")

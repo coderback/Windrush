@@ -399,6 +399,14 @@ def test_workables_dropdown_and_box_groups_are_filled_without_escape(ba, site):
             assert await form_widgets.read_options(field) == ["Careers Page", "LinkedIn", "Agency", "Referral"]
             assert not (await form_widgets.fill_field(field, "A job fair"))[0]       # none of its options
             assert await form_widgets.fill_field(field, "Referral") == (True, "Referral")
+            # The agent opened the list to look, then went elsewhere: it's still open, and Enter picks nothing from it.
+            await field.call(form_widgets._FOCUS_JS)
+            await field.key("ArrowDown")
+            await field.call("function () { this.blur(); }")
+            assert await field.call(form_widgets._OPEN_JS)
+            assert await form_widgets.fill_field(field, "LinkedIn") == (True, "LinkedIn")
+            assert not await field.call(form_widgets._OPEN_JS)
+            assert await form_widgets.fill_field(field, "Referral") == (True, "Referral")
             assert await form_widgets.fill_field(await form_widgets.find_by_label(session, ties), "No") == (True, no_ties)
             assert await form_widgets.fill_field(await form_widgets.find_by_label(session, rtw), "Yes") == (True, "YES")
             fields = {f["label"]: f["value"] for f in await form_widgets.filled_fields(session)}
