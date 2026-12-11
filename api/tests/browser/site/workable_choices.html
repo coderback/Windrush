@@ -55,13 +55,17 @@
     active = Math.max(0, OPTIONS.indexOf(box.value)); draw(); wrap.appendChild(list);
     box.setAttribute('aria-expanded', 'true'); wrap.dataset.open = 'true';
   };
-  const shut = () => { if (list) list.remove(); list = null; box.setAttribute('aria-expanded', 'false'); wrap.dataset.open = 'false'; };
+  let stale = false;   // the list was left open when the box lost focus
+  const shut = () => { if (list) list.remove(); list = null; stale = false; box.setAttribute('aria-expanded', 'false'); wrap.dataset.open = 'false'; };
   const pick = i => { box.value = OPTIONS[i]; hidden.value = String(i); shut(); };
-  box.addEventListener('click', open);
-  box.addEventListener('blur', shut);
+  // As Workable's: leaving the box doesn't shut its list, a click on the box opens or shuts it, a click elsewhere shuts it,
+  // and Enter picks nothing from a list left open since it last had focus.
+  box.addEventListener('click', () => { if (list) shut(); else open(); });
+  box.addEventListener('blur', () => { if (list) stale = true; });
+  document.addEventListener('mousedown', e => { if (list && !wrap.contains(e.target)) shut(); });
   box.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') { e.preventDefault(); if (!list) open(); else { active = (active + 1) % OPTIONS.length; draw(); } }
-    else if (e.key === 'Enter' && list) { e.preventDefault(); pick(active); }
+    else if (e.key === 'Enter' && list) { e.preventDefault(); if (!stale) pick(active); }
   });
   // Workable: Escape closes the whole application, filled or not.
   document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('application').remove(); }, true);
