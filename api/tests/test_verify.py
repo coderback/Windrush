@@ -331,6 +331,9 @@ def test_anything_else_on_the_form_is_caught(fields, questions, label, status):
     ("Immediately", "Immediately", True), ("2 weeks", "4 weeks", False), ("I agree", "checked", True), ("No", "checked", False),
     ("+44 7700 900456", "7700 900456", True), ("+44 7700 900456", "7700 900457", False),
     ("A" * 400, "A" * 300, True), ("A" * 400, "A" * 100, False),
+    # A figures box keeps an amount its own way, but it must be the same amount.
+    ("£42,000", "42000", True), ("£42,000", "42,000.00", True), ("42000", "£42,000", True),
+    ("£42,000", "43000", False), ("£42,000", "420000", False),
 ])
 def test_a_field_holds_an_answer_as_its_widget_shows_it(expected, value, ok):
     assert verify.holds(expected, value) is ok

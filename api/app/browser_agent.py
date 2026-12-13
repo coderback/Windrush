@@ -722,6 +722,56 @@ _NOT_WHEN_SENDING = ["input", "upload_file", "select_dropdown", "send_keys", "na
                      "replace_file", "switch", "close"]
 
 
+# After an upload: a box whose page says the upload failed, or that holds a file it doesn't take (a CV put in
+# Workable's "Photo" box, which comes first and takes only images).
+_UPLOAD_TROUBLE_JS = r"""(ext) => {
+  const out = [];
+  const name = i => ((i.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 1)   // its label, not its button
+    .map(id => { const n = document.getElementById(id); return n ? n.textContent : ''; }).join(' ')
+    || (i.labels && i.labels[0] ? i.labels[0].textContent : '') || 'an upload box').replace(/\s+/g, ' ').trim().slice(0, 60);
+  for (const i of document.querySelectorAll('input[type=file]')) {
+    let box = i;
+    for (let k = 0; k < 3 && box.parentElement; k++) box = box.parentElement;
+    const said = (box.innerText || '').replace(/\s+/g, ' ')
+      .match(/something went wrong[^.]*\.?|upload(?:ing)? failed[^.]*\.?|could ?n[o']t (?:be )?upload(?:ed)?[^.]*\.?/i);
+    if (said) out.push('“' + name(i) + '” says: ' + said[0].slice(0, 120));
+    const accept = (i.accept || '').toLowerCase().split(',').map(a => a.trim()).filter(Boolean);
+    if (i.files && i.files.length && accept.length && ext && !accept.includes(ext)
+        && !accept.some(a => a.endsWith('/*')))
+      out.push('the file went into “' + name(i) + '”, which takes only ' + accept.filter(a => a.startsWith('.')).join(' '));
+  }
+  return JSON.stringify(out);
+}"""
+
+
+async def _upload_trouble(browser_session, path: str) -> list[str]:
+    """What the page shows went wrong with the upload just made: [] when nothing did, or it can't be read."""
+    ext = os.path.splitext(path or "")[1].lower()
+    try:
+        send, session_id = await form_widgets._tab(browser_session)
+        result = await send.Runtime.evaluate(
+            params={"expression": f"({_UPLOAD_TROUBLE_JS})({json.dumps(ext)})", "returnByValue": True}, session_id=session_id)
+        return [str(t) for t in json.loads(result["result"]["value"])]
+    except Exception:
+        return []
+
+
+async def _checked_upload(action, browser_session, result: ActionResult) -> ActionResult:
+    """An upload's result, with what the page shows went wrong with it: the agent took a failed upload as done."""
+    calls = action.model_dump(exclude_unset=True)
+    upload = calls.get("upload_file")
+    if not upload or result.error:
+        return result
+    await asyncio.sleep(2.5)        # the page sends the file off before it shows it, or says it failed
+    trouble = await _upload_trouble(browser_session, str(upload.get("path") or ""))
+    if not trouble:
+        return result
+    # What went wrong, never the file's name: the run logs don't keep tool results otherwise.
+    logger.info("upload_file: the page shows the upload didn't take (%d problem(s))", len(trouble))
+    return ActionResult(error="The upload didn't take: " + "; ".join(trouble) + ". Upload the file again with the "
+                              "index of the right box's own upload button (the CV/resume box for a CV).")
+
+
 async def _escape_on_workable(action, browser_session) -> str | None:
     """Why an Escape key the agent sends is refused: on Workable it closes the whole application, filled or not.
     None for any other action, key or site."""
@@ -777,7 +827,8 @@ def _secret_scoped_tools(exclude: list[str] = ()) -> "Tools":
                 return ActionResult(error=error)
             if not typing:
                 sensitive_data = None
-        return await act(action, browser_session, sensitive_data=sensitive_data, **kwargs)
+        result = await act(action, browser_session, sensitive_data=sensitive_data, **kwargs)
+        return await _checked_upload(action, browser_session, result)
 
     tools.act = guarded_act
     return tools

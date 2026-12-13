@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Workable upload boxes</title></head>
+<body>
+<!-- As jobs.workable.com's form: a "Photo" box that takes only images comes before the CV's, and an upload that
+     fails says so in the box, without the file's name. -->
+<form id="application">
+  <div><div><div>
+    <span id="photo_label"><strong>Photo</strong> (Optional)</span>
+    <label role="button" for="photo" id="photo_button">Choose file</label> or drag and drop here
+    <input id="photo" type="file" aria-labelledby="photo_label photo_button" accept=".jpg,.jpeg,.gif,.png,image/jpeg,image/gif,image/png">
+    <div class="state" id="photo_state"></div>
+  </div></div></div>
+  <div><div><div>
+    <span id="cv_label"><strong>Resume</strong></span>
+    <label role="button" for="cv">Choose file</label> or drag and drop here
+    <input id="cv" type="file" aria-labelledby="cv_label" accept=".pdf,.doc,.docx,.odt,.rtf,application/pdf">
+    <div class="state" id="cv_state"></div>
+  </div></div></div>
+</form>
+<script>
+  for (const box of document.querySelectorAll('input[type=file]')) box.addEventListener('change', () => {
+    const file = box.files[0], state = document.getElementById(box.id + '_state');
+    state.textContent = !file ? '' : /broken/.test(file.name)
+      ? 'Something went wrong. We are working on this, please try again later.' : file.name;
+  });
+</script>
+</body>
+</html>
