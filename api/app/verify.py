@@ -264,6 +264,9 @@ def holds(expected: str, value: str) -> bool:
     digits = re.sub(r"\D", "", expected)
     if len(digits) >= 8 and not re.search(r"[a-z]", want):
         return digits[-8:] == re.sub(r"\D", "", value)[-8:]        # a phone number beside its dial-code box
+    from .form_widgets import same_amount
+    if same_amount(value, expected) or same_amount(expected, value):
+        return True     # a figures box keeps an amount its own way: "35000" for "£35,000"
     if max(len(want), len(got)) > 120:
         return False
     # A dropdown shows its own option for the answer: "Bristol, England, United Kingdom" for "Bristol, United Kingdom".

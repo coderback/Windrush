@@ -1142,3 +1142,60 @@ def test_answers_the_agent_types_itself_are_caught_and_fields_are_found_by_label
     assert ("Answers the agent chose itself, not from your saved answers or persona (check them):\n"
             "- Why are you applying to this role?*: Because I like it.") in final["notes"]
     assert_no_chromium_left()
+
+
+def test_an_upload_the_page_says_failed_or_put_in_the_wrong_box_is_reported_back(ba, site, tmp_path):
+    """Workable's "Photo" box comes before the CV's: a CV put there, or an upload the page says failed, was taken as
+    done, and only the read-back found the CV missing. The agent is now told at once."""
+    from browser_use import BrowserSession
+    from browser_use.agent.views import ActionResult
+
+    from app import browser_agent, form_widgets
+
+    cv, broken = tmp_path / "Ada_Lovelace_CV.pdf", tmp_path / "broken_CV.pdf"
+    for path in (cv, broken):
+        path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    class Upload:           # as the agent's action model dumps an upload_file call
+        def __init__(self, path):
+            self.path = str(path)
+
+        def model_dump(self, **_):
+            return {"upload_file": {"index": 3, "path": self.path}}
+
+    async def run():
+        session = BrowserSession(browser_profile=ba._browser_profile())
+        await session.start()
+        try:
+            await session.navigate_to(f"{site}/workable_uploads.html")
+            await asyncio.sleep(1.0)
+            send, sid = await form_widgets._tab(session)
+
+            async def put(box, path):
+                found = await send.Runtime.evaluate(params={"expression": f"document.getElementById('{box}')"}, session_id=sid)
+                await send.DOM.setFileInputFiles(params={"files": [str(path)], "objectId": found["result"]["objectId"]},
+                                                 session_id=sid)
+
+            async def checked(path):
+                return await browser_agent._checked_upload(Upload(path), session, ActionResult(extracted_content="uploaded"))
+
+            await put("photo", cv)              # into the image box: it takes only images
+            result = await checked(cv)
+            assert result.error and "“Photo (Optional)”, which takes only .jpg .jpeg .gif .png" in result.error
+            assert "Ada_Lovelace" not in result.error
+
+            await send.Runtime.evaluate(params={"expression": "document.getElementById('photo').value = ''"}, session_id=sid)
+            await put("cv", broken)             # the right box, but the page says it failed
+            result = await checked(broken)
+            assert result.error and "“Resume” says: Something went wrong." in result.error
+
+            await put("cv", cv)                 # the right box, and it took
+            result = await checked(cv)
+            assert not result.error and result.extracted_content == "uploaded"
+            # Anything but an upload, or an upload that already failed, is passed back as it was.
+            other = ActionResult(error="Element with index 3 does not exist.")
+            assert await browser_agent._checked_upload(Upload(cv), session, other) is other
+        finally:
+            await session.kill()
+    asyncio.run(run())
+    assert_no_chromium_left()
