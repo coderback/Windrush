@@ -321,13 +321,18 @@ def _names(job: dict) -> tuple[str, str]:
     return tuple(" ".join(re.findall(r"[a-z0-9+#]+", str(job.get(k) or "").lower())) for k in ("company", "title"))
 
 
-def _applied_before(user_id: str, job: dict) -> str:
-    """The status of the user's own application for this job, when they've got past applying; "" otherwise."""
-    wanted = _names(job)
-    for (company, title), status in tracker.get_user_application_statuses(user_id).items():
-        if status not in tracker._BEFORE_APPLYING and _names({"company": company, "title": title}) == wanted:
-            return status
-    return ""
+def _applied_before(user_id: str, job: dict, *, maybe: bool = False):
+    """The user's own application for this job (see same_job) when they've got past applying, else None; with
+    `maybe`, also one with a similar title at the same employer, which may be it (Match.certain says which)."""
+    index = tracker.application_index(user_id, tracker.VALID_STATUSES - set(tracker._BEFORE_APPLYING))
+    return index.find(job, certain_only=not maybe)
+
+
+def _maybe_applied_reason(match) -> str:
+    app = match.application
+    when = str(app.get("date_applied") or app.get("created_at") or "")[:10]
+    return (f"You may have applied to this job already: \"{app.get('job_title')}\" at {app.get('company')} is "
+            f"{app.get('status')} in your applications{f' ({when})' if when else ''}. Check it isn't the same job.")
 
 
 def _passed_over(job: dict, persona: dict) -> bool:
@@ -348,7 +353,8 @@ async def _feed(user_id: str, persona: dict, rows: list[dict], again: set[str]) 
     prefs = persona.get("preferences") or {}
     core = persona.get("core_info") or {}
     vector = await semantic.get_embedding(semantic.vectorize_persona(persona), timeout=20.0)
-    tracked = set(tracker.get_user_application_statuses(user_id))
+    applications = tracker.application_index(user_id)
+    tracked = lambda job: applications.find(job, certain_only=True) is not None  # noqa: E731
     needs_sponsorship = core.get("require_sponsorship") is True
     jobs, _ = await asyncio.to_thread(
         jobs_db.get_jobs, location=_distinct(prefs.get("preferred_locations")), persona_vector=vector,
@@ -769,6 +775,10 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             now = settings(user_id)
             held[:] = hold_reasons(filled, problems, now["skip_optional"])
             kinds[:] = _hold_kinds(filled, problems, now["skip_optional"])
+            maybe = _applied_before(user_id, job, maybe=True)
+            if maybe and not maybe.certain:     # a similar title at the same employer: theirs to say
+                held.append(_maybe_applied_reason(maybe))
+                kinds.append("form")
             if live and not held:
                 if not now["live"] or state.stopping:
                     held.append("Sending was turned off while this form was being filled in.")
@@ -777,8 +787,9 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                     # What the form says may rest on a rule they've just withdrawn.
                     held.append("Your standing rules changed while this form was being filled in.")
                     kinds.append("off")
-                elif status := _applied_before(user_id, job):
-                    held.append(f"You've applied to this job already: it's {status} in your applications.")
+                elif maybe and maybe.certain:
+                    held.append(f"You've applied to this job already: it's {maybe.application['status']} in your "
+                                f"applications.")
                     kinds.append("form")
                 elif sent_last_day(user_id) >= now["daily_cap"]:
                     held.append(f"Your limit of {now['daily_cap']} a day was reached before this one could go.")
@@ -874,7 +885,12 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                                                                        "level_match": verdict.get("level_match", "ok"),
                                                                        "skill_gaps": verdict.get("skill_gaps") or []},
                                           tailored_cv=json.dumps(cv), status=status, source="autopilot")
-                  or tracker.find_application_id(user_id, job.get("company", ""), job.get("title", "")))
+                  or tracker.find_application_id(user_id, job.get("company", ""), job.get("title", ""),
+                                                 job.get("url") or "", str(job.get("job_id") or "")))
+        # The user's own application for this job (applied to by hand meanwhile): a held run doesn't move it back.
+        if app_id and status != "Applied" and (tracker.application_row(user_id, app_id) or {}).get("status") \
+                not in (None, *tracker._BEFORE_APPLYING):
+            app_id = None
         if app_id:
             note = {"submitted": "Sent by autopilot.", "unconfirmed": "Autopilot clicked submit but saw no confirmation.",
                     "needs_you": "Autopilot filled this in and held it for you."}[outcome]

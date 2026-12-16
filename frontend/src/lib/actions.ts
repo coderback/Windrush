@@ -62,6 +62,19 @@ export async function discardJob(job: Job) {
   await setStatus(id, "Discarded");
 }
 
-export function trackedApplication(job: Pick<Job, "company" | "title">): Application | undefined {
-  return findTracked(peek<Application[]>(APPS), job);
+/** One of the user's applications this job is (certain) or may be (a similar title at the same employer). */
+export interface JobMatch {
+  kind: "same_posting" | "same_title" | "same_role" | "similar";
+  certain: boolean;
+  application: Pick<Application, "id" | "company" | "job_title" | "status" | "date_applied" | "created_at" | "job_url" | "location">;
+}
+
+/** Whether the user already has an application for this job, however its employer and title are spelt. */
+export async function applicationFor(job: Job): Promise<JobMatch | null> {
+  const res = await requestJson<{ match: JobMatch | null }>("/api/applications/match", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job: { company: job.company, title: job.title, url: job.url, job_id: job.job_id } }),
+  });
+  return res.match;
 }

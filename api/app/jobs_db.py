@@ -10,10 +10,14 @@ import sqlite3
 import uuid
 import numpy as np
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 logger = logging.getLogger("windrush.jobs_db")
 
 _DB_PATH: str = ""
+
+# Jobs the feed leaves out: a test of a job (see tracker.application_index), or (lower company, lower title) pairs.
+Exclude = set[tuple[str, str]] | Callable[[dict], bool] | None
 
 _CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -705,7 +709,7 @@ def get_jobs(
     persona_vector: list[float] = None,
     limit: int = 20,
     offset: int = 0,
-    exclude: set[tuple[str, str]] | None = None,
+    exclude: "Exclude" = None,
     sponsorship: str = "",
     marks: dict[str, str] | None = None,
     max_years: int | None = None,
@@ -720,8 +724,8 @@ def get_jobs(
     by recency. `semantic_score` stays the plain similarity. `location` is one location or a list (any
     of them matches; "remote" in it means remote jobs too). `query`, `category` and free-text `tags`
     are hard filters, matched as words with their other forms (see search_groups); role
-    tags are OR'd, domain tags AND'd. `exclude` holds (lower company, lower title) pairs to
-    drop *before* pagination (jobs the user already applied to / discarded), so pages stay
+    tags are OR'd, domain tags AND'd. `exclude` (a test of a job, or (lower company, lower title) pairs) drops jobs
+    *before* pagination (jobs the user already applied to / discarded), so pages stay
     full. `sponsorship` is one of SPONSORSHIP_FILTERS ("" = any); `marks` ({job id: OFFERED or
     NOT_OFFERED}) are the user's own calls, which win over the ad and the register. `max_years` hides
     jobs asking for more years of experience and `no_degree` jobs requiring a degree; a job whose ad
@@ -873,7 +877,7 @@ _COUNT_COLUMNS = "id, title, company, location"  # what the checks after SQL rea
 
 
 def count_jobs(query: str = "", location: str | list[str] = "", level: str = "", category: str = "",
-               remote: bool = False, tags: list[str] = None, exclude: set[tuple[str, str]] | None = None,
+               remote: bool = False, tags: list[str] = None, exclude: "Exclude" = None,
                sponsorship: str = "", marks: dict[str, str] | None = None, max_years: int | None = None,
                no_degree: bool = False) -> int:
     """How many jobs get_jobs would find with these filters (up to its candidate pool), without
@@ -938,10 +942,14 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
     for job in rows:
         job["licensed_sponsor"] = bool(job["licensed_sponsor"])
 
-    exclude = exclude or set()
+    if callable(exclude):
+        excluded = exclude
+    else:
+        pairs = exclude or set()
+        excluded = lambda job: ((job.get("company") or "").lower(), (job.get("title") or "").lower()) in pairs  # noqa: E731
     candidates = []
     for job in rows:
-        if exclude and ((job.get("company") or "").lower(), (job.get("title") or "").lower()) in exclude:
+        if excluded(job):
             continue
         loc = (job.get("location") or "").lower()
         if matchers and not any(matches(loc) for _, _, matches in matchers):
@@ -1235,6 +1243,45 @@ def find_by_url(url: str) -> dict | None:
     con.close()
     hit = next((row_id for row_id, stored in rows if _link_key(stored) == key), None)
     return get_job(hit) if hit else None
+
+
+def find_same(job: dict) -> dict | None:
+    """The stored copy of this job (a pasted link's, or an ad's): the same posting (same_job.posting_key), else the
+    same title at the same employer, in the same place when the job says where. Open ones first, then the newest."""
+    from . import same_job
+    if not _DB_PATH:
+        init_db()
+    key = same_job.posting_key(job.get("url") or "", str(job.get("ats_job_id") or job.get("job_id") or ""))
+    words = same_job.employer_key(job.get("company") or "").split()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows: list[dict] = []
+    if key:
+        posting_id = key.rsplit(":", 1)[-1].rsplit("/", 1)[-1].split("?")[-1][-40:]
+        if len(posting_id) >= 4:
+            rows += [dict(r) for r in con.execute(
+                "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
+                "WHERE url LIKE ? ESCAPE '\\' OR job_id LIKE ? ESCAPE '\\'",
+                (_like(posting_id), _like(posting_id)))]
+    if words:
+        rows += [dict(r) for r in con.execute(
+            "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
+            "WHERE normalized_company LIKE ? ESCAPE '\\'", (_like(words[0]),))]
+    con.close()
+    place = (job.get("location") or "").strip().lower()
+    now = _now()
+    best = None
+    for row in {r["id"]: r for r in rows}.values():
+        kind = same_job.compare(job, row)
+        if kind not in same_job.CERTAIN:
+            continue
+        if kind != "same_posting" and place and (row.get("location") or "").strip().lower() not in ("", place):
+            continue
+        rank = (kind == "same_posting", not row.get("expires_at") or row["expires_at"] > now,
+                str(row.get("updated_at") or ""))
+        if best is None or rank > best[0]:
+            best = (rank, row["id"])
+    return get_job(best[1]) if best else None
 
 
 def ads_at_company(company: str) -> list[dict]:

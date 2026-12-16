@@ -22,7 +22,7 @@ import {
 import { degreeLabel, documentFileName, experienceLabel, jobSalary, levelLabel, longAgo, workSetting } from "@/lib/format";
 import { cacheFit, cachedFit, feedNeighbours, jobHref, recallJob } from "@/lib/jobs";
 import { analyzeJob, postStream, readStream } from "@/lib/sse";
-import { discardJob, markApplied, notePostingOpened, saveJob, trackedApplication } from "@/lib/actions";
+import { applicationFor, discardJob, markApplied, notePostingOpened, saveJob, type JobMatch } from "@/lib/actions";
 import { load, useResource } from "@/lib/store";
 import { fitVerdict, jobExposure, noScoreReason, riskLevel, RISK } from "@/lib/status";
 import { sponsorshipVerdict } from "@/lib/sponsorship";
@@ -141,9 +141,19 @@ export default function JobDetailPage() {
     }
   }, [decodedId]);
 
+  // The application this job already is (or may be), however this listing spells it: asked again when the
+  // applications change.
+  const [match, setMatch] = useState<JobMatch | null>(null);
   useEffect(() => {
-    if (job && apps.data && trackedApplication(job)) setSaved(true);
+    if (!job) return;
+    let live = true;
+    applicationFor(job).then((m) => { if (live) setMatch(m); }).catch(() => {});
+    return () => { live = false; };
   }, [job, apps.data]);
+
+  useEffect(() => {
+    if (match?.certain) setSaved(true);
+  }, [match]);
 
   const [reporting, setReporting] = useState(false);
 
@@ -153,7 +163,7 @@ export default function JobDetailPage() {
   const [markingApplied, setMarkingApplied] = useState(false);
   const [openedPosting, setOpenedPosting] = useState(false);
   const [askApplied, setAskApplied] = useState(false);
-  const tracked = job && apps.data ? trackedApplication(job) : undefined;
+  const tracked = match?.certain ? match.application : undefined;
   const applied = markedApplied || (!!tracked && SENT.includes(tracked.status));
 
   useEffect(() => {
@@ -794,6 +804,7 @@ export default function JobDetailPage() {
             )}
           </div>
           {actionError && <div className="basis-full"><Callout>{actionError}</Callout></div>}
+          {match && <div className="basis-full"><AlreadyTracked match={match} job={job} /></div>}
           {askApplied && !applied && (
             <div className="basis-full">
               <Callout tone="info" title={`Did you apply on ${job.company}'s site?`}
@@ -901,3 +912,28 @@ export default function JobDetailPage() {
     </>
   );
 }
+
+
+const SAME_HOW: Record<JobMatch["kind"], string> = {
+  same_posting: "the same posting",
+  same_title: "the same job title at this employer",
+  same_role: "the same role at this employer, worded differently",
+  similar: "a similar title at this employer",
+};
+
+/** This job is (or may be) one the user already has in their applications: say so before they apply again. */
+function AlreadyTracked({ match, job }: { match: JobMatch; job: Job }) {
+  const app = match.application;
+  const when = (app.date_applied || app.created_at || "").slice(0, 10);
+  const named = app.job_title !== job.title || app.company !== job.company ? `"${app.job_title}" at ${app.company}` : "This job";
+  const sent = ["Applied", "Responded", "Interview", "Offer", "Rejected"].includes(app.status);
+  if (match.certain && !sent) return null;   // saved or discarded: the Save button already says so
+  return (
+    <Callout tone="warn" title={match.certain ? "You've applied for this job already" : "You may have applied for this job already"}
+      action={<Link href="/applications" className="text-[12.5px] font-medium underline underline-offset-2">Open your applications</Link>}>
+      {named} is {app.status} in your applications{when ? ` (${when})` : ""}: {SAME_HOW[match.kind]}.
+      {match.certain ? " Applying again would send the employer a second application." : " Check it isn't the same job before applying."}
+    </Callout>
+  );
+}
+

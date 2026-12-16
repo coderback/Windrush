@@ -54,15 +54,16 @@ def test_a_requisition_code_or_a_place_in_the_emailed_role_doesnt_stop_a_match(d
     assert ad_match.role_words("EUR - Software Engineer Grad 2026/2027") == {"software", "engineer", "grad"}
 
 
-def test_an_ad_the_feed_collected_a_few_days_after_the_application_still_counts(db, user):
+def test_an_ad_the_feed_collected_a_few_days_after_the_application_still_counts(db, user, make_user):
     ad = _ad(1, "Software Engineer")
     _age(ad["id"], 0)
     import datetime
     five_days_ago = (datetime.datetime.now() - datetime.timedelta(days=5)).isoformat()
     ten_days_ago = (datetime.datetime.now() - datetime.timedelta(days=10)).isoformat()
     assert len(ad_match.candidates(tracker.application_row(user, _email_app(user, "Software Engineer", at=five_days_ago)))) == 1
-    assert ad_match.candidates(tracker.application_row(user, _email_app(user, "Software Engineer", "KLA Corp",
-                                                                        at=ten_days_ago))) == []
+    other = make_user("other@example.com")     # one user's two applications to one job would be one
+    assert ad_match.candidates(tracker.application_row(other, _email_app(other, "Software Engineer",
+                                                                         at=ten_days_ago))) == []
 
 
 def test_a_role_the_email_didnt_name_is_never_matched_but_can_be_picked(db, user):
@@ -90,7 +91,7 @@ def test_two_candidates_are_left_for_the_user_unless_one_was_opened(db, user, ma
     other = make_user("other@example.com")
     tracker.record_job_open(other, a["id"])                      # someone else's open doesn't count
     tracker.record_job_open(user, a["id"])
-    second = _email_app(user, "Software Engineer", company="KLA Corp")
+    second = _email_app(user, "Engineer", company="KLA Corp")   # another role there, which both ads could be
     assert ad_match.link_pending() == (1, 1) and _row(user, second)["job_id"] == "wd-1"
 
 

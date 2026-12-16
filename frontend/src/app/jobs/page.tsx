@@ -21,6 +21,8 @@ import type { FeedSummary, Job, Persona } from "@/lib/types";
 const PAGE_SIZE = 20;
 const WIDE = "(min-width: 1000px)";
 
+const NO_AD = { title: "", company: "", location: "", description: "" };
+
 const NO_FILTERS: FeedFilterState = { sponsorship: "", remote: false, hybrid: false, level: "", noDegree: false, noClearance: false };
 
 /** Paste any job link: POST /jobs/from-url, then open that job. Lives in the top bar. When the link can't be read
@@ -32,13 +34,23 @@ function PasteLink({ focus }: { focus: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [manual, setManual] = useState(false);
-  const [ad, setAd] = useState({ title: "", company: "", location: "", description: "" });
+  const [ad, setAd] = useState(NO_AD);
+  // The link Windrush couldn't read: the pasted ad is kept with it, and with no other (a link left in the box from an
+  // earlier job must never be filed under this one).
+  const [failedLink, setFailedLink] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (focus) input.current?.focus(); }, [focus]);
 
   const open = (job: Job) => {
     if (!(job.id ?? job.job_id)) throw new Error("The listing came back without an id");
+    // Cleared for the next job: the feed (and this box) can stay on screen beside the job.
+    setUrl("");
+    setAd(NO_AD);
+    setFailedLink("");
+    setManual(false);
+    setFailed(false);
+    setBusy(false);
     router.push(jobHref(rememberJob(job)));
   };
 
@@ -69,6 +81,7 @@ function PasteLink({ focus }: { focus: boolean }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read that listing. Try a direct job-posting link.");
       setFailed(true);
+      setFailedLink(link);
       setBusy(false);
     }
   };
@@ -78,7 +91,8 @@ function PasteLink({ focus }: { focus: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      open(await post("/api/jobs/from-text", { ...ad, url: url.trim() }, "Couldn't use that ad"));
+      const link = url.trim() === failedLink ? failedLink : "";
+      open(await post("/api/jobs/from-text", { ...ad, url: link }, "Couldn't use that ad"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't use that ad.");
       setBusy(false);
