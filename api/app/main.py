@@ -864,9 +864,14 @@ async def job_from_url(
               or await asyncio.to_thread(jobs_db.find_same, job))
     if stored:
         return {"job": stored}
-    level = seniority.infer_level(job.get("title", ""), job.get("description", ""))
-    # With no ad text, only the title's own rank says anything: "mid" would be a guess.
-    job["level"] = level if job.get("description") or level != "mid" else ""
+    if not (job.get("description") or "").strip():
+        # A page that shows its ad only once a browser has run it: the title alone can't be scored or tailored to, so
+        # the user pastes the ad, with what was read filled in.
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=422, content={
+            "detail": "Windrush could read this job's title but not the ad itself. Paste the ad's text below.",
+            "read": {k: job.get(k) or "" for k in ("title", "company", "location")}})
+    job["level"] = seniority.infer_level(job.get("title", ""), job.get("description", ""))
     job["tags"] = jobs_db._extract_tags(job)
     return {"job": job}
 

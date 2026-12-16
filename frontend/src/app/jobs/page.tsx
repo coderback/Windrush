@@ -21,6 +21,13 @@ import type { FeedSummary, Job, Persona } from "@/lib/types";
 const PAGE_SIZE = 20;
 const WIDE = "(min-width: 1000px)";
 
+/** A link that couldn't be read, with what was: {title, company, location} when only the ad's text is missing. */
+class ReadError extends Error {
+  constructor(message: string, readonly read?: { title: string; company: string; location: string }) {
+    super(message);
+  }
+}
+
 const NO_AD = { title: "", company: "", location: "", description: "", url: "" };
 
 const NO_FILTERS: FeedFilterState = { sponsorship: "", remote: false, hybrid: false, level: "", noDegree: false, noClearance: false };
@@ -57,7 +64,7 @@ function PasteLink({ focus }: { focus: boolean }) {
       body: JSON.stringify(body),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.detail || fallback);
+    if (!res.ok) throw new ReadError(data?.detail || fallback, data?.read);
     return data.job as Job;
   };
 
@@ -77,8 +84,11 @@ function PasteLink({ focus }: { focus: boolean }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read that listing. Try a direct job-posting link.");
       setFailed(true);
-      // The job's own link, kept with the ad pasted in its place (shown in the ad's form, to change if it's wrong).
-      setAd((a) => ({ ...a, url: link }));
+      // The job's own link, kept with the ad pasted in its place (shown in the ad's form, to change if it's wrong),
+      // and what could be read of the job (its title, employer and place): only the ad's text is left to paste.
+      const read = err instanceof ReadError ? err.read : undefined;
+      setAd((a) => ({ ...a, ...(read ?? {}), url: link }));
+      if (read) setManual(true);
       setBusy(false);
     }
   };

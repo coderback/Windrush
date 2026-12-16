@@ -126,14 +126,57 @@ def test_a_pasted_careers_page_uses_the_feeds_own_copy_of_the_job(client, monkey
     assert (job["company"], job["level"], job["job_id"]) == ("Mako Trading", "junior", "gh-8921970002")
 
 
-@pytest.mark.parametrize("title, level", [("Software Engineer", ""), ("Graduate Software Engineer", "junior"),
-                                          ("Senior Software Engineer", "senior")])
-def test_with_no_ad_text_only_the_titles_own_rank_sets_the_level(client, monkeypatch, title, level):
+def test_a_link_giving_only_a_title_asks_for_the_ads_text_with_what_was_read(client, monkeypatch):
     async def scraped(url):
-        return {"id": "x", "job_id": "y", "title": title, "company": "Acme", "description": "", "url": url,
-                "source": "user-url", "ats_job_id": ""}
+        return {"id": "x", "job_id": "y", "title": "Data Engineer", "company": "Acme", "location": "Leeds",
+                "description": "", "url": url, "source": "user-url", "ats_job_id": ""}
     monkeypatch.setattr(job_searcher, "scrape_job_from_url", scraped)
-    assert client.post("/jobs/from-url", json={"url": "https://acme.example/jobs/1"}).json()["job"]["level"] == level
+    r = client.post("/jobs/from-url", json={"url": "https://acme.example/jobs/1"})
+    assert r.status_code == 422 and "Paste the ad" in r.json()["detail"]
+    assert r.json()["read"] == {"title": "Data Engineer", "company": "Acme", "location": "Leeds"}
+
+
+WORKABLE_JOB = "https://apply.workable.com/api/v2/accounts/longshot-systems-ltd/jobs/EA27D81554"
+
+
+def test_a_workable_job_is_read_from_its_api_not_its_empty_page(monkeypatch):
+    """Workable's job page holds only the title until a browser runs it (seen 2026-12-16 for Longshot, Capula, nology)."""
+    _fake_http(monkeypatch, {
+        WORKABLE_JOB: (200, {"title": "Graduate Machine Learning Researcher", "description": f"<p>{AD}</p>",
+                             "requirements": "<ul><li>Python</li></ul>", "benefits": "<p>Lunch</p>",
+                             "location": {"city": "London", "country": "United Kingdom"}, "workplace": "on_site"}),
+        "https://apply.workable.com/api/v1/accounts/longshot-systems-ltd": (200, {"name": "Longshot Systems Ltd"}),
+    })
+    job = asyncio.run(job_searcher.posting_from_api("https://apply.workable.com/longshot-systems-ltd/j/EA27D81554/"))
+    assert (job["title"], job["company"], job["location"], job["job_id"]) == (
+        "Graduate Machine Learning Researcher", "Longshot Systems Ltd", "London, United Kingdom (On-site)",
+        "workable-EA27D81554")
+    assert AD.strip()[:40] in job["description"] and "Python" in job["description"] and "Lunch" in job["description"]
+
+
+def test_an_oracle_job_is_read_from_its_api_with_the_boards_employer(monkeypatch):
+    asked = _fake_http(monkeypatch, {
+        'https://eofe.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails'
+        '?expand=all&onlyData=true&finder=ById;Id="84294",siteNumber=BNY-Careers': (200, {"items": [{
+            "Title": "Walter Scott - Data Engineer", "PrimaryLocation": "Edinburgh, Midlothian, United Kingdom",
+            "ExternalDescriptionStr": f"<p>{AD}</p>", "WorkplaceType": "Hybrid"}]}),
+    })
+    job = asyncio.run(job_searcher.posting_from_api(
+        "https://eofe.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/BNY-Careers/job/84294"))
+    assert (job["title"], job["company"], job["location"], job["job_id"]) == (
+        "Walter Scott - Data Engineer", "BNY", "Edinburgh, Midlothian, United Kingdom (Hybrid)", "oracle-eofe-84294")
+    assert job["description"] == AD.strip()
+    assert all(u.startswith("https://eofe.fa.us2.oraclecloud.com/") for u in asked)
+
+
+@pytest.mark.parametrize("url", [
+    "https://apply.workable.com/longshot-systems-ltd/",                       # the board, not a job
+    "https://evil.example/hcmUI/CandidateExperience/en/sites/X/job/1",        # not an Oracle host
+    "https://jobs.lever.co/acme/0b1c2d3e-4f50",
+])
+def test_other_links_arent_read_from_these_apis(monkeypatch, url):
+    asked = _fake_http(monkeypatch, {})
+    assert asyncio.run(job_searcher.posting_from_api(url)) == {} and asked == []
 
 
 def test_an_ad_with_no_text_is_not_scored(client, monkeypatch):
