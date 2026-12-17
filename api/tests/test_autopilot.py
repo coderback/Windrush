@@ -39,6 +39,14 @@ def test_a_clean_fill_can_go():
      "1 written answer drafted for this job that you haven't read"),
     ({"ready": True, "questions": [CLEAN], "empty": ["Pronouns", "Salary"]}, "2 required fields still empty"),
     ({"ready": False, "questions": []}, "The agent couldn't finish the form"),
+    # The site's bot check stopped it: said so, as the user can open the form in their own browser.
+    ({"ready": False, "questions": [], "notes": "Northgate's Workday security check prevented me from opening the form."},
+     "A security check on the employer's site stopped the agent"),
+    ({"ready": False, "questions": [], "notes": "The apply page showed a CAPTCHA I can't solve."}, "A security check"),
+    ({"ready": False, "questions": [], "notes": "The page asked me to verify you are human."}, "A security check"),
+    # Not a bot check: still the plain reason.
+    ({"ready": False, "questions": [], "notes": "There was no option for the security clearance check question."},
+     "The agent couldn't finish the form"),
     ({"ready": True, "error": "page crashed", "questions": []}, "The agent hit a problem: page crashed"),
     ({"ready": True, "questions": [{**CLEAN, "flags": ["odd"]}]}, "didn't come from your saved answers or profile"),
     ({"ready": True, "questions": [CLEAN], "self_answered": ["What is your age bracket?: 18 to under 25"]},
