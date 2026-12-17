@@ -344,7 +344,7 @@ async def apply(
     }
     app_id = tracker.add_application(
         current_user.id, job_dict, profile, cover_letter, score_data, tailored_cv=tailored_cv
-    ) or tracker.find_application_id(current_user.id, company, job_title)  # already saved/tracked
+    ) or tracker.find_application_id(current_user.id, company, job_title, job_url, job_id)  # already tracked
 
     q: asyncio.Queue = asyncio.Queue()
     fq: asyncio.Queue = asyncio.Queue(maxsize=8)
@@ -505,7 +505,51 @@ async def save_job(
     
     if app_id:
         return {"id": app_id, "status": "Saved"}
-    return {"status": "duplicate", "message": "This job is already in your tracker."}
+    existing = await asyncio.to_thread(tracker.find_application_id, current_user.id, job.get("company", ""),
+                                       job.get("title", ""), job.get("url") or "", str(job.get("job_id") or ""))
+    return {"id": existing, "status": "duplicate", "message": "This job is already in your tracker."}
+
+
+@app.post("/applications/match")
+async def application_for_job(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Whether the user already has an application for this job ({job}): {match: {kind, certain, application}} for
+    the same job (certain) or a similar title at the same employer (not certain), else {match: null}."""
+    job = body.get("job") if isinstance(body.get("job"), dict) else {}
+    if not (job.get("company") or job.get("url")):
+        return {"match": None}
+    match = await asyncio.to_thread(tracker.same_application, current_user.id, job, certain_only=False)
+    return {"match": match.as_dict() if match else None}
+
+
+@app.get("/applications/duplicates")
+async def duplicate_applications(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """The user's applications that are one job more than once, grouped, with the one to keep suggested."""
+    return {"groups": await asyncio.to_thread(tracker.duplicate_groups, current_user.id)}
+
+
+@app.post("/applications/merge")
+async def merge_applications(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Merge {drop: [ids]} into {keep: id}: one job tracked more than once."""
+    keep, drop = body.get("keep"), body.get("drop")
+    if not isinstance(keep, str) or not isinstance(drop, list) or not all(isinstance(d, str) for d in drop):
+        raise HTTPException(status_code=400, detail="Say which application to keep and which to merge into it.")
+    try:
+        row = await asyncio.to_thread(tracker.merge_applications, current_user.id, keep, drop)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Application not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"application": row}
+
+
+@app.post("/applications/duplicates/dismiss")
+async def not_duplicates(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """The user says these applications ({ids}) are different jobs: they aren't offered for merging again."""
+    ids = body.get("ids")
+    if not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(status_code=400, detail="Give the applications' ids.")
+    await asyncio.to_thread(tracker.dismiss_duplicates, current_user.id, ids)
+    return {"dismissed": True}
 
 
 # ── Applications made outside Windrush (see ad_match.py) ──────────────────────
@@ -532,7 +576,8 @@ async def job_applied_elsewhere(body: dict, current_user: Annotated[auth.User, D
     uid = current_user.id
     app_id = await asyncio.to_thread(tracker.add_application, uid, job, {}, "", {}, "", "Applied", source="you")
     if not app_id:
-        app_id = await asyncio.to_thread(tracker.find_application_id, uid, job["company"], job["title"])
+        app_id = await asyncio.to_thread(tracker.find_application_id, uid, job["company"], job["title"],
+                                         job.get("url") or "", str(job.get("job_id") or ""))
         row = app_id and await asyncio.to_thread(tracker.application_row, uid, app_id)
         if not row:
             raise HTTPException(status_code=409, detail="Couldn't track this application")
@@ -661,8 +706,11 @@ async def get_jobs(
         persona_text = f"Current user interest: {intent_str}. Specific focus: {intent_str}. {persona_text}"
     persona_vector = await semantic.get_embedding(persona_text, timeout=_FEED_EMBED_TIMEOUT_S)
 
-    status_map = tracker.get_user_application_statuses(current_user.id)
-    hidden = {key for key, status in status_map.items() if status in _HIDE_STATUSES}
+    # A job the user has applied to or discarded is left out however this listing spells it (see same_job); one
+    # they've saved is shown with its status.
+    tracked = await asyncio.to_thread(tracker.application_index, current_user.id)
+    dealt_with = await asyncio.to_thread(tracker.application_index, current_user.id, _HIDE_STATUSES)
+    hidden = lambda job: dealt_with.find(job, certain_only=True) is not None  # noqa: E731
     # Someone who needs a visa sponsored doesn't see jobs that rule them out unless they ask to.
     needs_sponsorship = (persona_data.get("core_info") or {}).get("require_sponsorship") is True
     if sponsorship not in jobs_db.SPONSORSHIP_FILTERS:
@@ -677,9 +725,9 @@ async def get_jobs(
         career_stage=career_stage(persona_data), needs_sponsorship=needs_sponsorship,
     )
     for job in jobs:
-        status = status_map.get(((job.get("company") or "").lower(), (job.get("title") or "").lower()))
-        if status:
-            job["tracker_status"] = status
+        match = tracked.find(job, certain_only=True)
+        if match:
+            job["tracker_status"] = match.application["status"]
         job["sponsorship_mark"] = marks.get(job["id"], "")
 
     # Page 1 also says how many match, what the sponsorship filter and the jobs already dealt with hide,
@@ -810,13 +858,20 @@ async def job_from_url(
             raise HTTPException(status_code=400, detail=str(exc))
         raise HTTPException(status_code=502, detail=f"Could not fetch that listing: {exc}")
 
-    # The same job already in the feed (a careers page showing a Greenhouse or Ashby job): its own copy, fully read.
-    stored = jobs_db.find_by_job_id(job.get("ats_job_id") or "")
+    # The same job already in the feed (a careers page showing a Greenhouse or Ashby job, an Adzuna copy, the same
+    # title at the same employer): its own copy, fully read, so it's one job wherever it was found.
+    stored = (jobs_db.find_by_job_id(job.get("ats_job_id") or "")
+              or await asyncio.to_thread(jobs_db.find_same, job))
     if stored:
         return {"job": stored}
-    level = seniority.infer_level(job.get("title", ""), job.get("description", ""))
-    # With no ad text, only the title's own rank says anything: "mid" would be a guess.
-    job["level"] = level if job.get("description") or level != "mid" else ""
+    if not (job.get("description") or "").strip():
+        # A page that shows its ad only once a browser has run it: the title alone can't be scored or tailored to, so
+        # the user pastes the ad, with what was read filled in.
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=422, content={
+            "detail": "Windrush could read this job's title but not the ad itself. Paste the ad's text below.",
+            "read": {k: job.get(k) or "" for k in ("title", "company", "location")}})
+    job["level"] = seniority.infer_level(job.get("title", ""), job.get("description", ""))
     job["tags"] = jobs_db._extract_tags(job)
     return {"job": job}
 

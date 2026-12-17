@@ -147,6 +147,56 @@ _BROWSER_HEADERS = {
 }
 
 
+_WORKABLE_JOB = re.compile(r"^/([A-Za-z0-9_-]+)/j/([A-Za-z0-9]{6,12})(?:/|$)")
+_ORACLE_JOB = re.compile(r"^/hcmUI/CandidateExperience/[A-Za-z_-]+/sites/([A-Za-z0-9_-]+)/(?:job|requisitions/preview)/(\d+)")
+
+
+async def posting_from_api(url: str) -> dict:
+    """
+    A Workable or Oracle Recruiting job read from the system's own API: {title, company, location, description,
+    job_id}. Their job pages are built by script in the browser, so the page itself holds the title and no ad. {} for
+    other links, or when the job can't be read. Only apply.workable.com and the link's own oraclecloud.com host are
+    called.
+    """
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    try:
+        async with http_client.async_client(timeout=12.0, headers={"Accept": "application/json"}) as client:
+            if host == "apply.workable.com" and (m := _WORKABLE_JOB.match(parsed.path)):
+                slug, code = m.group(1), m.group(2).upper()
+                r = await client.get(f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{code}")
+                if r.status_code != 200:
+                    return {}
+                data = r.json()
+                account = await client.get(f"https://apply.workable.com/api/v1/accounts/{slug}")
+                company = str((account.json() if account.status_code == 200 else {}).get("name") or "")
+                where = data.get("location") or {}
+                place = ", ".join(x for x in (where.get("city"), where.get("country")) if x)
+                setting = (data.get("workplace") or "").replace("_", "-") or ("remote" if data.get("remote") else "")
+                text = " ".join(data.get(k) or "" for k in ("description", "requirements", "benefits"))
+                return {"title": str(data.get("title") or "").strip(), "company": company.strip(),
+                        "location": _place_and_setting([place], setting),
+                        "description": _html_to_text(text)[:_DESC_MAX].strip(), "job_id": f"workable-{code}"}
+            if host.endswith(".oraclecloud.com") and (m := _ORACLE_JOB.match(parsed.path)):
+                site, posting = m.group(1), m.group(2)
+                finder = quote(f'ById;Id="{posting}",siteNumber={site}', safe=';=,"')
+                r = await client.get(f"{_ORACLE_API.format(host=host)}/recruitingCEJobRequisitionDetails"
+                                     f"?expand=all&onlyData=true&finder={finder}")
+                info = ((r.json().get("items") or [{}])[0]) if r.status_code == 200 else {}
+                if not info.get("Title"):
+                    return {}
+                text = " ".join(info.get(k) or "" for k in ("ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+                                                           "ExternalQualificationsStr"))
+                return {"title": str(info["Title"]).strip(), "company": dict(_ORACLE_BOARDS).get(f"{host}/{site}", ""),
+                        "location": _place_and_setting([info.get("PrimaryLocation") or ""], info.get("WorkplaceType") or ""),
+                        "description": _html_to_text(text)[:_DESC_MAX].strip(),
+                        "job_id": f"oracle-{host.split('.')[0]}-{posting}"}
+    except Exception as exc:
+        logger.debug("API read failed for %s: %s", url[:80], type(exc).__name__)
+    return {}
+
+
 async def _ats_full_description(url: str) -> str:
     """
     Pull a full JD from a known ATS's structured API by reverse-engineering the
@@ -154,6 +204,9 @@ async def _ats_full_description(url: str) -> str:
     scraping the (often JS-rendered) hosted board page.
     """
     from urllib.parse import urlparse
+    posted = await posting_from_api(url)
+    if posted.get("description"):
+        return posted["description"]
     parsed = urlparse(url)
     host = parsed.netloc.lower()
     path = parsed.path
@@ -480,7 +533,9 @@ async def scrape_job_from_url(url: str) -> dict:
     # Fail loudly (400) rather than as a generic "couldn't read" — UnsafeURLError is a ValueError.
     await net_guard.assert_public_url(url)
 
-    description = await fetch_full_description(url)
+    # Workable and Oracle pages hold only the title until a browser runs them: their own API has the job.
+    direct = await posting_from_api(url)
+    description = direct.get("description") or await fetch_full_description(url)
 
     raw_html = ""
     try:
@@ -499,6 +554,9 @@ async def scrape_job_from_url(url: str) -> dict:
     company = _jsonld_org_name(posting)
     location = _jsonld_location(posting)
     salary_min, salary_max = _jsonld_salary(posting)
+    if direct.get("title"):
+        title, company = direct["title"], direct["company"] or company
+        location = direct["location"] or location
     # A careers page that loads the job from Greenhouse or Ashby: read the job from there, not the empty frame.
     embedded = await embedded_job(url, raw_html) if not (title and description) else {}
     if embedded.get("title"):
@@ -554,7 +612,8 @@ async def scrape_job_from_url(url: str) -> dict:
         "salary_min": salary_min,
         "salary_max": salary_max,
         "source": "user-url",
-        "ats_job_id": embedded.get("job_id", ""),   # the application system's id, to find the feed's own copy
+        # the application system's id, to find the feed's own copy
+        "ats_job_id": embedded.get("job_id", "") or direct.get("job_id", ""),
     }
     job.update(exposure_fields(job["title"]))
     return job

@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from . import crypto
+from . import crypto, same_job
 
 logger = logging.getLogger("windrush.tracker")
 
@@ -179,6 +179,9 @@ def init_db(db_path: str = "") -> None:
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_job ON autopilot_runs(user_id, job_id)")
         con.execute(_CREATE_STATUS_HISTORY_TABLE)
         con.execute("CREATE INDEX IF NOT EXISTS idx_status_history_user ON status_history(user_id, changed_at)")
+        # Groups of applications the user said aren't one job (see duplicate_groups): ids_key is their sorted ids.
+        con.execute("CREATE TABLE IF NOT EXISTS duplicate_dismissals (user_id TEXT NOT NULL, ids_key TEXT NOT NULL, "
+                    "dismissed_at TEXT NOT NULL, PRIMARY KEY (user_id, ids_key))")
         # Migrations — safe to run on existing DBs
         for stmt in [
             "ALTER TABLE users ADD COLUMN persona TEXT DEFAULT '{}'",
@@ -470,12 +473,19 @@ def add_application(
 ) -> str | None:
     """
     Insert a new application row for a specific user.
-    Returns the new id, or None if this (company, job_title) already exists for this user.
+    Returns the new id, or None when the user already has an application for this job (see same_application:
+    the same posting, or the same title and employer however they're spelt); find_application_id gives its id.
     score_data: {composite_score, exposure_score, fit_score, skill_gaps, level_match}
     at: when it reached `status`, if that wasn't now (the date of the email that says so).
     """
     if status not in VALID_STATUSES:
         status = "Pending Review"
+    job = {**job, "title": _tidy(job.get("title")), "company": _tidy(job.get("company"))}
+    existing = same_application(user_id, job)
+    if existing:
+        logger.info("Tracker: user %s already has this job as %s (%s)", user_id, existing.application["id"],
+                    existing.kind)
+        return None
 
     app_id = uuid.uuid4().hex
     # Always close: a failed INSERT leaves its implicit transaction open, and an unclosed
@@ -574,15 +584,160 @@ def list_applications(user_id: str, status: str | None = None) -> list[dict]:
         return []
 
 
-def find_application_id(user_id: str, company: str, job_title: str) -> str | None:
-    """Id of this user's existing application for (company, title) — the dedup key — if any."""
+def find_application_id(user_id: str, company: str, job_title: str, url: str = "", job_id: str = "") -> str | None:
+    """Id of this user's existing application for this job, if any: the same (company, title), or otherwise one
+    same_application is certain of (given the job's link and source id too, the same posting)."""
     con = sqlite3.connect(_DB_PATH)
     row = con.execute(
         "SELECT id FROM applications WHERE user_id=? AND lower(company)=lower(?) AND lower(job_title)=lower(?)",
         (user_id, company or "", job_title or ""),
     ).fetchone()
     con.close()
-    return row[0] if row else None
+    if row:
+        return row[0]
+    match = same_application(user_id, {"company": company, "title": job_title, "url": url, "job_id": job_id})
+    return match.application["id"] if match else None
+
+
+def _tidy(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+_MATCH_COLUMNS = "id, company, job_title, job_url, job_id, status, date_applied, created_at, location"
+_SENT = ("Applied", "Responded", "Interview", "Offer", "Rejected")
+
+
+def _match_rows(user_id: str) -> list[dict]:
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute(f"SELECT {_MATCH_COLUMNS} FROM applications WHERE user_id=?", (user_id,))]
+    con.close()
+    return rows
+
+
+def application_index(user_id: str, statuses: set[str] | None = None) -> same_job.ApplicationIndex:
+    """The user's applications (those at `statuses`, default all) for asking whether a job is one of them."""
+    rows = _match_rows(user_id)
+    return same_job.ApplicationIndex([r for r in rows if statuses is None or r["status"] in statuses])
+
+
+def same_application(user_id: str, job: dict, *, certain_only: bool = True) -> same_job.Match | None:
+    """The user's application for this job ({company, title, url, job_id}), if they have one (see same_job); with
+    certain_only=False, also one that may be it (a similar title at the same employer)."""
+    return application_index(user_id).find(job, certain_only=certain_only)
+
+
+# ── Duplicate applications ────────────────────────────────────────────────────
+# Applications made before Windrush compared jobs this way (or tracked from emails naming the role differently) can
+# be one job twice. The user sees them grouped, picks the one to keep, and the others are merged into it.
+
+_WHY = {"same_posting": "Same posting link", "same_title": "Same employer and job title",
+        "same_role": "Same role, worded differently"}
+
+
+def _ids_key(ids) -> str:
+    return ",".join(sorted(ids))
+
+
+def _suggested_keep(group: list[dict]) -> str:
+    """The one to keep by default: sent rather than only saved, with its posting's link, then the first."""
+    return min(group, key=lambda a: (a["status"] not in _SENT, not a.get("job_url"), str(a.get("created_at"))))["id"]
+
+
+def duplicate_groups(user_id: str) -> list[dict]:
+    """The user's applications that are certainly one job, grouped, without groups they said aren't: [{key, why,
+    keep, applications}]."""
+    rows = _match_rows(user_id)
+    con = sqlite3.connect(_DB_PATH)
+    dismissed = {r[0] for r in con.execute("SELECT ids_key FROM duplicate_dismissals WHERE user_id=?", (user_id,))}
+    con.close()
+    index = same_job.ApplicationIndex(rows)
+    out = []
+    for group in same_job.duplicate_groups(rows):
+        key = _ids_key(a["id"] for a in group)
+        if key in dismissed:
+            continue
+        ids = {a["id"] for a in group}
+        kinds = {m.kind for a in group for m in index.matches(a, now=same_job._when(a))
+                 if m.application["id"] in ids and m.application["id"] != a["id"]}
+        why = next((_WHY[k] for k in same_job.CERTAIN if k in kinds), _WHY["same_role"])
+        out.append({"key": key, "why": why, "keep": _suggested_keep(group),
+                    "applications": [{k: a.get(k) for k in _MATCH_COLUMNS.split(", ")} for a in group]})
+    return out
+
+
+def dismiss_duplicates(user_id: str, ids: list[str]) -> None:
+    """The user says these applications aren't one job: their group isn't offered again."""
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.execute("INSERT OR REPLACE INTO duplicate_dismissals (user_id, ids_key, dismissed_at) VALUES (?,?,?)",
+                    (user_id, _ids_key(ids), _now()))
+    con.close()
+
+
+# Filled on the one kept from the others when it has none: what was written, scored or linked for the job.
+_MERGE_FILL = ("job_url", "location", "cover_letter", "tailored_cv", "cv_profile", "composite_score", "exposure_score",
+               "fit_score", "skill_gaps", "level_match", "questions", "ad_link", "ad_checked", "fit_checked")
+_EMPTY = (None, "", "[]", "{}")
+
+
+def merge_applications(user_id: str, keep_id: str, drop_ids: list[str]) -> dict:
+    """Merge `drop_ids` into `keep_id`, all the user's applications for one job (one of duplicate_groups): the kept
+    one takes their status history, emails, autopilot runs, test marks and notes, and whatever it lacks of their
+    documents, scores and link; its status becomes the latest step of the whole history (of the steps after
+    applying, when any of them was sent); it's dated from the first application. The others are deleted.
+    Raises LookupError when an id isn't the user's, ValueError when they aren't one job."""
+    drops = [d for d in dict.fromkeys(drop_ids or []) if d and d != keep_id]
+    if not drops:
+        raise ValueError("Choose the applications to merge into this one.")
+    ids = {keep_id, *drops}
+    together = next((g for g in same_job.duplicate_groups(_match_rows(user_id)) if ids <= {a["id"] for a in g}), None)
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    try:
+        marks = ",".join("?" * len(ids))
+        rows = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT * FROM applications WHERE user_id=? AND id IN ({marks})", (user_id, *ids))}
+        if len(rows) != len(ids):
+            raise LookupError("No such application")
+        if together is None:
+            raise ValueError("Those applications aren't the same job.")
+        keep = rows[keep_id]
+        others = sorted((rows[d] for d in drops), key=lambda r: r["created_at"])
+        updates: dict = {}
+        for column in _MERGE_FILL:
+            if keep.get(column) in _EMPTY:
+                value = next((o[column] for o in others if o.get(column) not in _EMPTY), None)
+                if value is not None:
+                    updates[column] = value
+        notes = [n for n in dict.fromkeys((r.get("notes") or "").strip() for r in (keep, *others)) if n]
+        if len(notes) > 1 or (notes and not (keep.get("notes") or "").strip()):
+            updates["notes"] = "\n\n".join(notes)
+        applied = [r["date_applied"] for r in (keep, *others) if r.get("date_applied")]
+        if applied:
+            updates["date_applied"] = min(applied)
+        with con:
+            dmarks = ",".join("?" * len(drops))
+            for table in ("status_history", "email_events", "autopilot_runs"):
+                con.execute(f"UPDATE {table} SET application_id=? WHERE user_id=? AND application_id IN ({dmarks})",
+                            (keep_id, user_id, *drops))
+            for drop in drops:
+                con.execute("UPDATE OR IGNORE assessment_marks SET key=? WHERE user_id=? AND key=?",
+                            (f"app:{keep_id}", user_id, f"app:{drop}"))
+                con.execute("DELETE FROM assessment_marks WHERE user_id=? AND key=?", (user_id, f"app:{drop}"))
+            steps = con.execute("SELECT status, changed_at FROM status_history WHERE user_id=? AND application_id=? "
+                                "ORDER BY changed_at, rowid", (user_id, keep_id)).fetchall()
+            sent = [s for s in steps if s["status"] in _SENT]
+            if sent or steps:
+                updates["status"] = (sent or steps)[-1]["status"]
+            con.execute(f"DELETE FROM applications WHERE user_id=? AND id IN ({dmarks})", (user_id, *drops))
+            if updates:
+                con.execute(f"UPDATE applications SET {', '.join(f'{c}=?' for c in updates)} WHERE id=? AND user_id=?",
+                            (*updates.values(), keep_id, user_id))
+        logger.info("Tracker: merged %d applications into %s for user %s", len(drops), keep_id, user_id)
+    finally:
+        con.close()
+    return application_row(user_id, keep_id)
 
 
 _BEFORE_APPLYING = ("Saved", "Evaluated", "Pending Review")

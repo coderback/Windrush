@@ -19,6 +19,7 @@ import {
 } from "@/lib/status";
 import type { Application } from "@/lib/types";
 import AdPicker from "@/components/AdPicker";
+import DuplicateApplications from "@/components/DuplicateApplications";
 
 type View = "board" | "table" | "flow";
 type Quick = "review" | "follow" | "quiet";
@@ -240,6 +241,7 @@ export default function ApplicationsPage() {
         </div>}
 
         {error && <Callout>{error}</Callout>}
+        {!apps.loading && <DuplicateApplications onChanged={() => { apps.reload().catch(() => {}); }} />}
 
         {apps.loading ? (
           <div className="grid gap-[10px] grid-cols-2 md:grid-cols-6">
