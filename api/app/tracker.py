@@ -186,6 +186,10 @@ def init_db(db_path: str = "") -> None:
                     "matched_skills TEXT, skill_gaps TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_key TEXT, "
                     "scored_at TEXT, "
                     "PRIMARY KEY (user_id, job_id))")
+        # The titles a collection also searches for each user, suggested from their profile (search_plan.py), and
+        # the version of the profile they were suggested for.
+        con.execute("CREATE TABLE IF NOT EXISTS search_titles (user_id TEXT PRIMARY KEY, profile_key TEXT NOT NULL, "
+                    "titles TEXT NOT NULL DEFAULT '[]', made_at TEXT)")
         # Groups of applications the user said aren't one job (see duplicate_groups): ids_key is their sorted ids.
         con.execute("CREATE TABLE IF NOT EXISTS duplicate_dismissals (user_id TEXT NOT NULL, ids_key TEXT NOT NULL, "
                     "dismissed_at TEXT NOT NULL, PRIMARY KEY (user_id, ids_key))")
@@ -389,11 +393,35 @@ def application_links() -> list[str]:
 
 
 def collection_targets() -> tuple[list[str], list[str]]:
-    """(target titles, preferred locations) of every user together, without repeats: what a scheduled
-    collection searches for."""
+    """(titles, preferred locations) of every user together, without repeats: what a scheduled collection
+    searches for. Every user's target titles come first, then the titles suggested from their profiles
+    (search_titles), so a cap on searches drops suggestions before targets."""
     prefs = _users_preferences()
-    return (_distinct_text(t for p in prefs for t in p.get("target_titles") or []),
+    con = sqlite3.connect(_DB_PATH)
+    suggested = [json.loads(raw or "[]") for (raw,) in con.execute(
+        "SELECT titles FROM search_titles WHERE user_id IN (SELECT id FROM users)").fetchall()]
+    con.close()
+    return (_distinct_text([*(t for p in prefs for t in p.get("target_titles") or []),
+                            *(t for titles in suggested for t in titles if isinstance(t, str))]),
             _distinct_text(l for p in prefs for l in p.get("preferred_locations") or []))
+
+
+def search_titles(user_id: str) -> dict | None:
+    """The titles suggested from this user's profile ({profile_key, titles, made_at}), or None."""
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute("SELECT profile_key, titles, made_at FROM search_titles WHERE user_id = ?", (user_id,)).fetchone()
+    con.close()
+    return None if row is None else {"profile_key": row[0], "titles": json.loads(row[1] or "[]"), "made_at": row[2]}
+
+
+def store_search_titles(user_id: str, profile_key: str, titles: list[str]) -> None:
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.execute("INSERT INTO search_titles (user_id, profile_key, titles, made_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET profile_key = excluded.profile_key, titles = excluded.titles, "
+                    "made_at = excluded.made_at",
+                    (user_id, profile_key, json.dumps(titles), datetime.now(timezone.utc).isoformat()))
+    con.close()
 
 
 def feed_locations() -> list[str] | None:
@@ -1223,6 +1251,9 @@ def _gmail_tables(con: sqlite3.Connection) -> None:
         minutes        INTEGER
     )""")
     # Added to existing databases here, since every use of these tables comes through this function
+    # (alerts_until: the time up to which job alert emails have been read for jobs, see job_alerts.py)
+    if "alerts_until" not in {row[1] for row in con.execute("PRAGMA table_info(gmail_accounts)")}:
+        con.execute("ALTER TABLE gmail_accounts ADD COLUMN alerts_until INTEGER")
     columns = {row[1] for row in con.execute("PRAGMA table_info(email_events)")}
     for column, definition in (("assessment", "TEXT NOT NULL DEFAULT ''"), ("deadline", "TEXT"), ("minutes", "INTEGER")):
         if column not in columns:
@@ -1316,7 +1347,7 @@ def gmail_users() -> list[str]:
 
 
 def update_gmail_account(user_id: str, **fields) -> None:
-    allowed = {"synced_until", "last_sync_at", "problem"}
+    allowed = {"synced_until", "last_sync_at", "problem", "alerts_until"}
     if set(fields) - allowed:
         raise ValueError(f"unknown gmail account fields: {sorted(set(fields) - allowed)}")
     con = _gmail_con()
