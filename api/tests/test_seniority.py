@@ -137,6 +137,17 @@ def test_title(title, expected):
     ("This is an entry-level role.", "junior"),
     ("No prior experience required — full training given.", "junior"),
     ("You will have 5+ years of experience building APIs.", "senior"),
+    # a figure with what the candidate has done instead of "experience"
+    ("5+ years writing production-grade backend code, with proficiency in Go.", "senior"),
+    ("You have 3+ years building and operating distributed systems.", "mid"),
+    ("2+ years working with Python and SQL.", "mid"),
+    ("You bring 5+ years in a backend engineering role.", "senior"),
+    ("3+ years of professional software development.", "mid"),
+    ("4 years of hands-on Kubernetes.", "mid"),
+    ("We have spent 10 years building the best payments platform.", "mid"),
+    ("Our engineers have 8 years writing trading systems.", "mid"),
+    ("Over the 2 years of the programme you will rotate across teams.", "mid"),
+    ("A 3 year programme of professional qualifications.", "mid"),
     ("Minimum of 7 years commercial experience.", "senior"),
     ("2-4 years' experience with Python.", "mid"),
     ("1 year of experience with SQL preferred.", "junior"),
@@ -385,6 +396,32 @@ def test_full_description_reclassifies(db, ollama):
     assert jobs_db.get_job(row_id)["level"] == "senior"
 
 
+def test_the_years_asked_are_kept_before_the_model_reads_the_ad(db, ollama):
+    jobs_db.add_jobs([make_job(3, title="Software Engineer", description="5+ years writing production backend code."),
+                      make_job(4, title="Data Engineer", description="1+ year of experience with SQL."),
+                      make_job(5, title="ML Engineer", description="Join our team.")])
+    years = {j["title"]: j["years_min"] for j in jobs_db.get_jobs(limit=10)[0]}
+    assert years == {"Software Engineer": 5, "Data Engineer": 1, "ML Engineer": None}
+    assert {j["title"] for j in jobs_db.get_jobs(max_years=2, limit=10)[0]} == {"Data Engineer", "ML Engineer"}
+
+
+def test_jobs_the_model_hasnt_read_get_the_regex_years_once(db, ollama, tmp_path):
+    path = str(tmp_path / "older.db")
+    jobs_db.init_db(path)
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA user_version = 2")
+    for row_id, version, years in (("a", None, None), ("b", 1, 2)):   # two employers: one job each
+        con.execute("INSERT INTO jobs (id, job_id, title, company, normalized_company, location, description, level, "
+                    "years_min, attributes_version, source, created_at) VALUES (?, ?, 'Software Engineer', ?, ?, "
+                    "'London', '5+ years building distributed systems.', 'mid', ?, ?, 'ats', '2026-01-01')",
+                    (row_id, row_id, row_id, row_id, years, version))
+    con.commit()
+    con.close()
+    jobs_db.init_db(path)
+    rows = dict(((i, (l, y)) for i, l, y in sqlite3.connect(path).execute("SELECT id, level, years_min FROM jobs")))
+    assert rows == {"a": ("senior", 5), "b": ("mid", 2)}       # the model's reading stays
+
+
 def test_existing_rows_are_reclassified_once(db, ollama, tmp_path):
     path = str(tmp_path / "old_jobs.db")
     jobs_db.init_db(path)
@@ -401,3 +438,29 @@ def test_existing_rows_are_reclassified_once(db, ollama, tmp_path):
     con = sqlite3.connect(path)
     assert con.execute("SELECT level FROM jobs WHERE id='a'").fetchone()[0] == "mid"
     assert con.execute("PRAGMA user_version").fetchone()[0] >= 1      # recorded, so it runs once
+
+
+@pytest.mark.parametrize("title, step", [
+    ("Software Engineer II", 2), ("Software Engineer III - AI Engineering", 3), ("Data Scientist 3", 3),
+    ("Engineer (II)", 2), ("Software Engineer I, Early Career", 1), ("Backend Engineer IV", 4),
+    ("Software Engineer 2027", None), ("Machine Learning Engineer (L3)", None), ("AI Engineer", None),
+    ("Software Engineer, Identity Engineering, Associate", None), ("Associate, Full-Stack Engineer II", 2),
+])
+def test_title_step(title, step):
+    assert seniority.title_step(title) == step
+
+
+def test_for_an_early_career_profile_a_mid_role_ranks_by_how_far_it_reaches(db, ollama):
+    ad = "Join our platform team."
+    jobs_db.add_jobs([
+        make_job(10, title="Software Engineer III", company="A", description=ad, level="mid"),
+        make_job(11, title="Software Engineer II", company="B", description=ad, level="mid"),
+        make_job(12, title="Software Engineer", company="C", description="1+ year of experience with Go.", level="mid"),
+        make_job(13, title="Software Engineer", company="D", description="3+ years of experience with Go.", level="mid"),
+    ])
+    rank = {j["company"]: jobs_db._mid_step(j) for j in jobs_db.get_jobs(limit=10)[0]}
+    assert rank == {"A": jobs_db._MID_STEP_UP, "B": 0.0, "C": jobs_db._MID_WITHIN_REACH, "D": jobs_db._MID_STEP_UP}
+    ctx = lambda stage: jobs_db._RankContext([], stage, False, {})
+    job = {"level": "mid", "title": "Software Engineer III", "years_min": None}
+    assert jobs_db._boost(job, ctx("junior")) == jobs_db._MID_STEP_UP
+    assert jobs_db._boost(job, ctx("experienced")) == 0.0
