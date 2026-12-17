@@ -11,6 +11,7 @@ the job ad. Deterministic, no model calls, so it can run on every edit:
 """
 from __future__ import annotations
 
+import io
 import logging
 import re
 
@@ -293,6 +294,29 @@ def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
 
 
+def _spaced(text: str) -> str:
+    # Lower case with each run of spaces and line breaks made one space: a word split by a stray space doesn't match.
+    return re.sub(r"\s+", " ", (text or "").lower()).strip()
+
+
+def _has_word(text: str, word: str) -> bool:
+    # Whole word, so "aws" isn't found inside "laws" or "java" inside "javascript".
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
+
+
+def _simple_read(pdf: bytes) -> str | None:
+    """The PDF's text as pypdf reads it (it inserts a space wherever letters sit apart), or None without pypdf."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None
+    try:
+        return _spaced("\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf)).pages))
+    except Exception:
+        logger.exception("Simple PDF read-back failed")
+        return None
+
+
 def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict | None:
     """Render the document to a PDF and read it back as plain text, as an ATS would.
     None where the PDF renderer isn't available."""
@@ -305,7 +329,8 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
     html = doc_render.render_html(doc_type, doc, template_id)
     document = weasy(string=html, base_url=doc_render._TEMPLATES_DIR).render()
     pages = len(document.pages)
-    text = extract_text(document.write_pdf())
+    pdf = document.write_pdf()
+    text = extract_text(pdf)
     flat = _squash(text)
     checks: list[dict] = []
 
@@ -343,6 +368,13 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
     skills = [s for g in data["skills"] for s in g["items"]]
     lost = [s for s in skills if _squash(s) and _squash(s) not in flat]
     add("Every skill reads back", not lost, f"{len(skills)} skills" if not lost else f"Not found: {', '.join(lost[:6])}")
+    # The read above is forgiving: it ignores spaces, so "A WS" passes for AWS. Many ATSs parse PDFs more simply,
+    # and an ATS keyword search wants the word whole, so read the PDF again the way a simple parser does.
+    simple = _simple_read(pdf)
+    if simple is not None:
+        split = [s for s in skills if _spaced(s) and not _has_word(simple, _spaced(s))]
+        add("Skills read back whole", not split,
+            "Read back whole by a simple PDF parser" if not split else f"Split or lost: {', '.join(split[:6])}")
     roles = data["experience"]
     undated = [r["title"] for r in roles if r.get("dates") and _squash(r["dates"]) not in flat]
     add("Role dates read back", not undated, f"{len(roles)} roles" if not undated else f"Missing dates: {', '.join(undated)}")
