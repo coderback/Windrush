@@ -22,7 +22,7 @@ from typing import AsyncGenerator, Awaitable, Callable
 
 from pydantic import BaseModel, Field
 
-from . import azure_config, form_widgets
+from . import azure_config, form_widgets, shared_browser
 
 # browser-use's product telemetry (PostHog) and cloud sync are ON unless these say otherwise: every
 # run would send the task prompt (the applicant's personal data), action history, visited URLs and
@@ -114,6 +114,8 @@ def _show_typed_values() -> None:
 
 if BROWSER_USE_AVAILABLE:
     _show_typed_values()
+    shared_browser.install_upload_fix()
+    shared_browser.install_quiet_blank_tabs()
 
 
 # ── Keeping the job-site password out of the logs ───────────────────────────
@@ -265,6 +267,44 @@ async def _screenshot_b64(browser_session) -> str:
 
 def _has_page(browser_session) -> bool:
     return bool(getattr(browser_session, "agent_focus_target_id", None))
+
+
+def _devtools_http(cdp: str, path: str) -> bytes:
+    import urllib.request
+    with urllib.request.urlopen(cdp.rstrip("/") + path, timeout=5) as resp:
+        return resp.read()
+
+
+def _page_targets(cdp: str) -> set[str]:
+    """Ids of the tabs open in the browser at `cdp` (its DevTools HTTP list); empty when it can't be read."""
+    try:
+        return {t["id"] for t in json.loads(_devtools_http(cdp, "/json/list")) if t.get("type") == "page"}
+    except Exception as exc:
+        logger.debug("couldn't list the shared browser's tabs: %s", exc)
+        return set()
+
+
+async def _close_agent_tabs(browser_session, cdp: str, before: set[str], seen: set[str],
+                            keep: str | None = None) -> None:
+    """
+    In the shared browser, close the tabs the agent worked in (`seen`, and the one it is on) and any window they
+    opened (a sign-in popup), never a tab that was open before the run: those are the user's. `keep` is the tab
+    with a filled form still waiting for the user: it stays open for them to check and send. Closed over the
+    DevTools HTTP endpoint, which still works when the run's CDP connection has already gone.
+    """
+    mine = ({*seen, browser_session.agent_focus_target_id} - before) - {None}
+    try:
+        targets = (await browser_session.cdp_client.send.Target.getTargets())["targetInfos"]
+        for t in targets:
+            if t.get("type") == "page" and t.get("openerId") in mine and t["targetId"] not in before:
+                mine.add(t["targetId"])
+    except Exception as exc:
+        logger.debug("couldn't look for windows the agent opened: %s", exc)
+    for target_id in mine - {keep}:
+        try:
+            await asyncio.to_thread(_devtools_http, cdp, f"/json/close/{target_id}")
+        except Exception as exc:
+            logger.debug("couldn't close the agent's tab: %s", exc)
 
 
 def _redact(text: str, secret: str) -> str:
@@ -473,7 +513,8 @@ async def _interactive_session(
                 yield {"action": "Marked as submitted by you", "screenshot": None, "blocked": False,
                        "reason": None, "done": True, "submitted": True}
             else:
-                yield {"action": "Cancelled by user", "screenshot": None, "blocked": False, "reason": None, "done": True}
+                yield {"action": "Cancelled by user", "screenshot": None, "blocked": False, "reason": None, "done": True,
+                       "cancelled": True}
             return
 
         # What the user types can be a password (e.g. a login the agent handed over): it is never
@@ -629,7 +670,31 @@ _SUBMIT_TASK = (
 )
 
 
+# Where the agent must not go in the SHARED browser, which holds the user's own sign-ins: their inbox
+# (a code or a reset link in it would let a prompt-injected page take an account), and LinkedIn, whose
+# terms ban AI agents that act on the site; the user applies there by hand.
+_SHARED_PROHIBITED_HOSTS = [
+    f"http*://{h}" for h in (
+        "mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+        "mail.yahoo.com", "mail.proton.me", "*.icloud.com",
+        "linkedin.com", "*.linkedin.com",
+    )
+]
+
+
 def _browser_profile() -> "BrowserProfile":
+    attach = shared_browser.cdp_url()
+    if attach:
+        # The user's own visible browser: no launch flags (nothing to hide), no viewport override (it would
+        # resize the user's window), and keep_alive so that ending a run never closes it.
+        return BrowserProfile(
+            cdp_url=attach,
+            headless=False,
+            keep_alive=True,
+            block_ip_addresses=_BLOCK_IP_ADDRESSES,
+            prohibited_domains=_PROHIBITED_HOSTS + _SHARED_PROHIBITED_HOSTS,
+            enable_default_extensions=False,
+        )
     return BrowserProfile(
         headless=True,
         keep_alive=True,  # keep the browser after agent.run() for review / takeover / submit
@@ -648,6 +713,16 @@ def _browser_profile() -> "BrowserProfile":
             "--js-flags=--max-old-space-size=512",
         ],
     )
+
+
+def _browser_session() -> "BrowserSession":
+    """A session on _browser_profile(). An attached browser's address goes to the session itself too: browser-use
+    takes a session given none as one it launched (is_local), which uploads by a path the shared browser can't open
+    and, when stopped, forgets the address."""
+    cdp = shared_browser.cdp_url()
+    if cdp:
+        return BrowserSession(browser_profile=_browser_profile(), cdp_url=cdp, is_local=False)
+    return BrowserSession(browser_profile=_browser_profile())
 
 
 def _credential_scope(job_url: str) -> str | None:
@@ -1848,7 +1923,9 @@ async def apply_with_browser(
         notes (str, only on the first review event: the agent's summary, "Needs your input" first),
         questions (list, only on the first review event: each question answer_questions answered,
                    with its answer and source) }
-    The browser is always killed on exit — including when the client disconnects mid-run.
+    The browser is always killed on exit — including when the client disconnects mid-run — unless it is the
+    user's shared browser (shared_browser.cdp_url()): then only the agent's own tabs are closed, and the filled
+    form stays open for the user unless it was sent or they cancelled it.
     """
     if not BROWSER_USE_AVAILABLE:
         yield {
@@ -1860,11 +1937,19 @@ async def apply_with_browser(
     yield {"action": "Browser agent starting…", "screenshot": None, "blocked": False, "reason": None, "done": False}
 
     llm = _make_browser_llm()
-    browser_session = BrowserSession(browser_profile=_browser_profile())
+    shared_cdp = shared_browser.cdp_url()   # the user's own browser, when the agent works in it
+    shared = bool(shared_cdp)
+    # The user's tabs, left alone when the run ends (see _close_agent_tabs).
+    users_tabs = await asyncio.to_thread(_page_targets, shared_cdp) if shared else set()
+    agent_tabs: set[str] = set()   # every tab the agent has worked in
+    form_tab: str | None = None    # the filled form, left open in the shared browser for the user to check and send
+    browser_session = _browser_session()
 
     step_queue: asyncio.Queue = asyncio.Queue()
 
     async def on_step(browser_state, agent_output, step_number):
+        if shared and browser_session.agent_focus_target_id:
+            agent_tabs.add(browser_session.agent_focus_target_id)
         screenshot = getattr(browser_state, "screenshot", None)  # base64; None when use_vision=False
         if frame_queue is not None and screenshot:
             _push_frame(frame_queue, screenshot)
@@ -1890,6 +1975,19 @@ async def apply_with_browser(
     tool_tried: dict[str, str] = {}  # label → the value fill_fields was given for it
     _register_secret(job_password)  # masked in logs until the finally below
     try:
+        if shared:
+            # A tab of its own, in focus before the agent starts: browser-use otherwise starts in the first open
+            # tab, which is the user's. start() connects once; agent.run() finds it connected.
+            try:
+                agent_tab = await asyncio.to_thread(shared_browser.open_tab, shared_cdp)
+                agent_tabs.add(agent_tab)
+                await browser_session.start()
+                await browser_session.get_or_create_cdp_session(agent_tab, focus=True)
+            except Exception as exc:
+                logger.warning("couldn't open a tab in the shared browser: %s", exc)
+                yield {"action": "Couldn't open a tab in your browser — is the Windrush browser open?",
+                       "screenshot": None, "blocked": False, "reason": None, "done": True}
+                return
         # Named copies for the upload, removed in the finally below.
         upload_dir = tempfile.mkdtemp(prefix="windrush-apply-")
         cv_upload = _named_copy(cv_path, upload_dir, upload_name(cv_profile, "CV"))
@@ -1992,6 +2090,8 @@ async def apply_with_browser(
                                                 os.path.basename(cv_upload) if cv_upload else "")}
             async for step in _finish_unattended(decide, filled, browser_session, llm, sensitive_data, job_password,
                                                  ask_code):
+                if step.get("done") and not step.get("submitted"):
+                    form_tab = browser_session.agent_focus_target_id if shared else None
                 yield step
             return
 
@@ -2034,11 +2134,15 @@ async def apply_with_browser(
             intro = "The agent couldn't finish the form" + see_notes
             reason = "Take over by clicking/typing, then 'submit' (or 'done' if you submitted it), or 'skip'."
 
+        # Waiting on the user from here: if the app goes away first, the form stays for them in their browser.
+        form_tab = browser_session.agent_focus_target_id if shared else None
         async for step in _interactive_session(
             browser_session, instruction_queue, intro, reason,
             on_submit=lambda: _submit_with_agent(llm, browser_session, sensitive_data, job_password),
             notes=notes, questions=questions, on_answers=put_answers_on_form,
         ):
+            if step.get("submitted") or step.get("cancelled"):
+                form_tab = None
             yield step
             if step.get("done"):
                 return
@@ -2053,9 +2157,15 @@ async def apply_with_browser(
                 except BaseException:
                     pass
         try:
-            await browser_session.kill()
+            if shared:
+                # The user's browser: close the agent's own tabs (bar a form left for the user) and let go, never
+                # the browser.
+                await _close_agent_tabs(browser_session, shared_cdp, users_tabs, agent_tabs, keep=form_tab)
+                await browser_session.stop()
+            else:
+                await browser_session.kill()
         except Exception as exc:
-            logger.debug("browser kill failed: %s", exc)
+            logger.debug("browser teardown failed: %s", exc)
         finally:
             _unregister_secret(job_password)
             if upload_dir:
