@@ -827,6 +827,23 @@ def in_locations(job_location: str, locations: list[str]) -> bool:
     return any(matches(loc) for _, _, matches in map(_location_matcher, wanted))
 
 
+_UK_NAMES = frozenset({"uk", "united kingdom", "great britain", "gb", "england", "scotland", "wales",
+                       "northern ireland"})
+
+
+def names_place(name: str, locations: list[str]) -> bool:
+    """Whether a place a board offers as a filter ("London", "United Kingdom", "London - Canary Wharf") is one of
+    `locations` or holds one (the UK holds every UK place). Not remote: a board's "Remote" may be anywhere."""
+    name = " ".join((name or "").lower().split())
+    wanted = [l for l in locations or [] if l and l.strip() and l.strip().lower() != "remote"]
+    if not name or not wanted:
+        return False
+    if any(matches(name) for _, _, matches in map(_location_matcher, wanted)):
+        return True
+    in_uk = _location_matcher("uk")[2]
+    return name in _UK_NAMES and any(in_uk(l.lower()) for l in wanted)
+
+
 def _parse_tags(tags: list[str]) -> tuple[list[str], list[str], list[str]]:
     roles, domains, text = [], [], []
     for t in tags or []:
