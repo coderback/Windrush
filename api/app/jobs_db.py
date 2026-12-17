@@ -147,7 +147,9 @@ def init_db(db_path: str = "") -> None:
         except sqlite3.OperationalError: pass
         for column in ("sponsorship TEXT", "sponsorship_evidence TEXT", "clearance TEXT", "sponsor_key TEXT",
                        "years_min INTEGER", "degree TEXT", "attributes_version INTEGER", "attributes_tries INTEGER",
-                       "skills TEXT", "skills_version INTEGER", "skills_tries INTEGER"):
+                       "skills TEXT", "skills_version INTEGER", "skills_tries INTEGER",
+                       # Another row of the same job (see mark_duplicates): kept, but out of the feed.
+                       "duplicate_of TEXT"):
             try: con.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
             except sqlite3.OperationalError: pass
         con.execute(_CREATE_SPONSORS_TABLE)
@@ -897,7 +899,7 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
     groups = [g for term in text_terms for g in (search_groups(term) or [(term,)])] + search_groups(query)
     groups = list(dict.fromkeys(groups))
 
-    where = ["(expires_at IS NULL OR expires_at > ?)"]
+    where = ["(expires_at IS NULL OR expires_at > ?)", "duplicate_of IS NULL"]
     params: list = [_now()]
 
     if level:
@@ -990,7 +992,8 @@ def find_by_job_id(job_id: str) -> dict | None:
     if not _DB_PATH:
         init_db()
     con = sqlite3.connect(_DB_PATH)
-    row = con.execute("SELECT id FROM jobs WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1", (job_id,)).fetchone()
+    row = con.execute("SELECT coalesce(duplicate_of, id) FROM jobs WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1",
+                      (job_id,)).fetchone()
     con.close()
     return get_job(row[0]) if row else None
 
@@ -1101,7 +1104,7 @@ def jobs_needing_attributes(limit: int, locations: list[str] | None = None) -> l
     the head of the queue."""
     if not _DB_PATH:
         init_db()
-    where = "coalesce(attributes_version, 0) < ? AND coalesce(attributes_tries, 0) < ?"
+    where = "coalesce(attributes_version, 0) < ? AND coalesce(attributes_tries, 0) < ? AND duplicate_of IS NULL"
     params: list = [ATTRIBUTES_VERSION, _MAX_ATTRIBUTE_TRIES]
     if locations is not None:
         loc_sql, loc_params, _, _ = _locations_clause(locations)
@@ -1147,7 +1150,7 @@ SKILLS_MIN_AD_CHARS = 600
 def _skills_queue(version: int, locations: list[str] | None) -> tuple[str, list]:
     """The WHERE clause and its parameters for ads the skill reader still has to read (see jobs_needing_skills)."""
     where = ("coalesce(skills_version, 0) < ? AND coalesce(skills_tries, 0) < ? "
-             "AND length(coalesce(description, '')) >= ?")
+             "AND length(coalesce(description, '')) >= ? AND duplicate_of IS NULL")
     params: list = [version, _MAX_SKILL_TRIES, SKILLS_MIN_AD_CHARS]
     if locations is not None:
         loc_sql, loc_params, _, _ = _locations_clause(locations)
@@ -1238,7 +1241,7 @@ def find_by_url(url: str) -> dict | None:
     if "/" not in key or len(last) < 3:
         return None
     con = sqlite3.connect(_DB_PATH)
-    rows = con.execute("SELECT id, url FROM jobs WHERE lower(url) LIKE ? ORDER BY updated_at DESC",
+    rows = con.execute("SELECT coalesce(duplicate_of, id), url FROM jobs WHERE lower(url) LIKE ? ORDER BY updated_at DESC",
                        (f"%{last}%",)).fetchall()
     con.close()
     hit = next((row_id for row_id, stored in rows if _link_key(stored) == key), None)
@@ -1261,27 +1264,109 @@ def find_same(job: dict) -> dict | None:
         if len(posting_id) >= 4:
             rows += [dict(r) for r in con.execute(
                 "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
-                "WHERE url LIKE ? ESCAPE '\\' OR job_id LIKE ? ESCAPE '\\'",
+                "WHERE (url LIKE ? ESCAPE '\\' OR job_id LIKE ? ESCAPE '\\') AND duplicate_of IS NULL",
                 (_like(posting_id), _like(posting_id)))]
     if words:
         rows += [dict(r) for r in con.execute(
             "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
-            "WHERE normalized_company LIKE ? ESCAPE '\\'", (_like(words[0]),))]
+            "WHERE normalized_company LIKE ? ESCAPE '\\' AND duplicate_of IS NULL", (_like(words[0]),))]
     con.close()
-    place = (job.get("location") or "").strip().lower()
     now = _now()
     best = None
     for row in {r["id"]: r for r in rows}.values():
-        kind = same_job.compare(job, row)
-        if kind not in same_job.CERTAIN:
-            continue
-        if kind != "same_posting" and place and (row.get("location") or "").strip().lower() not in ("", place):
+        kind = same_job.same_listing(job, row)
+        if not kind:
             continue
         rank = (kind == "same_posting", not row.get("expires_at") or row["expires_at"] > now,
                 str(row.get("updated_at") or ""))
         if best is None or rank > best[0]:
             best = (rank, row["id"])
     return get_job(best[1]) if best else None
+
+
+# ── One job stored more than once ─────────────────────────────────────────────
+
+_MARK_COLUMNS = ("id, job_id, title, company, location, url, expires_at, created_at, duplicate_of, "
+                 "length(coalesce(description, '')) AS text_chars")
+
+
+def _kept_first(row: dict, now: str) -> tuple:
+    """Which row of one job the feed shows (the least): an open one, then one naming its employer and its place, with
+    the ad's text, then the first stored (so the kept row, and the marks and links on it, stay put from run to run)."""
+    from . import same_job
+    towns, lands = same_job._place_words(row.get("location") or "")
+    return (bool(row.get("expires_at")) and row["expires_at"] <= now,
+            not same_job.employer_key(row.get("company") or ""), not (towns or lands),
+            (row.get("text_chars") or 0) < 200, row.get("created_at") or "", row["id"])
+
+
+def duplicate_marks(rows: list[dict], now: str = "") -> dict[str, str | None]:
+    """{row id: the id of the row kept for its job, or None for a kept or one-off row} over stored rows
+    (_MARK_COLUMNS): each set of rows of one job (same_job.same_listing) keeps one (_kept_first)."""
+    from . import same_job
+    now = now or _now()
+    # Rows that may be one job: one posting, or one employer (by its name's first word).
+    buckets: dict[str, list[dict]] = {}
+    for r in rows:
+        key = same_job.posting_key(r.get("url") or "", r.get("job_id") or "")
+        if key:
+            buckets.setdefault(key, []).append(r)
+        first = same_job.employer_key(r.get("company") or "").split()[:1]
+        if first:
+            buckets.setdefault(f"employer:{first[0]}", []).append(r)
+    byid = {r["id"]: r for r in rows}
+    kinds: dict[tuple, str] = {}
+
+    def kind(x: str, y: str) -> str:
+        pair = (x, y) if x < y else (y, x)
+        if pair not in kinds:
+            kinds[pair] = same_job.same_listing(byid[x], byid[y]) or ""
+        return kinds[pair]
+
+    for group in buckets.values():
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if a["id"] != b["id"]:
+                    kind(a["id"], b["id"])
+    # Join two sets of rows only when every row of one is the same job as every row of the other, the surest
+    # links first: "Software Engineer" with no place mustn't join the London and the New York one into one job.
+    order = {"same_posting": 0, "same_title": 1, "same_role": 2}
+    member = {r["id"]: [r["id"]] for r in rows}
+    for x, y in sorted((p for p, k in kinds.items() if k), key=lambda p: order[kinds[p]]):
+        a, b = member[x], member[y]
+        if a is b or not all(kind(i, j) for i in a for j in b):
+            continue
+        a.extend(b)
+        for i in b:
+            member[i] = a
+    groups = {id(m): [byid[x] for x in m] for m in member.values()}.values()
+    marks: dict[str, str | None] = {}
+    for group in groups:
+        kept = min(group, key=lambda r: _kept_first(r, now))["id"]
+        for r in group:
+            marks[r["id"]] = kept if r["id"] != kept else None
+    return marks
+
+
+def mark_duplicates() -> int:
+    """Mark each job stored more than once (one posting under two employer spellings, the same title at one employer
+    and place: see duplicate_marks) so only one row of it is in the feed, autopilot and the readers; the others keep
+    their rows (job pages, marks and applications point at them) with duplicate_of set to the kept one. Rows are
+    compared afresh each time, so a change of rule undoes its own marks. Returns how many rows are marked.
+    Blocking: call via asyncio.to_thread() from async code."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute(f"SELECT {_MARK_COLUMNS} FROM jobs")]
+    marks = duplicate_marks(rows)
+    was = {r["id"]: r.get("duplicate_of") for r in rows}
+    changed = [(mark, row_id) for row_id, mark in marks.items() if mark != was[row_id]]
+    if changed:
+        with con:
+            con.executemany("UPDATE jobs SET duplicate_of = ? WHERE id = ?", changed)
+    con.close()
+    return sum(1 for mark in marks.values() if mark)
 
 
 def ads_at_company(company: str) -> list[dict]:
@@ -1296,6 +1381,7 @@ def ads_at_company(company: str) -> list[dict]:
     con.row_factory = sqlite3.Row
     rows = con.execute("SELECT id, job_id, title, company, location, url, level, created_at, "
                        "length(coalesce(description, '')) AS text_chars FROM jobs WHERE normalized_company = ? "
+                       "AND duplicate_of IS NULL "
                        "ORDER BY created_at DESC", (key,)).fetchall()
     con.close()
     return [dict(r) for r in rows]

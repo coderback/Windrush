@@ -73,6 +73,13 @@ def test_same_employer(a, b, same):
     ("Software Engineer - ID111", "Software Engineer - ID222", None),                           # another advert
     ("Graduate Quant Developer", "Junior Quant Developer", None),
     ("Role not stated", "Role not stated", None),                                                # nothing to compare
+    ("Software Engineer L3", "Software Engineer (L3)", "same_title"),
+    ("Machine Learning Engineer 2", "Machine Learning Engineer 4", None),                       # another level
+    ("Data Engineer II", "Data Engineer", None),
+    ("Software Engineer (L3) Remote - US Posted 2 days ago", "Software Engineer (L3) Remote - US Posted 3 days ago",
+     "same_role"),                                                                               # not a level
+    ("Graduate STEM Developer (January 2027)", "Graduate STEM Developer (Summer 2027)", None),   # another intake
+    ("Graduate AI Engineer (UK)", "Graduate AI Engineer (United Kingdom)", "same_role"),
 ])
 def test_titles(a, b, kind):
     assert same_job.compare({"company": "Acme", "title": a}, {"company": "Acme", "title": b}) == kind
@@ -237,6 +244,65 @@ def test_a_pasted_link_finds_the_feeds_copy(db):
     assert by_posting["title"] == "Python Developer"
     assert by_title["company"] == "Aries Global"
     assert elsewhere is None
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("United Kingdom", "UK", True),
+    ("London, UK", "London", True),
+    ("London, England", "London, United Kingdom", True),
+    ("Cambridge", "UK", True),                     # a town, and a country that may hold it
+    ("See listing", "Paris", True),                # says nowhere: could be anywhere
+    ("London, UK", "Manchester, UK", False),
+    ("Remote - US", "Remote - UK", False),
+    ("Remote - Estonia", "Remote - Ireland", False),
+    ("United Kingdom", "United States", False),
+])
+def test_same_place(a, b, same):
+    assert same_job.same_place(a, b) is same
+
+
+def _feed_titles(client):
+    return sorted((j["title"], j["location"]) for j in client.get("/jobs").json()["jobs"])
+
+
+def test_one_job_stored_twice_is_shown_once(client, user, ollama):
+    jobs_db.add_jobs([make_job("gh-1", "Graduate Software Engineer", "Graphcore", location="Bristol, UK"),
+                      make_job("l1-1", "Graduate Software Engineer", "Graphcore Early Careers", location="Bristol"),
+                      make_job("gh-2", "Graduate Software Engineer", "Graphcore", location="Cambridge, UK"),
+                      make_job("gh-3", "Software Engineer (L2)", "Twilio", location="Remote - US"),
+                      make_job("gh-4", "Software Engineer (L3)", "Twilio", location="Remote - US")])
+    assert jobs_db.mark_duplicates() == 1
+    feed = _feed_titles(client)
+    assert [t for t, _ in feed] == ["Graduate Software Engineer"] * 2 + ["Software Engineer (L2)", "Software Engineer (L3)"]
+    assert sorted(place.split(",")[0] for _, place in feed[:2]) == ["Bristol", "Cambridge"]
+    # Both rows' own links lead to the one kept.
+    assert jobs_db.find_by_job_id("l1-1")["id"] == jobs_db.find_by_job_id("gh-1")["id"]
+
+
+def test_rows_join_only_when_all_are_one_job(db):
+    """A row saying nowhere matches the London and the New York one; it mustn't make them one job."""
+    jobs_db.add_jobs([make_job("a", "Software Engineer", "Jane Street", location="London, UK"),
+                      make_job("b", "Software Engineer", "Jane Street", location=""),
+                      make_job("c", "Software Engineer", "Jane Street", location="New York, NY"),
+                      make_job("d", "Software Engineer, New York", "Jane Street", location="")])
+    jobs_db.mark_duplicates()
+    con = sqlite3.connect(jobs_db._DB_PATH)
+    marks = dict(con.execute("SELECT job_id, (SELECT job_id FROM jobs k WHERE k.id = j.duplicate_of) FROM jobs j"))
+    con.close()
+    assert marks["a"] is None and marks["c"] is None          # two offices, two jobs
+    assert marks["d"] == "c"                                    # the title says where
+    assert marks["b"] in ("a", "c")                             # one or the other, not both
+
+
+def test_a_mark_is_undone_when_the_rows_differ(db):
+    jobs_db.add_jobs([make_job("a", "Data Engineer", "Acme", location="Leeds"),
+                      make_job("b", "Data Engineer", "Acme", location="Leeds, UK")])
+    assert jobs_db.mark_duplicates() == 1
+    con = sqlite3.connect(jobs_db._DB_PATH)
+    with con:
+        con.execute("UPDATE jobs SET title = 'Data Engineer II' WHERE job_id = 'b'")
+    con.close()
+    assert jobs_db.mark_duplicates() == 0
 
 
 def test_autopilot_holds_a_job_that_may_have_been_applied_to(user):

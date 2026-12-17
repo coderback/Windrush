@@ -147,21 +147,30 @@ _PHRASES = [(re.compile(p, re.I), r) for p, r in (
     (r"\bquantitative\b", "quant"), (r"\bgrads?\b", "graduate"), (r"\bjr\b\.?", "junior"), (r"\bsr\b\.?", "senior"),
     (r"\bdev\b", "developer"), (r"\bengineering\b", "engineer"), (r"\bdata[\s-]+science\b", "data scientist"),
     (r"\bentry[\s-]+level\b", "entrylevel"), (r"\bfull[\s-]*time\b", " "), (r"\bup\s+to\b", " "),
-    (r"[£$€]\s?\d[\d,.]*\s*k?\b", " "),
+    (r"[£$€]\s?\d[\d,.]*\s*k?\b", " "), (r"\bunited[\s-]+kingdom\b", "uk"), (r"\bunited[\s-]+states\b", "us"),
+    (r"\bnew[\s-]+york\b", "newyork"), (r"\bsan[\s-]+francisco\b", "sanfrancisco"), (r"\bhong[\s-]+kong\b", "hongkong"),
+    # A page's text caught with the title ("... Posted 2 days ago"), a span of time: not a level (_LEVEL).
+    (r"\bposted\b.*", " "), (r"\b\d+\+?\s*(?:years?|yrs?|months?|weeks?|days?|hours?|hrs?)\b", " "),
 )]
 _STOP = {"a", "an", "the", "and", "or", "of", "for", "in", "at", "to", "with", "on", "x"}
 _NOISE = {"start", "starts", "starting", "intake", "opportunity", "opportunities", "role", "roles", "position",
           "positions", "vacancy", "vacancies", "programme", "program", "scheme", "permanent", "contract", "hybrid",
-          "remote", "onsite", "office", "based", "new", "job", "jobs", "fall", "spring", "summer", "autumn",
-          "winter", "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul",
-          "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december",
-          "salary", "day", "week", "days"}
+          "remote", "onsite", "office", "based", "new", "job", "jobs", "salary", "day", "week", "days"}
+# When a job starts: two intakes of one scheme ("January 2027", "Summer 2027") are two jobs.
+_WHEN = {"jan": "january", "feb": "february", "mar": "march", "apr": "april", "jun": "june", "jul": "july",
+         "aug": "august", "sep": "september", "sept": "september", "oct": "october", "nov": "november",
+         "dec": "december", "fall": "autumn",
+         **{w: w for w in ("january", "february", "march", "april", "may", "june", "july", "august", "september",
+                           "october", "november", "december", "spring", "summer", "autumn", "winter")}}
+# A level within a role ("Engineer II", "Machine Learning Engineer 2", "Software Engineer (L3)"): another job.
+_LEVEL = re.compile(r"(?:i{1,3}|iv|v|[1-6]|l[1-9])")
 _PLACES = {"london", "leeds", "manchester", "birmingham", "bristol", "edinburgh", "glasgow", "belfast", "cardiff",
            "cambridge", "oxford", "reading", "newcastle", "sheffield", "liverpool", "nottingham", "bournemouth",
            "brighton", "southampton", "milton", "keynes", "york", "dublin", "paris", "amsterdam", "berlin", "munich",
            "zurich", "singapore", "sydney", "toronto", "chicago", "boston", "texas", "houston", "uk", "us", "usa",
            "emea", "eur", "europe", "apac", "amer", "north", "south", "east", "west", "england", "scotland",
-           "wales", "ireland", "remote"}
+           "wales", "ireland", "remote", "newyork", "sanfrancisco", "hongkong", "seattle", "india", "canada",
+           "germany", "france", "netherlands", "poland", "spain", "japan"}
 
 
 _NOT_CODES = {"3d", "5g", "4g", "s3", "b2b", "b2c", "web3", "x86", "h1b", "ec2", "l2", "l3", "i18n", "k8s"}
@@ -179,6 +188,8 @@ class _Title:
     places: frozenset = field(default_factory=frozenset)
     refs: frozenset = field(default_factory=frozenset)   # reference codes: "id44703", "r12345"
     own: frozenset = field(default_factory=frozenset)    # the employer's name words, left out of `words`
+    when: frozenset = field(default_factory=frozenset)   # a start month or season
+    levels: frozenset = field(default_factory=frozenset)
 
 
 @lru_cache(maxsize=8192)
@@ -188,10 +199,14 @@ def title_parts(title: str, employer: str = "") -> _Title:
     for pattern, repl in _PHRASES:
         lower = pattern.sub(f" {repl} ", lower)
     own = set(employer_key(employer).split())
-    words, years, places, refs = set(), set(), set(), set()
+    words, years, places, refs, when, levels = set(), set(), set(), set(), set(), set()
     for tok in re.findall(r"[a-z0-9][a-z0-9+#]*", lower):
         if re.fullmatch(r"(?:19|20)\d\d", tok):
             years.add(tok)
+        elif _LEVEL.fullmatch(tok):
+            levels.add({"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5"}.get(tok, tok[-1]))
+        elif tok in _WHEN:
+            when.add(_WHEN[tok])
         elif tok.isdigit() or re.fullmatch(r"\d+k", tok):
             continue                                            # a salary, a count, part of "2026/27"
         elif re.search(r"\d", tok) and re.search(r"[a-z]", tok) and tok not in _NOT_CODES:
@@ -200,7 +215,8 @@ def title_parts(title: str, employer: str = "") -> _Title:
             places.add(tok)
         elif tok not in _STOP and tok not in _NOISE and tok not in own:
             words.add(_singular(tok))
-    return _Title(exact, frozenset(words), frozenset(years), frozenset(places), frozenset(refs), frozenset(own))
+    return _Title(exact, frozenset(words), frozenset(years), frozenset(places), frozenset(refs), frozenset(own),
+                  frozenset(when), frozenset(levels))
 
 
 def _near(a: str, b: str) -> bool:
@@ -236,7 +252,8 @@ def compare_titles(a: _Title, b: _Title) -> str | None:
         return None
     if a.exact == b.exact:
         return "same_title"
-    if _conflict(a.years, b.years) or _conflict(a.places, b.places) or _conflict(a.refs, b.refs):
+    if (_conflict(a.years, b.years) or _conflict(a.places, b.places) or _conflict(a.refs, b.refs)
+            or _conflict(a.when, b.when) or a.levels != b.levels):
         return None
     aw, bw = a.words - b.own, b.words - a.own       # "Software Engineer - Amodo Design" at "Amodo"
     if not aw or not bw:
@@ -286,6 +303,70 @@ def compare(a: dict, b: dict) -> str | None:
     if not same_employer(a.get("company", ""), b.get("company", "")):
         return None
     return compare_titles(ta, tb)
+
+
+# ── Places ────────────────────────────────────────────────────────────────────
+
+_PLACE_NAMES = [(re.compile(p, re.I), r) for p, r in (
+    (r"\bunited[\s-]+kingdom\b|\bgreat[\s-]+britain\b|\bbritain\b|\bgb\b|\bengland\b|\bscotland\b|\bwales\b"
+     r"|\bnorthern[\s-]+ireland\b", " uk "),
+    (r"\bunited[\s-]+states(?:[\s-]+of[\s-]+america)?\b|\busa\b|\bamerica\b", " us "),
+    (r"\bnew[\s-]+york\b", " newyork "), (r"\bsan[\s-]+francisco\b", " sanfrancisco "),
+    (r"\bmilton[\s-]+keynes\b", " miltonkeynes "), (r"\bhong[\s-]+kong\b", " hongkong "),
+)]
+_COUNTRIES = {"uk", "us", "ireland", "canada", "germany", "france", "netherlands", "spain", "italy", "switzerland",
+              "poland", "portugal", "sweden", "denmark", "norway", "finland", "belgium", "austria", "india", "japan",
+              "china", "singapore", "australia", "uae", "israel", "brazil", "mexico", "emea", "europe", "apac",
+              "estonia", "latvia", "lithuania", "czechia", "czech", "slovakia", "hungary", "romania", "bulgaria",
+              "greece", "croatia", "serbia", "ukraine", "turkey", "luxembourg", "iceland", "cyprus", "malta", "egypt",
+              "nigeria", "kenya", "ghana", "morocco", "argentina", "chile", "colombia", "peru", "korea", "taiwan",
+              "hongkong", "vietnam", "thailand", "malaysia", "indonesia", "philippines", "pakistan", "zealand",
+              "africa", "latam", "americas", "asia", "dubai"}
+# Words in a location that say how or how sure, not where.
+_NOT_PLACES = {"remote", "hybrid", "onsite", "on", "site", "office", "friendly", "travel", "required", "flexible",
+               "multiple", "locations", "location", "various", "see", "listing", "unknown", "anywhere", "and", "or",
+               "the", "of", "greater", "area", "city", "county", "metro", "region", "based", "in", "home", "working",
+               "work", "from", "any"}
+
+
+@lru_cache(maxsize=8192)
+def _place_words(location: str) -> tuple[frozenset, frozenset]:
+    """(towns, countries) a job's location names."""
+    text = (location or "").lower()
+    for pattern, repl in _PLACE_NAMES:
+        text = pattern.sub(repl, text)
+    words = {w for w in re.findall(r"[a-z]+", text) if w not in _NOT_PLACES and len(w) > 1}
+    return frozenset(words - _COUNTRIES), frozenset(words & _COUNTRIES)
+
+
+def same_place(a: str, b: str) -> bool:
+    """Whether two job locations can be the same place: a town in common, or (when one names no town) a country in
+    common. One that names no place ("", "See listing", "Remote") could be anywhere. "London, UK" / "London" and
+    "United Kingdom" / "UK" are; "London, UK" / "Manchester, UK" and "Remote - US" / "Remote - UK" aren't."""
+    (towns_a, lands_a), (towns_b, lands_b) = _place_words(a), _place_words(b)
+    if towns_a and towns_b:
+        return bool(towns_a & towns_b)
+    if lands_a and lands_b:
+        return bool(lands_a & lands_b)
+    return True
+
+
+def same_listing(a: dict, b: dict) -> str | None:
+    """How two stored listings ({company, title, location, url, job_id}) are one job: the same posting, or the same
+    title or role at one employer in the same place (one employer's "Software Engineer" in London and in New York
+    are two jobs). None otherwise; a similar title isn't enough."""
+    kind = compare(a, b)
+    if kind == "same_posting" or (kind in ("same_title", "same_role") and same_place(_where(a), _where(b))):
+        return kind
+    return None
+
+
+def _where(listing: dict) -> str:
+    """A listing's location, or when it names no place, the places its title names ("Software Engineer, New York")."""
+    location = listing.get("location") or ""
+    if any(_place_words(location)):
+        return location
+    return " ".join(sorted(title_parts(listing.get("title") or "").places - {"remote"}))
 
 
 def _stale(app: dict, now: datetime) -> bool:
