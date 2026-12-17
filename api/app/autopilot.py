@@ -144,6 +144,17 @@ def open_questions(questions: list[dict], skip_optional: bool = False) -> tuple[
     return blank, drafted, other
 
 
+# What the agent's notes say when the employer's site stopped it with a bot check rather than the form beating it
+# ("Workday's security check prevented me from opening the form"): the user can open it in their own browser.
+_SECURITY_CHECK = re.compile(r"security check|captcha|verify (?:that )?you(?:'re| are) (?:a )?human|human verification"
+                             r"|bot (?:check|detection|protection)|(?:traffic|robot) check", re.I)
+
+
+def blocked_by_security_check(notes: str) -> bool:
+    """Whether the agent's notes say a security check on the site kept it from the form."""
+    return bool(_SECURITY_CHECK.search(notes or ""))
+
+
 def hold_reasons(filled: dict, document_problems: list[str], skip_optional: bool = False) -> list[str]:
     """
     Why a filled form must not go out without the user, as sentences for the queue; [] when it can.
@@ -152,6 +163,9 @@ def hold_reasons(filled: dict, document_problems: list[str], skip_optional: bool
     reasons = []
     if filled.get("error"):
         reasons.append(f"The agent hit a problem: {filled['error']}"[:300])
+    elif not filled.get("ready") and blocked_by_security_check(filled.get("notes") or ""):
+        reasons.append("A security check on the employer's site stopped the agent before it could fill the form: "
+                       "open the job in your own browser to apply, or leave it for the next run to try again.")
     elif not filled.get("ready"):
         reasons.append("The agent couldn't finish the form.")
     blank, drafted, other = ([q["question"] for q in group]
