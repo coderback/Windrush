@@ -1367,12 +1367,42 @@ async def _paced_call(client: httpx.AsyncClient, gate: asyncio.Semaphore, method
     return resp
 
 
+# A Workday search's facets that narrow it by place: "locationCountry", "locations", "Location_Country",
+# "locationRegionStateProvince", "locationHierarchy1"…
+_WORKDAY_PLACE_FACET = re.compile(r"location|country|region|city", re.I)
+
+
+def _workday_places(facets: list[dict], locations: list[str]) -> dict[str, list[str]]:
+    """The filter that narrows a Workday search to `locations`, from the facets its answer lists (nested: a group
+    such as "locationMainGroup" holds "locationCountry" and "locations"): of the place facets, the one whose values
+    in or holding the places (jobs_db.names_place) have the most postings, as {parameter: [value ids]}. Workday
+    keeps a posting that matches any value of a parameter, so a country covers its cities. {} when none fits."""
+    found: dict[str, list[tuple[str, int]]] = {}
+
+    def walk(items: list[dict], parameter: str) -> None:
+        for item in items or []:
+            here = item.get("facetParameter") or parameter
+            if item.get("values"):
+                walk(item["values"], here)
+            elif (item.get("id") and _WORKDAY_PLACE_FACET.search(here)
+                  and jobs_db.names_place(item.get("descriptor") or "", locations)):
+                found.setdefault(here, []).append((item["id"], item.get("count") or 0))
+
+    walk(facets, "")
+    if not found:
+        return {}
+    parameter, values = max(found.items(), key=lambda kv: sum(count for _, count in kv[1]))
+    return {parameter: [value for value, _ in values]}
+
+
 async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: list[str] = (),
                          locations: list[str] | None = None, gate: asyncio.Semaphore | None = None) -> list[dict]:
     """
     A Workday board ("<tenant>/wd<n>/<site>"), searched with each of `queries`: each posting whose title matches
     `keywords` and that may be in `locations` (its place is one of them, or it lists several) is read in full, at
-    most _READS_PER_BOARD. A site still refusing calls (429) after a wait keeps what was read before.
+    most _READS_PER_BOARD. Once a search's answer offers a filter for `locations` (_workday_places), it and every
+    search after it are narrowed to them: a big employer's first _SEARCH_DEPTH matches are otherwise mostly
+    abroad. A site still refusing calls (429) after a wait keeps what was read before.
     """
     tenant, wd, site = slug.split("/")
     host = f"https://{tenant}.{wd}.myworkdayjobs.com"
@@ -1382,21 +1412,27 @@ async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: 
     try:
         async with http_client.async_client(timeout=15.0, headers={"Accept": "application/json"}) as client:
             listed: dict[str, dict] = {}
+            places: dict[str, list[str]] = {}   # the site's filter for the places, once an answer offers one
             for query in queries or [" ".join(keywords)]:
-                for page in range(-(-_SEARCH_DEPTH // _WORKDAY_PAGE)):
+                page = 0
+                while page < -(-_SEARCH_DEPTH // _WORKDAY_PAGE):
                     resp = await _paced_call(client, gate, "POST", f"{base}/jobs", json={
-                        "appliedFacets": {}, "limit": _WORKDAY_PAGE, "offset": page * _WORKDAY_PAGE,
+                        "appliedFacets": places, "limit": _WORKDAY_PAGE, "offset": page * _WORKDAY_PAGE,
                         "searchText": query})
                     if resp.status_code == 429:
                         logger.info("Workday %s: refused as too many calls; searching it next time", slug)
                         return jobs
                     resp.raise_for_status()
-                    postings = resp.json().get("jobPostings") or []
+                    answer = resp.json()
+                    if not places and page == 0 and (places := _workday_places(answer.get("facets"), locations or [])):
+                        continue   # the same search again, narrowed to the places
+                    postings = answer.get("jobPostings") or []
                     for posting in postings:
                         if posting.get("externalPath"):
                             listed.setdefault(posting["externalPath"], posting)
                     if len(postings) < _WORKDAY_PAGE:
                         break
+                    page += 1
             wanted = [p for p in listed.values() if _title_matches_query(p.get("title") or "", keywords)
                       and (_MULTI_PLACE.match(p.get("locationsText") or "")
                            or jobs_db.in_locations(p.get("locationsText") or "", locations or []))]
@@ -1424,7 +1460,7 @@ async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: 
                 })
         return jobs
     except Exception as exc:
-        logger.debug("Workday %s failed: %s", slug, type(exc).__name__)
+        logger.debug("Workday %s failed: %r", slug, exc)
         return jobs
 
 
