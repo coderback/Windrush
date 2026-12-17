@@ -139,6 +139,8 @@ async def read_index(client: httpx.AsyncClient, progress: dict[str, dict], max_p
 
 # ── Checking a candidate ──────────────────────────────────────────────────────
 
+_CHECK_CONCURRENCY = 8      # candidate boards checked at once (each one public API call)
+
 _API = {
     "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{slug}",
@@ -221,7 +223,7 @@ async def run(progress: dict[str, dict], candidates: list[tuple[str, str]], loca
                 out["crawled"] = sorted(crawled)
             except Exception:
                 logger.exception("reading Common Crawl's index failed")
-        gate = asyncio.Semaphore(4)
+        gate = asyncio.Semaphore(_CHECK_CONCURRENCY)
 
         async def one(ats: str, slug: str) -> None:
             async with gate:

@@ -138,7 +138,7 @@ _BOARD_CHECKS_PER_RUN = 40
 # Harvesting (board_harvest): index pages read, and candidate boards checked, per collection; a candidate with no
 # jobs where the feeds look is checked again after a while, as employers open roles in new places.
 _CRAWL_PAGES_PER_RUN = 3
-_CANDIDATE_CHECKS_PER_RUN = 60
+_CANDIDATE_CHECKS_PER_RUN = 300   # one public API call each (8 at a time): a backlog of 1,700 clears in about 2 days
 _CANDIDATE_RECHECK_DAYS = 60
 
 

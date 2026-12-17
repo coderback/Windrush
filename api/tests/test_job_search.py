@@ -719,6 +719,16 @@ def test_an_aggregators_copy_of_a_board_job_is_dropped():
     assert job_searcher._deduplicate([board, adzuna]) == [board]
 
 
+def test_one_employers_posting_in_each_of_several_places_is_kept_once_per_place():
+    def job(place, n):
+        return {"title": "Junior Software Engineer", "company": "Prima", "location": place,
+                "url": f"https://jobs.eu.lever.co/prima/{n}"}
+    madrid, london, milan = job("Madrid (Remote)", 1), job("London (Remote)", 2), job("Milan (Remote)", 3)
+    adzuna = {**job("London, UK", 4), "url": "https://www.adzuna.co.uk/jobs/land/ad/4"}
+    anywhere = {**job("", 5), "url": "https://www.adzuna.co.uk/jobs/land/ad/5"}
+    assert job_searcher._deduplicate([madrid, london, milan, adzuna, anywhere]) == [madrid, london, milan]
+
+
 # ── What a search keeps ───────────────────────────────────────────────────────
 
 def test_every_match_in_the_searched_locations_is_kept(monkeypatch):

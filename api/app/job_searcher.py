@@ -2352,17 +2352,21 @@ async def _search_level4_adzuna(query: str, location: str) -> list[dict]:
 
 def _deduplicate(jobs: list[dict]) -> list[dict]:
     """The first of each posting: same title and employer (legal suffixes aside, so an aggregator's
-    "Squarepoint Capital LLP" is the board's "Squarepoint Capital"), or same URL. Callers put the employers'
-    own boards before the aggregators, so the copy that can be applied to is the one kept."""
-    seen_keys: set[tuple] = set()
+    "Squarepoint Capital LLP" is the board's "Squarepoint Capital") in a place that can be the same
+    (same_job.same_place: one employer's "Junior Software Engineer" in Madrid and in London are two postings), or
+    same URL. Callers put the employers' own boards before the aggregators, so the copy that can be applied to is
+    the one kept."""
+    from .same_job import same_place
+    seen_places: dict[tuple, list[str]] = {}
     seen_urls: set[str] = set()
     out = []
     for job in jobs:
         key = (job.get("title", "").lower()[:40], normalise_company_name(job.get("company", ""))[:30])
         url = job.get("url", "")
-        if key in seen_keys or (url and url in seen_urls):
+        place = job.get("location") or ""
+        if (url and url in seen_urls) or any(same_place(place, p) for p in seen_places.get(key, ())):
             continue
-        seen_keys.add(key)
+        seen_places.setdefault(key, []).append(place)
         if url:
             seen_urls.add(url)
         out.append(job)
