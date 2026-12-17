@@ -1247,6 +1247,16 @@ async def autopilot_code(run_id: str, body: dict, current_user: Annotated[auth.U
     return {"accepted": True}
 
 
+@app.post("/autopilot/runs/{run_id}/turn", status_code=202)
+async def autopilot_turn(run_id: str, body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Your word on a form waiting for you in the Windrush browser: {"go": true} once you've dealt with the page (a
+    check that you're a person, a sign-in) and the agent carries on, {"go": false} to leave the job."""
+    run = _own_run(current_user.id, run_id)
+    if run["outcome"] != "your_turn" or not autopilot.take_turn(run_id, bool(body.get("go"))):
+        raise HTTPException(status_code=409, detail="That form isn't waiting for you any more.")
+    return {"accepted": True}
+
+
 @app.get("/autopilot/runs/{run_id}/pack")
 async def autopilot_pack(run_id: str, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """A run's handover pack, for applying yourself: a ZIP of its CV and cover letter under the names autopilot

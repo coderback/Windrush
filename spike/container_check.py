@@ -54,8 +54,9 @@ async def upload_check():
         title = await page.evaluate("() => document.title")
         return session.is_local, title
     finally:
-        await ba._close_agent_tabs(session, CDP, set(), {tab})
+        mine = await ba._agent_tabs(session, set(), {tab})
         await session.stop()
+        await ba._close_tabs(CDP, mine)
 
 
 before = pages()

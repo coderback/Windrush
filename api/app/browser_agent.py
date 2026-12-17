@@ -18,7 +18,7 @@ import shutil
 import tempfile
 import threading
 import unicodedata
-from typing import AsyncGenerator, Awaitable, Callable
+from typing import AsyncGenerator, Awaitable, Callable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -284,23 +284,29 @@ def _page_targets(cdp: str) -> set[str]:
         return set()
 
 
-async def _close_agent_tabs(browser_session, cdp: str, before: set[str], seen: set[str],
-                            keep: str | None = None) -> None:
+async def _agent_tabs(browser_session, before: set[str], seen: set[str]) -> set[str]:
     """
-    In the shared browser, close the tabs the agent worked in (`seen`, and the one it is on) and any window they
-    opened (a sign-in popup), never a tab that was open before the run: those are the user's. `keep` is the tab
-    with a filled form still waiting for the user: it stays open for them to check and send. Closed over the
-    DevTools HTTP endpoint, which still works when the run's CDP connection has already gone.
+    In the shared browser, the tabs the agent worked in (`seen`, and the one it is on) and any window they opened (a
+    sign-in popup), never a tab that was open before the run: those are the user's.
     """
     mine = ({*seen, browser_session.agent_focus_target_id} - before) - {None}
     try:
-        targets = (await browser_session.cdp_client.send.Target.getTargets())["targetInfos"]
+        # Bounded: when the run is closed as its event loop shuts down, the CDP connection's reader is already
+        # cancelled and a reply never comes.
+        targets = (await asyncio.wait_for(browser_session.cdp_client.send.Target.getTargets(), 5))["targetInfos"]
         for t in targets:
             if t.get("type") == "page" and t.get("openerId") in mine and t["targetId"] not in before:
                 mine.add(t["targetId"])
     except Exception as exc:
         logger.debug("couldn't look for windows the agent opened: %s", exc)
-    for target_id in mine - {keep}:
+    return mine
+
+
+async def _close_tabs(cdp: str, tabs: set[str]) -> None:
+    """Closes `tabs` in the shared browser over its DevTools HTTP endpoint, which works without the run's CDP
+    connection: close them after letting go of the browser, as a session still connected when its tab closes opens a
+    blank one in its place."""
+    for target_id in tabs:
         try:
             await asyncio.to_thread(_devtools_http, cdp, f"/json/close/{target_id}")
         except Exception as exc:
@@ -535,7 +541,8 @@ async def _interactive_session(
 
 
 def _build_task(job_url: str, persona: dict, cover_letter: str,
-                job_email: str, job_password: str, cv_path: str, cover_letter_path: str = "") -> str:
+                job_email: str, job_password: str, cv_path: str, cover_letter_path: str = "",
+                can_hand_over: bool = False) -> str:
     lines = []
     if job_email:
         # The real password is never in the prompt: browser-use substitutes the placeholder at
@@ -643,6 +650,16 @@ def _build_task(job_url: str, persona: dict, cover_letter: str,
         # The model never re-types the letter: paste_cover_letter puts the exact text in, in one step.
         task += ("\n\nIf the form only has a text box for the cover letter (open any 'Enter manually' option first), "
                  "fill it with the paste_cover_letter action, giving the box's index. Never type the letter yourself.")
+    if can_hand_over:
+        task += ("\n\nSome things are the candidate's to do, never yours: a check that you're a person (a CAPTCHA, an "
+                 "'I'm not a robot' box, a picture puzzle), a code sent to their email or phone, a sign-in you have no "
+                 "password for or whose password was refused, and signing in with Google, LinkedIn or another "
+                 "account. Don't try them: call hand_over_to_user, and when it returns, look at the page again and "
+                 "carry on with the form.")
+    else:
+        task += ("\n\nNever try to get past a check that you're a person (a CAPTCHA, an 'I'm not a robot' box, a "
+                 "picture puzzle) or a code sent to the candidate's email or phone: call done with success=false and "
+                 "say what the page wants.")
     task += (
         "\n\nFill in the application completely: every required field, plus optional ones you have an answer for "
         "(leave optional fields blank if you don't). Logging in, creating an account, uploading the CV and moving "
@@ -1323,7 +1340,7 @@ def _add_fill_answer(tools, browser_session, numbered: dict[int, dict], filled: 
 
 def _apply_tools(cover_letter: str, browser_session, answerer: Answerer | None = None,
                  asked: dict[str, dict] | None = None, filled: set[str] | None = None,
-                 tried: dict[str, str] | None = None) -> "Tools":
+                 tried: dict[str, str] | None = None, turns: "_Turns | None" = None) -> "Tools":
     """The fill agent's tools: the password-scoped set, answer_questions and fill_answer (recording what
     was answered in `asked`, by question), fill_fields, and paste_cover_letter when there's a letter. The
     labels of the fields these tools filled go into `filled`; anything else on the form the agent did itself."""
@@ -1434,6 +1451,19 @@ def _apply_tools(cover_letter: str, browser_session, answerer: Answerer | None =
         filled.add(await _label_of(browser_session, node))
         done = f"Pasted the whole cover letter ({len(cover_letter)} characters) into element {index}."
         return ActionResult(extracted_content=done, long_term_memory=done)
+
+    if turns is not None:
+        @tools.action(
+            "Hand the page to the candidate and wait for them. Call it, instead of trying yourself, when the page "
+            "shows a check that you're a person (a CAPTCHA, an 'I'm not a robot' box, a picture puzzle), asks for a "
+            "code sent to the candidate's email or phone, asks them to sign in and you have no password for it or it "
+            "was refused, or wants a sign-in with Google, LinkedIn or another account. When it returns, the "
+            "candidate is done: look at the page again and carry on with the form.",
+            param_model=HandOverParams)
+        async def hand_over_to_user(params: HandOverParams) -> ActionResult:
+            turns.want(params.kind, params.what)
+            note = f"Handed the page to the candidate: {params.what}"
+            return ActionResult(extracted_content=note, long_term_memory=note)
 
     return tools
 
@@ -1850,6 +1880,221 @@ CodeAsker = Callable[[str, int], Awaitable[str | None]]
 _MAX_CODE_TRIES = 3
 
 
+# ── Taking turns with the user ────────────────────────────────────────────────
+# Some pages are the user's, never the agent's: a check that the visitor is a person (the agent getting past one
+# would be automation beating a check made to stop it), a code the site sent them, a sign-in it can't get through.
+# The agent pauses before its next step, the user deals with the page, and the agent carries on when they say so.
+# The user can also pause it themselves. A check that the visitor is a person is spotted here, on every step, so
+# the agent never gets to try it; the rest the agent hands over itself (hand_over_to_user).
+TURN_HEADINGS = {
+    "human_check": "The site wants to check you're a person",
+    "sign_in": "The site wants you to sign in",
+    "email_code": "The site sent you a code",
+    "paused": "You paused the agent",
+}
+# How long a turn waits for the user before the run gives the job up (the form stays, unsent).
+_TURN_WAIT_S = 15 * 60
+# While it waits, the live view gets a tick this often: it shows how long, and keeps the stream's proxy from
+# closing a connection that sends nothing (nginx gives /api/apply 600s).
+_TURN_TICK_S = 30
+
+# An unattended run in the user's own browser: their turn has come, with its kind (a TURN_HEADINGS key) and what
+# the page wants. Resolves True once they're done and the agent may carry on, False to give the job up; it keeps its
+# own time limit.
+TurnWaiter = Callable[[str, str], Awaitable[bool]]
+
+
+class HandOverParams(BaseModel):
+    kind: Literal["human_check", "sign_in", "email_code"] = Field(
+        description="human_check: a CAPTCHA or other check that you're a person; sign_in: a sign-in or account you "
+                    "can't get through; email_code: a code sent to the candidate's email or phone")
+    what: str = Field(description="What the page asks for, in a few words, e.g. 'an I'm not a robot box'")
+
+
+# A check the page SHOWS: a widget with its answer still empty, or a challenge page. An invisible reCAPTCHA (the
+# badge Greenhouse forms carry), a solved box, or a challenge frame kept hidden until it's needed is none.
+_HUMAN_CHECK_JS = r"""
+() => {
+  const shown = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 30 || r.height < 30) return false;
+    for (let e = el; e; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
+    }
+    return true;
+  };
+  const answered = name => [...document.querySelectorAll(`textarea[name="${name}"], input[name="${name}"]`)]
+    .some(f => f.value);
+  for (const f of document.querySelectorAll('iframe')) {
+    const src = f.src || '';
+    if (!shown(f)) continue;
+    if (/\/recaptcha\/(api2|enterprise)\/bframe/.test(src)) return 'a picture puzzle (reCAPTCHA)';
+    if (/\/recaptcha\/(api2|enterprise)\/anchor/.test(src) && !/size=invisible/.test(src)
+        && !answered('g-recaptcha-response')) return "an \"I'm not a robot\" box (reCAPTCHA)";
+    if (/hcaptcha\.com/.test(src) && !answered('h-captcha-response')) return 'an hCaptcha check';
+    if (/challenges\.cloudflare\.com/.test(src) && !answered('cf-turnstile-response')) return 'a Cloudflare check';
+    if (/arkoselabs\.com|funcaptcha\.com/.test(src)) return 'a picture puzzle (Arkose)';
+  }
+  if (/^(just a moment|attention required|verifying you are human)/i.test(document.title.trim())
+      || document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running'))
+    return 'a Cloudflare check';
+  return '';
+}
+"""
+
+
+async def _human_check(browser_session) -> str:
+    """What check that the visitor is a person the agent's page shows, in a few words; '' when none (or unreadable)."""
+    try:
+        send, session_id = await form_widgets._tab(browser_session)
+        result = await send.Runtime.evaluate(
+            params={"expression": f"({_HUMAN_CHECK_JS})()", "returnByValue": True}, session_id=session_id)
+        return str(result["result"].get("value") or "")
+    except Exception as exc:
+        logger.debug("couldn't look for a check that you're a person: %s", exc)
+        return ""
+
+
+async def _bring_to_front(browser_session) -> None:
+    """Shows the agent's tab in the user's browser, so the page that wants them is the one in front."""
+    try:
+        _, cdp_session = await _focused_page(browser_session)
+        await browser_session.cdp_client.send.Page.bringToFront(session_id=cdp_session.session_id)
+    except Exception as exc:
+        logger.debug("couldn't bring the agent's tab to the front: %s", exc)
+
+
+class _Turns:
+    """
+    The run's turns. `want` asks for one, from the step callback or the agent's own tool: the agent pauses before
+    its next step (browser-use waits between steps, so the wait isn't held to a step's time limit) and `pending` says
+    what for, until the run's loop has the user take it (_users_turn), then `resume`s or `give_up`s.
+    """
+    def __init__(self):
+        self.agent = None
+        self.pending: tuple[str, str] | None = None
+
+    def want(self, kind: str, detail: str) -> None:
+        if self.pending is None and self.agent is not None:
+            self.pending = (kind, " ".join(str(detail).split())[:200] or TURN_HEADINGS.get(kind, ""))
+            self.agent.pause()
+
+    def resume(self, note: str) -> None:
+        """Carry on, telling the agent what happened (it reads it with its next step, as browser-use does after a
+        CAPTCHA wait)."""
+        self.pending = None
+        self.agent.state.last_result = [*(self.agent.state.last_result or []), ActionResult(long_term_memory=note)]
+        self.agent.resume()
+
+    def give_up(self) -> None:
+        self.pending = None
+        self.agent.stop()
+
+
+def _command(raw) -> tuple[dict | None, str]:
+    """One instruction from the web app: a takeover input (JSON with a type) or a word."""
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and "type" in parsed:
+            return parsed, str(parsed["type"]).strip().lower()
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return None, str(raw).strip().lower()
+
+
+def _drain(queue: asyncio.Queue) -> list:
+    items = []
+    while True:
+        try:
+            items.append(queue.get_nowait())
+        except asyncio.QueueEmpty:
+            return items
+
+
+async def _users_turn(turns: _Turns, browser_session, shared: bool, commands: asyncio.Queue | None,
+                      waiter: TurnWaiter | None, outcome: dict) -> AsyncGenerator[dict, None]:
+    """
+    The user's turn: what the page wants goes to them, and the agent carries on (turns.resume) once they say so.
+    `commands` is the web app's instructions, when someone is watching: 'resume', 'skip', and takeover inputs onto
+    the page (the hidden browser's live view). `waiter` is an unattended run's (see TurnWaiter). With neither, nobody
+    can take the turn. Sets outcome["cancelled"] when the user skips the job here, or outcome["error"] when the run
+    stops at the turn (the form stays, unsent).
+    """
+    kind, detail = turns.pending
+    heading = TURN_HEADINGS.get(kind, "The agent needs you")
+    if commands is None and waiter is None:
+        # An unattended run in a browser nobody sees: the agent mustn't try it, and nobody else can.
+        outcome["error"] = f"{heading[0].lower() + heading[1:]} ({detail}), which only you can do"
+        turns.give_up()
+        return
+    if shared:
+        await _bring_to_front(browser_session)
+    reason = ("Do it in the Windrush browser, as you would on any site. The agent won't touch the page until you "
+              "resume it." if shared else
+              "Do it on the screenshot by clicking and typing. The agent won't touch the page until you resume it.")
+
+    async def event(action: str) -> dict:
+        return {"action": action, "screenshot": await _screenshot_b64(browser_session) or None, "blocked": True,
+                "reason": reason, "done": False, "your_turn": True, "turn_kind": kind, "turn_detail": detail,
+                # The hidden browser is taken over on its live view; the shared one in the user's own window.
+                "interactive": not shared}
+
+    yield await event(f"Your turn: {heading}" if detail == heading else
+                      f"Your turn: {heading[0].lower() + heading[1:]} — {detail}")
+    go = False
+    if waiter is not None:
+        try:
+            go = await waiter(kind, detail)
+        except Exception as exc:
+            logger.warning("waiting for the user's turn failed: %s", exc)
+    else:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        while True:
+            left = _TURN_WAIT_S - (loop.time() - started)
+            if left <= 0:
+                break
+            try:
+                raw = await asyncio.wait_for(commands.get(), timeout=min(_TURN_TICK_S, left))
+            except asyncio.TimeoutError:
+                waited = int(loop.time() - started)
+                yield await event(f"Your turn · waiting {waited // 60}:{waited % 60:02d}")
+                continue
+            cmd, word = _command(raw)
+            if word == "resume":
+                go = True
+                break
+            if word in ("skip", "cancel", "abort"):
+                outcome["cancelled"] = True
+                turns.give_up()
+                return
+            if word in ("pause", "submit", "done", "answers") or cmd is None and shared:
+                # Not while it's the user's turn: the form isn't finished, and in their own browser they type there.
+                yield await event("Resume the agent first: it hasn't finished the form")
+                continue
+            # The hidden browser: the user's input, replayed onto the page (what they type is never echoed).
+            try:
+                if cmd:
+                    await _run_user_command(browser_session, cmd)
+                else:
+                    _, cdp_session = await _focused_page(browser_session)
+                    await _insert_text(browser_session, cdp_session, str(raw))
+                label = f"Executed: {word}" if cmd else "Typed it"
+            except Exception as exc:
+                logger.warning("input during the user's turn (%s) failed: %s", word if cmd else "text", exc)
+                label = f"That didn't work ({exc}) — try again"
+            yield await event(label)
+    if go:
+        turns.resume(f"The candidate took over for this ({heading[0].lower() + heading[1:]}: {detail}) and is done. "
+                     "The page may have changed: look at it again and carry on with the form.")
+        yield {"action": "Back to the agent", "screenshot": None, "blocked": False, "reason": None, "done": False,
+               "your_turn": False}
+    else:
+        outcome["error"] = f"it waited for you and stopped: {heading[0].lower() + heading[1:]} ({detail})"
+        turns.give_up()
+
+
 async def _finish_unattended(decide: Decider, filled: dict, browser_session, llm, sensitive_data: dict | None,
                              secret: str, ask_code: CodeAsker | None = None) -> AsyncGenerator[dict, None]:
     """
@@ -1908,6 +2153,7 @@ async def apply_with_browser(
     answerer: Answerer | None = None,
     decide: Decider | None = None,
     ask_code: CodeAsker | None = None,
+    your_turn: TurnWaiter | None = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Async generator: the browser-use agent fills the application, then the user reviews it and
@@ -1916,10 +2162,14 @@ async def apply_with_browser(
     form's questions (answers.answer_questions); without one, every question is left for the user.
     With `decide` the run is unattended: there is no review, and `decide` says whether the filled form is
     sent (see _finish_unattended for what the last event then carries); `ask_code` gets the user's code when
-    the site emails one before it takes the application (see CodeAsker).
+    the site emails one before it takes the application (see CodeAsker). When the page wants something only the user
+    can do (a check that they're a person, a sign-in, a code), the agent pauses for them (see _users_turn): someone
+    watching sends 'resume' or 'skip' on `instruction_queue` ('pause' pauses it), and an unattended run in the user's
+    own browser waits on `your_turn`; one nobody can see stops there, the form unsent.
     Yields dicts:
       { action, screenshot (base64|None), blocked (bool), reason (str|None), done (bool),
         interactive (bool, optional), submitted (bool, only on the final done event),
+        your_turn (bool, optional: True while the agent waits for the user, with turn_kind and turn_detail),
         notes (str, only on the first review event: the agent's summary, "Needs your input" first),
         questions (list, only on the first review event: each question answer_questions answered,
                    with its answer and source) }
@@ -1939,10 +2189,13 @@ async def apply_with_browser(
     llm = _make_browser_llm()
     shared_cdp = shared_browser.cdp_url()   # the user's own browser, when the agent works in it
     shared = bool(shared_cdp)
-    # The user's tabs, left alone when the run ends (see _close_agent_tabs).
+    # The user's tabs, left alone when the run ends (see _agent_tabs).
     users_tabs = await asyncio.to_thread(_page_targets, shared_cdp) if shared else set()
     agent_tabs: set[str] = set()   # every tab the agent has worked in
     form_tab: str | None = None    # the filled form, left open in the shared browser for the user to check and send
+    turns = _Turns()
+    # Who can take a turn: someone watching this run (the web app), or, unattended, the user at their own browser.
+    can_hand_over = decide is None or (shared and your_turn is not None)
     browser_session = _browser_session()
 
     step_queue: asyncio.Queue = asyncio.Queue()
@@ -1950,6 +2203,11 @@ async def apply_with_browser(
     async def on_step(browser_state, agent_output, step_number):
         if shared and browser_session.agent_focus_target_id:
             agent_tabs.add(browser_session.agent_focus_target_id)
+        # A check that the visitor is a person is never the agent's to pass: it pauses here, before it acts.
+        if turns.pending is None:
+            check = await _human_check(browser_session)
+            if check:
+                turns.want("human_check", check)
         screenshot = getattr(browser_state, "screenshot", None)  # base64; None when use_vision=False
         if frame_queue is not None and screenshot:
             _push_frame(frame_queue, screenshot)
@@ -1992,7 +2250,8 @@ async def apply_with_browser(
         upload_dir = tempfile.mkdtemp(prefix="windrush-apply-")
         cv_upload = _named_copy(cv_path, upload_dir, upload_name(cv_profile, "CV"))
         letter_upload = _named_copy(cover_letter_path, upload_dir, upload_name(cv_profile, "Cover Letter"))
-        task = _build_task(job_url, cv_profile, cover_letter, job_email, job_password, cv_upload, letter_upload)
+        task = _build_task(job_url, cv_profile, cover_letter, job_email, job_password, cv_upload, letter_upload,
+                           can_hand_over=can_hand_over)
         agent = Agent(
             task=task,
             llm=llm,
@@ -2000,7 +2259,8 @@ async def apply_with_browser(
             register_new_step_callback=on_step,
             use_vision=False,
             available_file_paths=[path for path in (cv_upload, letter_upload) if path],
-            tools=_apply_tools(cover_letter, browser_session, answerer, asked, tool_filled, tool_tried),
+            tools=_apply_tools(cover_letter, browser_session, answerer, asked, tool_filled, tool_tried,
+                               turns if can_hand_over else None),
             sensitive_data=sensitive_data,
             # The judge LLM call grades the run from the RAW step history, which browser-use does not
             # redact — e.g. an evaluate() that reads the form back carries the typed password. We
@@ -2011,6 +2271,7 @@ async def apply_with_browser(
             # persona's LinkedIn/GitHub links or a cover letter mentioning "ASP.NET" always trigger.
             initial_actions=[{"navigate": {"url": job_url, "new_tab": False}}],
         )
+        turns.agent = agent
         agent_task = asyncio.create_task(agent.run(max_steps=_MAX_FILL_STEPS))
         if frame_queue is not None:
             screencast_task = asyncio.create_task(_cdp_screencaster(browser_session, frame_queue))
@@ -2019,18 +2280,45 @@ async def apply_with_browser(
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _UNATTENDED_FILL_S if decide is not None else None
         timed_out = False
+        turn_error = ""          # why the run stopped at a turn the user didn't take
+        held_back: list = []     # the user's other instructions while it fills: theirs for the review, as before
         while not agent_task.done():
             if deadline is not None and loop.time() > deadline:
                 timed_out = True
                 agent_task.cancel()
                 await asyncio.wait({agent_task}, timeout=15)
                 break
+            if turns.pending:
+                started, outcome = loop.time(), {}
+                async for event in _users_turn(turns, browser_session, shared,
+                                               instruction_queue if decide is None else None,
+                                               your_turn if decide is not None and can_hand_over else None, outcome):
+                    yield event
+                if deadline is not None:
+                    deadline += loop.time() - started       # the user's time isn't the agent's
+                if outcome.get("cancelled"):
+                    # Let the stopped agent wind down: cancelled now, browser-use's own event bus is left running.
+                    await asyncio.wait({agent_task}, timeout=10)
+                    yield {"action": "Cancelled by user", "screenshot": None, "blocked": False, "reason": None,
+                           "done": True, "cancelled": True}
+                    return
+                turn_error = outcome.get("error", "")
+                continue
+            if decide is None:
+                for raw in _drain(instruction_queue):
+                    _, word = _command(raw)
+                    if word == "pause":               # then 'resume' or 'skip' (see _users_turn)
+                        turns.want("paused", "")
+                    elif word != "resume":            # a stray resume: it isn't paused
+                        held_back.append(raw)
             try:
                 yield await asyncio.wait_for(step_queue.get(), timeout=1.0)
             except asyncio.TimeoutError:
                 pass
         while not step_queue.empty():
             yield step_queue.get_nowait()
+        for raw in held_back:
+            instruction_queue.put_nowait(raw)
 
         agent_error = ""
         ready = False
@@ -2052,6 +2340,7 @@ async def apply_with_browser(
             else:
                 agent_error = _redact(str(exc), job_password) or type(exc).__name__
             logger.warning("browser agent failed: %s", agent_error)
+        agent_error = agent_error or turn_error
 
         if not _has_page(browser_session):
             yield {"action": f"Browser error: {agent_error or 'no page was opened'}", "screenshot": None,
@@ -2158,10 +2447,14 @@ async def apply_with_browser(
                     pass
         try:
             if shared:
-                # The user's browser: close the agent's own tabs (bar a form left for the user) and let go, never
-                # the browser.
-                await _close_agent_tabs(browser_session, shared_cdp, users_tabs, agent_tabs, keep=form_tab)
-                await browser_session.stop()
+                # The user's browser: let go of it, never closing it, then close the agent's own tabs (bar a form
+                # left for the user).
+                mine = await _agent_tabs(browser_session, users_tabs, agent_tabs)
+                try:
+                    await asyncio.wait_for(browser_session.stop(), 15)
+                except Exception as exc:
+                    logger.debug("letting go of the shared browser failed: %s", exc)
+                await _close_tabs(shared_cdp, mine - {form_tab})
             else:
                 await browser_session.kill()
         except Exception as exc:

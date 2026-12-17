@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Apply – Northwind Labs</title></head>
+<body>
+<!--
+  A form with a stand-in for a check that the visitor is a person, picked by ?check=:
+    box        an "I'm not a robot" box (reCAPTCHA's anchor frame), unanswered
+    solved     the same box, answered
+    invisible  the invisible reCAPTCHA badge every Greenhouse form carries: not a check the page shows
+    hidden     reCAPTCHA's picture-puzzle frame, kept hidden until it's needed
+    puzzle     that frame, shown
+    turnstile  Cloudflare's box, unanswered
+    cloudflare Cloudflare's "Just a moment..." page
+    none       no check at all
+  The "I'm a person" button at the top left answers it, as the user would.
+  The frames load this site's own 404 page: only where they point and how they show matters.
+-->
+<button id="person" type="button" style="position:fixed;left:0;top:0;width:200px;height:60px">I'm a person</button>
+<h1 style="margin-top:80px">Product Analyst</h1>
+<form id="apply" onsubmit="return false">
+  <label for="first">First name</label> <input id="first" name="first">
+  <div id="check"></div>
+  <textarea name="g-recaptcha-response" style="display:none"></textarea>
+  <input type="hidden" name="cf-turnstile-response">
+</form>
+<script>
+  const q = new URLSearchParams(location.search);
+  const check = q.get('check') || 'none';
+  const box = document.getElementById('check');
+  const frame = (src, w, h, style = '') =>
+    `<iframe src="${src}" width="${w}" height="${h}" style="border:0;${style}"></iframe>`;
+  const response = document.querySelector('[name="g-recaptcha-response"]');
+  if (check === 'box' || check === 'solved')
+    box.innerHTML = frame('/recaptcha/api2/anchor?k=test&size=normal', 304, 78);
+  if (check === 'solved') response.value = 'answered';
+  if (check === 'invisible')
+    box.innerHTML = frame('/recaptcha/api2/anchor?k=test&size=invisible', 256, 60);
+  if (check === 'hidden')
+    box.innerHTML = '<div style="visibility:hidden;position:absolute;top:-10000px">'
+      + frame('/recaptcha/api2/bframe?k=test', 400, 580) + '</div>';
+  if (check === 'puzzle') box.innerHTML = frame('/recaptcha/api2/bframe?k=test', 400, 580);
+  if (check === 'turnstile') box.innerHTML = frame('/challenges.cloudflare.com/turnstile/v0/test', 300, 65);
+  if (check === 'cloudflare') document.title = 'Just a moment...';
+  document.getElementById('person').onclick = () => {
+    response.value = 'answered';
+    document.querySelector('[name="cf-turnstile-response"]').value = 'answered';
+    if (check === 'puzzle') box.innerHTML = '';
+    if (check === 'cloudflare') document.title = 'Apply – Northwind Labs';
+  };
+</script>
+</body>
+</html>

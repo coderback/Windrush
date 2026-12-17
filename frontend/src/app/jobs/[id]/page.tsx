@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { authFetch } from "@/app/api";
-import BrowserView, { BrowserFrame, sendInstruction } from "@/components/BrowserView";
+import BrowserView, { BrowserFrame, sendInstruction, type Turn } from "@/components/BrowserView";
 import SponsorshipPanel, { useSponsorship, VERDICT_TONE, viewVerdict } from "@/components/SponsorshipPanel";
 import DocEditor, { CVDoc, LetterDoc, letterToText } from "@/components/DocEditor";
 import ReviewLayout, { AgentNotes, type LogLine } from "@/components/ReviewLayout";
@@ -106,6 +106,7 @@ export default function JobDetailPage() {
   const [browserBlocked, setBrowserBlocked] = useState(false);
   const [browserReason, setBrowserReason] = useState<string | null>(null);
   const [browserInteractive, setBrowserInteractive] = useState(false);
+  const [turn, setTurn] = useState<Turn | null>(null);   // the agent waits for you (a check, a sign-in, a pause)
   // The agent's summary ("Needs your input: …" first); sent once, kept for the whole review.
   const [browserNotes, setBrowserNotes] = useState<string | null>(null);
   // The form's questions, each with its answer and where it came from; sent with the notes.
@@ -325,12 +326,16 @@ export default function JobDetailPage() {
         setLog((prev) => (prev[prev.length - 1]?.text === action ? prev : [...prev, { t, text: action }]));
       }
     }
+    if (typeof ev.your_turn === "boolean") {
+      setTurn(ev.your_turn ? { kind: String(ev.turn_kind ?? ""), detail: String(ev.turn_detail ?? "") } : null);
+    }
     if (typeof ev.notes === "string") setBrowserNotes(ev.notes);
     if (Array.isArray(ev.questions)) setBrowserQuestions(ev.questions as FormAnswer[]);
     if (ev.type === "done") {
       setEnded({ submitted: ev.submitted === true });
       setBrowserBlocked(false);
       setBrowserInteractive(false);
+      setTurn(null);
     }
   };
 
@@ -346,6 +351,7 @@ export default function JobDetailPage() {
     setBrowserScreenshot(null);
     setBrowserAction("");
     setBrowserBlocked(false);
+    setTurn(null);
     setSessionId("");
     setLog([]);
     startTs.current = null;
@@ -702,19 +708,24 @@ export default function JobDetailPage() {
     }
   })();
 
+  // The review: the agent has filled the form and stopped before the final submit (not a turn mid-way).
+  const atReview = browserBlocked && !turn;
   const review = started && step === 4 && (
     <ReviewLayout
       headingLevel={2}
-      tone={ended ? (ended.submitted ? "teal" : "neutral") : browserBlocked ? "amber" : "teal"}
-      status={ended ? (ended.submitted ? "Submitted" : "Session ended") : browserBlocked ? "Paused before the final submit" : "The agent is filling the form"}
+      tone={ended ? (ended.submitted ? "teal" : "neutral") : browserBlocked || turn ? "amber" : "teal"}
+      status={ended ? (ended.submitted ? "Submitted" : "Session ended") : turn ? "Your turn · agent paused"
+        : browserBlocked ? "Paused before the final submit" : "The agent is filling the form"}
       title={`${job.title} · ${job.company}`}
       subtitle={ended
         ? ended.submitted ? "Sent. It's in your applications as Applied." : "Nothing was sent from this session. You can run the agent again."
+        : turn ? "It won't touch the page until you resume it."
         : browserBlocked ? "Check what the agent entered. You can click and type on the page yourself at any point."
         : "It stops before the final submit button and waits for you. Leaving this page closes its browser."}
       frame={sessionId && !ended ? (
         <BrowserView action={browserAction} screenshot={browserScreenshot} blocked={browserBlocked} reason={browserReason}
-          sessionId={sessionId} interactive={browserInteractive} url={job.url} onInstructionSent={() => setBrowserBlocked(false)} />
+          sessionId={sessionId} interactive={browserInteractive} url={job.url} onInstructionSent={() => setBrowserBlocked(false)}
+          turn={turn} />
       ) : (
         <BrowserFrame url={job.url}>
           <div className="flex-1 min-h-[280px] flex flex-col items-center justify-center gap-3 p-6 text-center bg-subtle">
@@ -737,10 +748,10 @@ export default function JobDetailPage() {
         </BrowserFrame>
       )}
       side={<AgentNotes notes={browserNotes} log={log} />}
-      skip={{ onClick: () => instruct("skip"), disabled: !browserBlocked || !!ended, busy: sending === "skip" }}
-      done={{ onClick: () => instruct("done"), disabled: !browserBlocked || !!ended, busy: sending === "done" }}
-      submit={{ onClick: () => instruct("submit"), disabled: !browserBlocked || !!ended, busy: sending === "submit",
-        hint: !ended && !browserBlocked ? "Available once the agent pauses." : undefined }}
+      skip={{ onClick: () => instruct("skip"), disabled: !atReview || !!ended, busy: sending === "skip" }}
+      done={{ onClick: () => instruct("done"), disabled: !atReview || !!ended, busy: sending === "done" }}
+      submit={{ onClick: () => instruct("submit"), disabled: !atReview || !!ended, busy: sending === "submit",
+        hint: !ended && !atReview ? "Available once the agent has filled the form." : undefined }}
     />
   );
 
@@ -829,7 +840,7 @@ export default function JobDetailPage() {
           <FormQuestions questions={browserQuestions} company={job.company}
             savedNote={sessionId && !ended ? "Saved for your next form." : "Saved for your next form. Fill it in on the page too, then submit."}
             onFill={sessionId && !ended ? async (answers) => {
-              if (!browserInteractive) throw new Error("Wait until the agent has paused on the form, then try again.");
+              if (!browserInteractive || turn) throw new Error("Wait until the agent has filled the form, then try again.");
               await sendInstruction(sessionId, { type: "answers", answers });
               setBrowserBlocked(false);
               setBrowserInteractive(false);

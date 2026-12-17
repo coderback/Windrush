@@ -81,3 +81,12 @@ def test_an_attached_session_is_not_taken_for_one_the_agent_launched(monkeypatch
     assert session.is_local is False and session.cdp_url == "http://127.0.0.1:9222"
     monkeypatch.delenv(shared_browser.ENV)
     assert ba._browser_session().is_local is True
+
+
+def test_the_task_says_what_is_never_the_agents_to_do():
+    import app.browser_agent as ba
+    watched = ba._build_task("https://x.example/job", {}, "", "", "", "", can_hand_over=True)
+    assert "call hand_over_to_user" in watched and "a check that you're a person" in watched
+    alone = ba._build_task("https://x.example/job", {}, "", "", "", "")
+    assert "hand_over_to_user" not in alone
+    assert "Never try to get past a check that you're a person" in alone and "success=false" in alone

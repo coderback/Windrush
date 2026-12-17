@@ -26,7 +26,8 @@ function ReviewQueue() {
   const apps = useResource<Application[]>("/api/applications");
   const runs = useResource<AutopilotRun[]>("/api/autopilot/runs");
   const heldByAutopilot = (runs.data ?? []).filter((r) =>
-    r.outcome === "needs_you" || r.outcome === "unconfirmed" || r.outcome === "awaiting_code").length;
+    r.outcome === "needs_you" || r.outcome === "unconfirmed" || r.outcome === "awaiting_code"
+    || r.outcome === "your_turn").length;
   const [busy, setBusy] = useState<"skip" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
 

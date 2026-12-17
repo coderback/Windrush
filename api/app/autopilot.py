@@ -284,8 +284,20 @@ class _Candidate:
 _runs: dict[str, _Run] = {}           # user id → the run in progress
 _last: dict[str, dict] = {}           # user id → how the last run ended
 _codes: dict[str, asyncio.Future] = {}   # run id → the code the user types in, while its form waits for one
+_turns: dict[str, asyncio.Future] = {}   # run id → the user's word (go on or not), while its form waits for them
 _DOCUMENTS_S = 10 * 60                # a CV and letter take a minute or two; past this the model isn't answering
 _CODE_WAIT_S = 10 * 60                # how long a form held open for an emailed code waits for the user's
+_TURN_WAIT_S = 15 * 60                # how long a form waits for the user to take their turn in their own browser
+
+
+def take_turn(run_id: str, go: bool) -> bool:
+    """The user's word on a form waiting for them in their own browser (a check that they're a person, a sign-in):
+    True when they've done it and the agent carries on, False to give the job up. False when none is waiting."""
+    waiting = _turns.get(run_id)
+    if waiting is None or waiting.done():
+        return False
+    waiting.set_result(go)
+    return True
 
 
 def give_code(run_id: str, code: str) -> bool:
@@ -811,13 +823,31 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                                          submit_clicked_at=_clicked_now())
             return code
 
+        async def your_turn(kind: str, detail: str) -> bool:
+            # The page wants what only the user can do, in their own browser: the run waits for them (take_turn).
+            heading = browser_agent.TURN_HEADINGS.get(kind, "The agent needs you")
+            what = heading if detail == heading else f"{heading}: {detail}"
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="your_turn", reasons=[
+                f"{what}. Do it in the Windrush browser, then press Resume here within {_TURN_WAIT_S // 60} minutes, "
+                f"or Skip to leave this job."[:600]])
+            waiting = asyncio.get_running_loop().create_future()
+            _turns[run_id] = waiting
+            try:
+                go = await asyncio.wait_for(waiting, _TURN_WAIT_S)
+            except asyncio.TimeoutError:
+                go = False
+            finally:
+                _turns.pop(run_id, None)
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="running", reasons=[])
+            return go
+
         state.step = "Filling in the form"
         core = persona.get("core_info") or {}
         async with aclosing(browser_agent.apply_with_browser(
             job["url"], persona, text, asyncio.Queue(), None,
             job_email=core.get("job_email", ""), job_password=tracker.get_job_password(user_id),
             cv_path=_pdf(cv_doc_id), cover_letter_path=_pdf(letter_doc_id), answerer=answerer, decide=decide,
-            ask_code=ask_code if live else None,
+            ask_code=ask_code if live else None, your_turn=your_turn,
         )) as steps:
             async for step in steps:
                 if step.get("done"):

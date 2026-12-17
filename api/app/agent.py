@@ -1560,6 +1560,9 @@ async def run_apply(
                     event["notes"] = step["notes"]
                 if step.get("questions"):
                     event["questions"] = step["questions"]
+                if "your_turn" in step:        # the agent waits for the user (True), or has gone back to work
+                    event.update(your_turn=step["your_turn"], turn_kind=step.get("turn_kind", ""),
+                                 turn_detail=step.get("turn_detail", ""))
                 yield _sse(event_type, event)
                 if step.get("done"):
                     submitted = bool(step.get("submitted"))

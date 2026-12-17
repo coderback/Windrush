@@ -15,7 +15,19 @@ interface Props {
   /** The page the agent opened, for the address bar. */
   url?: string;
   onInstructionSent?: () => void;
+  /** Set while the agent waits for you: what kind of page it met, and what the page asks for. */
+  turn?: Turn | null;
 }
+
+export interface Turn { kind: string; detail: string }
+
+/** As browser_agent.TURN_HEADINGS. */
+const TURN_HEADINGS: Record<string, string> = {
+  human_check: "The site wants to check you're a person",
+  sign_in: "The site wants you to sign in",
+  email_code: "The site sent you a code",
+  paused: "You paused the agent",
+};
 
 const BROWSER_W = 1280;
 const BROWSER_H = 800;
@@ -60,7 +72,7 @@ export function BrowserFrame({ url, live, children, footer }: {
 }
 
 export default function BrowserView({
-  action, screenshot, blocked, reason, sessionId, interactive, url, onInstructionSent,
+  action, screenshot, blocked, reason, sessionId, interactive, url, onInstructionSent, turn,
 }: Props) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -160,10 +172,16 @@ export default function BrowserView({
             <span aria-hidden="true" className="w-3 h-3 rounded-[3px] border-[1.5px] border-amber bg-amber-wash-2" />Needs you
           </span>
           <span className="sm:ml-auto">{interactive ? "Click or type on the page to take over" : action}</span>
+          {!blocked && !turn && sessionId && (
+            <button type="button" onClick={() => send("pause")} disabled={sending} className={buttonClass("secondary", "xs")}>
+              Pause
+            </button>
+          )}
         </div>
-        {blocked && (
+        {turn && <TurnCard turn={turn} reason={reason} sending={sending} send={send} />}
+        {blocked && (!turn || interactive) && (
           <div className="flex flex-col gap-2">
-            {reason && !interactive && <p className="m-0 text-[13px] text-amber-ink">{reason}</p>}
+            {reason && !interactive && !turn && <p className="m-0 text-[13px] text-amber-ink">{reason}</p>}
             <div className="flex flex-wrap gap-2">
               <label htmlFor="browser-type" className="sr-only">
                 {interactive ? "Type into the page" : "Instruction for the agent"}
@@ -206,5 +224,27 @@ export default function BrowserView({
         )}
       </div>
     </BrowserFrame>
+  );
+}
+
+/** The agent has stopped for you: what the page wants, and your word when you've done it. */
+function TurnCard({ turn, reason, sending, send }: {
+  turn: Turn; reason: string | null; sending: boolean; send: (payload: object | string) => void;
+}) {
+  const heading = TURN_HEADINGS[turn.kind] ?? "The agent needs you";
+  return (
+    <div role="status" className="flex flex-col gap-2 p-3 rounded-control border border-amber bg-amber-wash-2">
+      <p className="m-0 text-[14px] font-semibold text-amber-ink">{heading}</p>
+      {turn.detail && turn.detail !== heading && <p className="m-0 text-[13px] text-amber-ink">It shows {turn.detail}.</p>}
+      {reason && <p className="m-0 text-[13px] text-amber-ink">{reason}</p>}
+      <span className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => send("resume")} disabled={sending} className={buttonClass("primary", "top")}>
+          {sending ? <Spinner /> : <Icon name="play" size={13} />}I&apos;m done, resume
+        </button>
+        <button type="button" onClick={() => send("skip")} disabled={sending} className={buttonClass("secondary", "top")}>
+          Skip this job
+        </button>
+      </span>
+    </div>
   );
 }
