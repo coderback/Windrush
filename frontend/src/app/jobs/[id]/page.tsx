@@ -107,6 +107,7 @@ export default function JobDetailPage() {
   const [browserReason, setBrowserReason] = useState<string | null>(null);
   const [browserInteractive, setBrowserInteractive] = useState(false);
   const [turn, setTurn] = useState<Turn | null>(null);   // the agent waits for you (a check, a sign-in, a pause)
+  const [browserWarning, setBrowserWarning] = useState<string | null>(null);   // e.g. a form that doesn't look sent
   // The agent's summary ("Needs your input: …" first); sent once, kept for the whole review.
   const [browserNotes, setBrowserNotes] = useState<string | null>(null);
   // The form's questions, each with its answer and where it came from; sent with the notes.
@@ -321,6 +322,7 @@ export default function JobDetailPage() {
       setBrowserBlocked(blocked);
       setBrowserReason(blocked ? (ev.reason as string) ?? null : null);
       setBrowserInteractive(blocked && !!ev.interactive);
+      setBrowserWarning(typeof ev.warning === "string" ? ev.warning : null);
       if (action) {
         const t = typeof ev.timestamp === "number" && startTs.current != null ? ev.timestamp - startTs.current : 0;
         setLog((prev) => (prev[prev.length - 1]?.text === action ? prev : [...prev, { t, text: action }]));
@@ -725,7 +727,7 @@ export default function JobDetailPage() {
       frame={sessionId && !ended ? (
         <BrowserView action={browserAction} screenshot={browserScreenshot} blocked={browserBlocked} reason={browserReason}
           sessionId={sessionId} interactive={browserInteractive} url={job.url} onInstructionSent={() => setBrowserBlocked(false)}
-          turn={turn} />
+          turn={turn} warning={browserWarning} />
       ) : (
         <BrowserFrame url={job.url}>
           <div className="flex-1 min-h-[280px] flex flex-col items-center justify-center gap-3 p-6 text-center bg-subtle">

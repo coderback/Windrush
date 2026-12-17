@@ -89,9 +89,11 @@ def test_fill_review_takeover_then_submit(ba, site, monkeypatch):
 
 def test_failed_submit_keeps_control_then_done(ba, site, monkeypatch):
     monkeypatch.setattr(ba, "_make_browser_llm", lambda: ScriptedLLM(submit_success=False))
-    events = asyncio.run(run_apply_flow(ba, f"{site}/form.html", ["submit", "done"]))
+    events = asyncio.run(run_apply_flow(ba, f"{site}/form.html", ["submit", "done", "done"]))
     assert any("Couldn't confirm" in e["action"] for e in events)
-    assert events[-1]["submitted"] is True
+    # The form is still there unsent: the first 'done' says so, the second is taken at the user's word.
+    assert sum("still looks unsent" in e["action"] for e in events) == 1
+    assert events[-1]["submitted"] is True and not events[-1].get("confirmed")
 
 
 def test_unfinished_fill_then_skip(ba, site, monkeypatch):

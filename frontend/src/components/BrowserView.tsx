@@ -17,6 +17,8 @@ interface Props {
   onInstructionSent?: () => void;
   /** Set while the agent waits for you: what kind of page it met, and what the page asks for. */
   turn?: Turn | null;
+  /** Something to tell you in the review, such as a form that doesn't look sent yet. */
+  warning?: string | null;
 }
 
 export interface Turn { kind: string; detail: string }
@@ -72,7 +74,7 @@ export function BrowserFrame({ url, live, children, footer }: {
 }
 
 export default function BrowserView({
-  action, screenshot, blocked, reason, sessionId, interactive, url, onInstructionSent, turn,
+  action, screenshot, blocked, reason, sessionId, interactive, url, onInstructionSent, turn, warning,
 }: Props) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -182,6 +184,7 @@ export default function BrowserView({
         {blocked && (!turn || interactive) && (
           <div className="flex flex-col gap-2">
             {reason && !interactive && !turn && <p className="m-0 text-[13px] text-amber-ink">{reason}</p>}
+            {warning && <p role="alert" className="m-0 text-[13px] text-amber-ink">{warning}</p>}
             <div className="flex flex-wrap gap-2">
               <label htmlFor="browser-type" className="sr-only">
                 {interactive ? "Type into the page" : "Instruction for the agent"}

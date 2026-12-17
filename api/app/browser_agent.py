@@ -70,6 +70,7 @@ _PROHIBITED_HOSTS = [
 # How long the review / takeover phase waits for the user's next command. Must stay under
 # nginx's proxy_read_timeout (600s) for /api/apply, which sees no bytes while we wait.
 _INPUT_TIMEOUT_S = 300
+_WATCH_S = 3          # in the review, how often the page is read for a confirmation the user brought about
 
 try:
     from browser_use import Agent, BrowserProfile, BrowserSession
@@ -395,6 +396,7 @@ async def _cdp_screencaster(browser_session, frame_queue: asyncio.Queue):
                 pass
 
 
+_NOTHING = object()    # no instruction yet
 DONE_COMMANDS = {"submit", "done", "skip", "cancel", "abort"}
 # Subset of DONE_COMMANDS that mean "the application went in" (vs. abandoned).
 SUBMIT_COMMANDS = {"submit", "done"}
@@ -447,18 +449,24 @@ async def _interactive_session(
     Hand control to the user until they finish. Commands (from BrowserView.tsx):
       JSON {type: click|type|key|scroll} → replayed onto the page via CDP
       'submit' → a short agent clicks the final submit button (submitted if it confirms)
-      'done'   → the user submitted it themselves
+      'done'   → the user submitted it themselves: checked on the page first, and a form that still looks unsent
+                 (its submit button there, nothing confirming it) is only marked sent on a second 'done
       'skip' / 'cancel' / 'abort' → abandon (not submitted)
       JSON {type: answers, answers: [{question, answer, kind, options}]} → `on_answers` puts the answers the
         user gave in the review on the form; its result ({action, notes, questions}) is the next event
       any other text → typed into the focused field
     `notes` (the agent's own summary) and `questions` (what answer_questions answered) ride on the first
-    event only; the UI keeps them for the review.
+    event only; the UI keeps them for the review. While it waits, the page is read every _WATCH_S seconds: when the
+    user sends the form themselves (on the page, in their own browser) and it confirms that, the review ends as sent.
+    A send the page confirmed carries `confirmed: True` and what the page said.
     """
     def interactive(action: str, reason: str, screenshot: str) -> dict:
         return {"action": action, "screenshot": screenshot or None, "blocked": True,
                 "reason": reason, "done": False, "interactive": True}
 
+    # What the page says before anyone sends it, read before the user can act on the review: a confirmation is
+    # only one that appears after this.
+    unsent = await _page_after_submit(browser_session)
     intro = interactive(intro_action, intro_reason, await _screenshot_b64(browser_session))
     if notes:
         intro["notes"] = notes
@@ -466,13 +474,29 @@ async def _interactive_session(
         intro["questions"] = questions
     yield intro
     again = "Click the screenshot or type below. 'submit' sends it, 'done' if you submitted it yourself, 'skip' cancels."
+    warned = False          # 'done' on a form that still looks unsent: said once, then taken at the user's word
 
+    async def sent(line: str) -> dict:
+        return {"action": f'Sent: the page says "{line}"', "screenshot": await _screenshot_b64(browser_session) or None,
+                "blocked": False, "reason": None, "done": True, "submitted": True, "confirmed": True,
+                "confirmation": line}
+
+    loop = asyncio.get_running_loop()
     while True:
-        try:
-            raw = await asyncio.wait_for(instruction_queue.get(), timeout=_INPUT_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            yield {"action": "Session timed out", "screenshot": None, "blocked": False, "reason": None, "done": True}
-            return
+        raw, idle_until = _NOTHING, loop.time() + _INPUT_TIMEOUT_S
+        while raw is _NOTHING:
+            try:
+                raw = await asyncio.wait_for(instruction_queue.get(), timeout=_WATCH_S)
+            except asyncio.TimeoutError:
+                if loop.time() > idle_until:
+                    yield {"action": "Session timed out", "screenshot": None, "blocked": False, "reason": None,
+                           "done": True}
+                    return
+                if unsent is not None:
+                    line = _confirmation(unsent, await _page_after_submit(browser_session))
+                    if line:
+                        yield await sent(line)
+                        return
 
         cmd: dict | None = None
         try:
@@ -507,12 +531,31 @@ async def _interactive_session(
                        "screenshot": await _screenshot_b64(browser_session) or None,
                        "blocked": False, "reason": None, "done": True, "submitted": True}
                 return
-            yield interactive(
+            event = interactive(
                 f"Couldn't confirm the submission{': ' + detail if detail else ''}",
                 "Click the submit button on the screenshot yourself, then type 'done' — or 'skip' to cancel.",
                 await _screenshot_b64(browser_session),
             )
+            event["warning"] = ("Couldn't confirm it was sent: nothing on the page says it went in. Send it on the "
+                                "page and Windrush will see it, or press Skip.")
+            yield event
             continue
+
+        if word in SUBMIT_COMMANDS:
+            after = await _page_after_submit(browser_session)
+            line = _confirmation(unsent, after) if unsent is not None else ""
+            if line:
+                yield await sent(line)
+                return
+            if after is not None and after.get("button") and not warned:
+                warned = True
+                event = interactive(
+                    "The form still looks unsent: its submit button is there and nothing on the page says it went in",
+                    "Send it on the page and Windrush will see it, or press Done again to mark it sent anyway.",
+                    await _screenshot_b64(browser_session))
+                event["warning"] = f"{event['action']}. {event['reason']}"
+                yield event
+                continue
 
         if word in DONE_COMMANDS:
             if word in SUBMIT_COMMANDS:
@@ -1018,15 +1061,21 @@ async def _page_after_submit(browser_session) -> dict | None:
         return None
 
 
+def _confirmation(before: dict | None, after: dict | None) -> str:
+    """A line on the page saying the application went in ("Thank you for applying") that wasn't there `before`."""
+    new = [line for line in (after or {}).get("lines", []) if line not in (before or {}).get("lines", [])]
+    return new[0] if new else ""
+
+
 def _went_in(ok: bool, detail: str, before: dict | None, after: dict | None) -> tuple[bool, str]:
     """The submit agent's verdict, set against the page itself: a confirmation that wasn't there before counts even when
     the agent ran out of steps before seeing it, and its "done" doesn't while the form's submit button is still there
     and nothing confirms it."""
     if after is None:
         return ok, detail
-    new = [line for line in after["lines"] if line not in (before or {}).get("lines", [])]
+    new = _confirmation(before, after)
     if new:
-        return True, detail if ok and detail else new[0]
+        return True, detail if ok and detail else new
     if ok and after.get("button"):
         return False, f"The form is still on the page with nothing to say it was sent. {detail}".strip()
     return ok, detail
