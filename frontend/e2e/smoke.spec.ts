@@ -29,11 +29,12 @@ const app = (id: string, status: string, extra: object = {}) => ({
 });
 
 /** What every signed-in page asks for: the sidebar reads the persona, the applications, autopilot's runs, the inbox
-    and the profile suggestions. */
+    and the profile suggestions; Applications asks for jobs tracked twice, and a job page whether it's been applied to. */
 const NO_SUGGESTIONS = { suggestions: [], reading: "", sources: { github: { address: "" }, website: { address: "" },
                                                                  linkedin: { address: "" } } };
 const SHELL = { "GET /api/persona": PERSONA, "GET /api/applications": [], "GET /api/autopilot/runs": [],
-                "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS };
+                "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS,
+                "GET /api/applications/duplicates": { groups: [] }, "POST /api/applications/match": { match: null } };
 
 test("a signed-out visitor is sent to the login page", async ({ page }) => {
   const api = await mockApi(page, {});
