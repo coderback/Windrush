@@ -53,7 +53,6 @@ _FEED_DEPTH = 2000      # feed jobs looked through for ones autopilot can apply 
                         # supported tracker, and what's been tried stays in it: 60 left 10 of 269 in reach
 _SCORE_PER_RUN = 15     # fit-scored at a time (one model call per 5, at once) …
 _SCORE_MAX = 45         # … and per run, when too few of the first ones fit
-_SCORE_BATCH = 5        # what score_job_fit takes at once
 _PREVIEWS_AT_ONCE = 6
 _PARK_PER_RUN = 10      # forms parked on their questions without being opened, per run
 _RECHECK_PER_RUN = 20   # held forms whose questions are asked again, per run
@@ -66,7 +65,6 @@ _MAX_FILLS = 8
 _EVERY = timedelta(hours=6)         # scheduled runs, while autopilot is on
 _TICK_S = 60
 _NUDGE_AFTER_S = 120                # a scheduled user's new answers are picked up once they've stopped for this long
-_DESCRIPTION_CHARS = 2500           # of each ad, for scoring: what it asks for often comes after who they are
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────────────────────
@@ -377,24 +375,8 @@ async def _feed(user_id: str, persona: dict, rows: list[dict], again: set[str]) 
 
 async def _fit_scores(jobs: list[dict], persona: dict) -> dict[str, dict]:
     """job id → score_job_fit's verdict {fit_score, level_match, reasoning…}; jobs it couldn't score are missing."""
-    async def score(chunk: list[dict]) -> list[dict]:
-        batch = [{"job_id": str(j["id"]), "title": j.get("title", ""), "company": j.get("company", ""),
-                  "location": j.get("location", ""), "level": j.get("level", ""),
-                  "description": (j.get("description") or "")[:_DESCRIPTION_CHARS]} for j in chunk]
-        try:
-            result = await agent.execute_tool("score_job_fit", {"jobs": batch, "persona": persona})
-        except Exception as exc:
-            logger.warning("autopilot: fit scoring failed: %s", exc)
-            return []
-        return result.get("ranked_jobs") or []
-
-    chunks = [jobs[i:i + _SCORE_BATCH] for i in range(0, len(jobs), _SCORE_BATCH)]
-    out: dict[str, dict] = {}
-    for verdicts in await asyncio.gather(*(score(c) for c in chunks)):
-        for verdict in verdicts:
-            if isinstance(verdict, dict) and isinstance(verdict.get("fit_score"), (int, float)):
-                out[str(verdict.get("job_id"))] = verdict
-    return out
+    from . import job_fit
+    return await job_fit.fit_scores(jobs, persona)
 
 
 # ── Carrying on with what earlier runs left ───────────────────────────────────────────────────

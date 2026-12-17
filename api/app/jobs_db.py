@@ -832,6 +832,7 @@ def get_jobs(
     no_degree: bool = False,
     career_stage: str = "",
     needs_sponsorship: bool = False,
+    fits: dict[str, dict] | None = None,
 ) -> tuple[list[dict], bool]:
     """
     Filter in SQL, then rank and paginate: by `rank_score` (similarity to `persona_vector`, nudged
@@ -845,7 +846,9 @@ def get_jobs(
     full. `sponsorship` is one of SPONSORSHIP_FILTERS ("" = any); `marks` ({job id: OFFERED or
     NOT_OFFERED}) are the user's own calls, which win over the ad and the register. `max_years` hides
     jobs asking for more years of experience and `no_degree` jobs requiring a degree; a job whose ad
-    doesn't say (or hasn't been read yet, see job_attributes.py) is kept.
+    doesn't say (or hasn't been read yet, see job_attributes.py) is kept. `fits` ({job id: the user's stored fit,
+    see job_fit}) rank a scored job by the model's fit score instead of the similarity, and are put on the job
+    (fit_score, fit_level, fit_reason).
     Returns (jobs, has_more). Blocking: call via asyncio.to_thread() from async code.
     """
     candidates, groups = _matching(
@@ -857,7 +860,8 @@ def get_jobs(
         _rank_semantically(candidates, persona_vector)
         context = _RankContext(groups, career_stage, needs_sponsorship, marks or {})
         for job in candidates:
-            job["rank_score"] = round(job["semantic_score"] + _boost(job, context), 4)
+            base = _with_fit(job, (fits or {}).get(str(job.get("id"))))
+            job["rank_score"] = round(base + _boost(job, context), 4)
         candidates.sort(key=lambda j: j["rank_score"], reverse=True)  # stable: ties stay newest-first
     else:
         for job in candidates:
@@ -963,6 +967,17 @@ class _RankContext:
         self.needs_sponsorship = needs_sponsorship
         self.marks = marks
         self.now = datetime.now(timezone.utc)
+
+
+def _with_fit(job: dict, fit: dict | None) -> float:
+    """Put the model's fit on the job, when it's been scored, and return what ranks it: the fit (0-100, as 0-1),
+    else the text similarity, on much the same scale (most jobs are 0.6-0.75 similar)."""
+    if not fit or fit.get("fit_score") is None:
+        return job["semantic_score"]
+    job["fit_score"] = int(fit["fit_score"])
+    job["fit_level"] = fit.get("level_match") or ""
+    job["fit_reason"] = fit.get("reasoning") or ""
+    return job["fit_score"] / 100
 
 
 def _boost(job: dict, ctx: _RankContext) -> float:

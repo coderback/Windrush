@@ -14,6 +14,9 @@ export interface Job {
   exposure_score?: number | null;
   exposure_occupation?: string | null;
   semantic_score?: number;
+  fit_score?: number;              // the model's fit with this user's profile, read in the background (job_fit)
+  fit_level?: string;              // "strong" | "ok" | "reach"
+  fit_reason?: string;
   tags?: string | string[];
   source?: string;
   level?: string;

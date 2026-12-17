@@ -179,6 +179,13 @@ def init_db(db_path: str = "") -> None:
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_job ON autopilot_runs(user_id, job_id)")
         con.execute(_CREATE_STATUS_HISTORY_TABLE)
         con.execute("CREATE INDEX IF NOT EXISTS idx_status_history_user ON status_history(user_id, changed_at)")
+        # Each user's fit with feed jobs, read by the model in the background (see job_fit): `profile_key` is the
+        # version of the profile the score was judged against, `tries` the reads that failed against `tried_key`'s.
+        con.execute("CREATE TABLE IF NOT EXISTS job_fits (user_id TEXT NOT NULL, job_id TEXT NOT NULL, "
+                    "profile_key TEXT NOT NULL DEFAULT '', fit_score INTEGER, level_match TEXT, reasoning TEXT, "
+                    "matched_skills TEXT, skill_gaps TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_key TEXT, "
+                    "scored_at TEXT, "
+                    "PRIMARY KEY (user_id, job_id))")
         # Groups of applications the user said aren't one job (see duplicate_groups): ids_key is their sorted ids.
         con.execute("CREATE TABLE IF NOT EXISTS duplicate_dismissals (user_id TEXT NOT NULL, ids_key TEXT NOT NULL, "
                     "dismissed_at TEXT NOT NULL, PRIMARY KEY (user_id, ids_key))")
@@ -297,6 +304,78 @@ def _distinct_text(items) -> list[str]:
             seen.add(text.lower())
             out.append(text)
     return out
+
+
+# ── Fit with feed jobs (see job_fit) ──────────────────────────────────────────
+
+def users_with_profiles() -> list[str]:
+    """Ids of the users whose profile says enough to judge a job's fit by: target titles, experience or skills."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT id, persona FROM users").fetchall()
+    con.close()
+    out = []
+    for user_id, raw in rows:
+        try:
+            persona = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(persona, dict) and (persona.get("history") or persona.get("skills")
+                                          or (persona.get("preferences") or {}).get("target_titles")):
+            out.append(user_id)
+    return out
+
+
+def job_fits(user_id: str) -> dict[str, dict]:
+    """{job id: {fit_score, level_match, reasoning, matched_skills, skill_gaps, profile_key, tries, tried_key}}
+    for the user; fit_score is None for a job only tried."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT * FROM job_fits WHERE user_id = ?", (user_id,)).fetchall()
+    con.close()
+    out = {}
+    for r in rows:
+        fit = dict(r)
+        for key in ("matched_skills", "skill_gaps"):
+            try:
+                fit[key] = json.loads(fit[key] or "[]")
+            except json.JSONDecodeError:
+                fit[key] = []
+        out[fit.pop("job_id")] = fit
+    return out
+
+
+def store_job_fits(user_id: str, profile_key: str, verdicts: dict[str, dict], missed: list[str] = ()) -> None:
+    """Keep the model's verdicts ({job id: score_job_fit's verdict}) against this version of the profile; `missed`
+    are jobs it gave none for, counted so a job it can't read isn't tried for ever."""
+    if not _DB_PATH:
+        init_db()
+    now = datetime.now(timezone.utc).isoformat()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        for job_id, v in verdicts.items():
+            score = v.get("fit_score")
+            con.execute(
+                "INSERT INTO job_fits (user_id, job_id, profile_key, fit_score, level_match, reasoning, matched_skills, "
+                "skill_gaps, tries, scored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, job_id) DO "
+                "UPDATE SET profile_key = excluded.profile_key, fit_score = excluded.fit_score, "
+                "level_match = excluded.level_match, reasoning = excluded.reasoning, "
+                "matched_skills = excluded.matched_skills, skill_gaps = excluded.skill_gaps, tries = 0, "
+                "tried_key = NULL, scored_at = excluded.scored_at",
+                (user_id, job_id, profile_key, max(0, min(100, int(score))), str(v.get("level_match") or "")[:20],
+                 str(v.get("reasoning") or "")[:500], json.dumps([str(x) for x in v.get("matched_skills") or []][:12]),
+                 json.dumps([str(x) for x in v.get("skill_gaps") or []][:12]), now))
+        for job_id in missed:
+            # A miss against a newer profile starts its count again, and keeps any older score to show meanwhile.
+            con.execute(
+                "INSERT INTO job_fits (user_id, job_id, tries, tried_key) VALUES (?, ?, 1, ?) "
+                "ON CONFLICT(user_id, job_id) DO UPDATE SET tries = CASE WHEN job_fits.tried_key = excluded.tried_key "
+                "THEN job_fits.tries + 1 ELSE 1 END, tried_key = excluded.tried_key",
+                (user_id, job_id, profile_key))
+    con.close()
 
 
 def application_links() -> list[str]:
