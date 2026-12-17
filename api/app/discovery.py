@@ -21,7 +21,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timedelta, timezone
 
-from . import job_searcher, jobs_db, tracker
+from . import job_searcher, jobs_db, search_plan, tracker
 
 logger = logging.getLogger("windrush.discovery")
 
@@ -73,10 +73,10 @@ def shutdown() -> None:
 
 
 def _collect_in_process(queries: list[str], locations: list[str], web_search: bool,
-                        boards: dict[str, list[tuple[str, str]]]) -> list[dict]:
+                        boards: dict[str, list[tuple[str, str]]], skip: list[str] | None = None) -> list[dict]:
     """Worker-process entry point: run the async multi-source search on its own event loop."""
     from .job_searcher import collect_jobs
-    return asyncio.run(collect_jobs(queries, locations, web_search=web_search, boards=boards))
+    return asyncio.run(collect_jobs(queries, locations, web_search=web_search, boards=boards, skip=skip))
 
 
 def _harvest_in_process(progress: dict, candidates: list[tuple[str, str]], locations: list[str], pages: int) -> dict:
@@ -105,9 +105,15 @@ def _boards() -> dict[str, list[tuple[str, str]]]:
     return job_searcher._all_boards(jobs_db.found_boards(), jobs_db.gone_boards())
 
 
+def title_skips() -> list[str]:
+    """The title words that rule a job out, from every user's profile (search_plan.skip_words)."""
+    return search_plan.skip_words([tracker.get_user_persona(u) for u in tracker.users_with_profiles()])
+
+
 async def _in_pool(queries: list[str], locations: list[str], web_search: bool) -> list[dict]:
     boards = await asyncio.to_thread(_boards)
-    return await _run_in_pool(_collect_in_process, queries, locations, web_search, boards)
+    skip = await asyncio.to_thread(title_skips)
+    return await _run_in_pool(_collect_in_process, queries, locations, web_search, boards, skip)
 
 
 async def search_jobs(query: str, locations: list[str], web_search: bool = True) -> list[dict]:
@@ -338,6 +344,10 @@ async def _collect() -> dict | None:
     """One collection: search every target title in one pass over the sources, store what's found,
     then expire the jobs nobody has listed for _UNSEEN_DAYS. Returns the stored run, or None when no
     user has a target title."""
+    try:   # titles related to a changed profile, searched from this collection on
+        await search_plan.refresh_related()
+    except Exception:
+        logger.exception("suggesting related titles failed; searching the ones already known")
     searches, locations = await asyncio.to_thread(collection_plan)
     if not searches:
         logger.info("collection skipped: no user has a target title")

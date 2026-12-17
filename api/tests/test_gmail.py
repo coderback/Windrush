@@ -340,7 +340,8 @@ def test_a_backlog_is_read_oldest_first_over_several_syncs(inbox, user, google, 
     asyncio.run(gmail.sync(user))
     asyncio.run(gmail.sync(user))
     assert {e["gmail_id"] for e in tracker.list_email_events(user)} == {f"b{i}" for i in range(5)}
-    assert google.queries[1].split()[0] == f"after:{start}" and tracker.get_gmail_account(user)["synced_until"] > start
+    syncs = [q for q in google.queries if "linkedin.com" not in q]     # not the job alerts' (job_alerts.read)
+    assert syncs[1].split()[0] == f"after:{start}" and tracker.get_gmail_account(user)["synced_until"] > start
 
 
 def test_an_email_about_an_untracked_application_can_be_added(inbox, user, client, make_user, client_for):

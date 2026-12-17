@@ -434,13 +434,19 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
 def expire_unseen(before: str) -> int:
     """Expire every live job last seen before `before` (an ISO time): it has closed, or no search looks
     for it any more. It leaves the feed and autopilot but keeps its row, so a job page, a mark or an
-    application that points at it still works, and add_jobs revives it if a source lists it again."""
+    application that points at it still works, and add_jobs revives it if a source lists it again. A job from a
+    LinkedIn email (job_alerts.py) is kept until ALERT_DAYS after the last email naming it."""
     if not _DB_PATH:
         init_db()
+    # A job from a LinkedIn email isn't listed by any search: it stays job_alerts.ALERT_DAYS after the last email.
+    from .job_alerts import ALERT_DAYS
+    emailed = (datetime.now(timezone.utc) - timedelta(days=ALERT_DAYS)).isoformat()
     con = sqlite3.connect(_DB_PATH)
     with con:
         cur = con.execute("UPDATE jobs SET expires_at = ? WHERE expires_at IS NULL "
-                          "AND coalesce(updated_at, created_at) < ?", (_now(), before))
+                          "AND coalesce(updated_at, created_at) < ? "
+                          "AND NOT (job_id LIKE 'linkedin-%' AND coalesce(updated_at, created_at) >= ?)",
+                          (_now(), before, emailed))
     con.close()
     return cur.rowcount
 

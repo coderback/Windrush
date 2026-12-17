@@ -639,12 +639,23 @@ _POSITIVE_KW: list[str] = [
     "Graduate", "Junior", "Entry Level", "Associate Engineer", "Trainee Engineer",
 ]
 
-_NEGATIVE_KW: list[str] = [
-    "Intern", "Interns", "Internship", "Internships", ".NET", "Java", "iOS", "Android", "PHP", "Ruby",
-    "Embedded", "Firmware", "FPGA", "ASIC", "Blockchain", "Web3",
-    "Salesforce Admin", "SAP", "Oracle EBS", "Mainframe", "COBOL",
-    "Senior", "Sr", "Staff", "Principal", "Lead", "Head of", "Director", "VP", "Manager",
-]
+# Words in a title that rule it out, unless some user's profile asks for them (search_plan.skip_words): a seniority
+# above early career, an internship, and technologies, each with the words in a profile's skills or target titles
+# that ask for it.
+_SENIOR_KW: list[str] = ["Senior", "Sr", "Staff", "Principal", "Lead", "Head of", "Director", "VP", "Manager"]
+_INTERN_KW: list[str] = ["Intern", "Interns", "Internship", "Internships"]
+_TECH_KW: dict[str, tuple[str, ...]] = {
+    ".NET": (".net", "c#", "asp.net", "f#"), "Java": ("java", "spring", "spring boot"),
+    "iOS": ("ios", "swift", "swiftui", "objective-c"), "Android": ("android", "kotlin"),
+    "PHP": ("php", "laravel", "symfony"), "Ruby": ("ruby", "rails", "ruby on rails"),
+    "Embedded": ("embedded", "embedded systems", "rtos"), "Firmware": ("firmware",),
+    "FPGA": ("fpga", "verilog", "vhdl"), "ASIC": ("asic", "verilog", "vhdl"),
+    "Blockchain": ("blockchain", "solidity", "web3", "ethereum"), "Web3": ("web3", "solidity", "blockchain", "ethereum"),
+    "Salesforce Admin": ("salesforce",), "SAP": ("sap",), "Oracle EBS": ("oracle ebs", "oracle e-business suite"),
+    "Mainframe": ("mainframe", "cobol", "z/os"), "COBOL": ("cobol",),
+}
+# With no profile to go by, all of them.
+_NEGATIVE_KW: list[str] = _INTERN_KW + list(_TECH_KW) + _SENIOR_KW
 
 _SENIORITY_BOOST_KW: list[str] = ["Graduate", "Junior", "Entry Level", "Associate"]
 
@@ -669,11 +680,18 @@ def _names_the_search(title: str, query: str) -> bool:
         for w in words)
 
 
-def _passes_title_filter(title: str, *queries: str) -> bool:
+def skip_pattern(words: list[str] | None) -> re.Pattern | None:
+    """The title words to skip as one pattern: None for the default (_NEGATIVE_KW), [] for none."""
+    if words is None:
+        return _NEGATIVE
+    return _whole_words(words) if words else None
+
+
+def _passes_title_filter(title: str, *queries: str, skip: re.Pattern | None = _NEGATIVE) -> bool:
     """A role we look for (a listed role word, or every word of one of the searches) and none of the roles
-    we skip, all matched as whole words. Link text naming a page of jobs ("Engineering 26 open positions",
+    we skip (`skip`), all matched as whole words. Link text naming a page of jobs ("Engineering 26 open positions",
     "Arm Job Search Results for Graduate") isn't a job."""
-    if _NEGATIVE.search(title) or _NOT_A_JOB.search(title):
+    if (skip is not None and skip.search(title)) or _NOT_A_JOB.search(title):
         return False
     return bool(_POSITIVE.search(title)) or any(_names_the_search(title, q) for q in queries)
 
@@ -2367,7 +2385,8 @@ _ADZUNA_CONCURRENCY = 2
 
 
 async def collect_jobs(queries: list[str], locations: list[str], web_search: bool = True,
-                       boards: dict[str, list[tuple[str, str]]] | None = None) -> list[dict]:
+                       boards: dict[str, list[tuple[str, str]]] | None = None,
+                       skip: list[str] | None = None) -> list[dict]:
     """
     Run every source once for all `queries`: the career pages, job boards and web search are fetched
     once and matched against every query locally; only the aggregators (level 4: Adzuna and Workable's
@@ -2375,8 +2394,10 @@ async def collect_jobs(queries: list[str], locations: list[str], web_search: boo
     deduplicate, apply the title filter, sort seniority-boosted titles first, and return every match.
     `web_search=False` skips level 3: its site: searches don't depend on the queries, so callers run it
     once a day. `boards` are the job boards to fetch ({ats: [(slug, company)]}, see _all_boards), by
-    default the listed ones. Falls back to fixture if all live sources return nothing.
+    default the listed ones. `skip`: the title words that rule a job out (search_plan.skip_words), by default
+    _NEGATIVE_KW. Falls back to fixture if all live sources return nothing.
     """
+    skipped = skip_pattern(skip)
     queries = [q for q in dict.fromkeys((q or "").strip() for q in queries) if q]
     keywords = list(dict.fromkeys(k for q in queries for k in _query_keywords(q)))
     pairs = [(q, area) for area in _aggregator_areas(locations) for q in queries]
@@ -2428,7 +2449,7 @@ async def collect_jobs(queries: list[str], locations: list[str], web_search: boo
         return [dict(j) for j in _FIXTURE]  # copies: callers mutate jobs
 
     # Apply title filter — fall back to unfiltered if filter removes everything
-    filtered = [j for j in deduped if _passes_title_filter(j["title"], *queries)]
+    filtered = [j for j in deduped if _passes_title_filter(j["title"], *queries, skip=skipped)]
     if not filtered:
         logger.warning("Title filter removed all %d results — returning unfiltered", len(deduped))
         filtered = deduped
