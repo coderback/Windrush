@@ -958,6 +958,9 @@ _LEVEL_BOOST = {"junior": {"junior": 0.03, "senior": -0.05}, "experienced": {"ju
 _OFFERED_BOOST = 0.03           # the ad (or the user's mark) says it sponsors visas
 _LICENSED_BOOST = 0.02          # the employer is a licensed sponsor
 _FRESH_BOOST = ((3, 0.02), (7, 0.01))   # first seen within N days
+# A role the model judged a stretch in seniority for the user ranks as if it fit 10 points less: it scored them
+# about as high as roles at their level (73 vs 75 on average), so they filled the middle of the feed.
+_STRETCH_PENALTY = 0.10
 
 
 class _RankContext:
@@ -970,14 +973,15 @@ class _RankContext:
 
 
 def _with_fit(job: dict, fit: dict | None) -> float:
-    """Put the model's fit on the job, when it's been scored, and return what ranks it: the fit (0-100, as 0-1),
-    else the text similarity, on much the same scale (most jobs are 0.6-0.75 similar)."""
+    """Put the model's fit on the job, when it's been scored, and return what ranks it: the fit (0-100, as 0-1, less
+    _STRETCH_PENALTY for a stretch in seniority), else the text similarity, on much the same scale (most jobs are
+    0.6-0.75 similar)."""
     if not fit or fit.get("fit_score") is None:
         return job["semantic_score"]
     job["fit_score"] = int(fit["fit_score"])
     job["fit_level"] = fit.get("level_match") or ""
     job["fit_reason"] = fit.get("reasoning") or ""
-    return job["fit_score"] / 100
+    return job["fit_score"] / 100 - (_STRETCH_PENALTY if job["fit_level"] == "reach" else 0.0)
 
 
 def _boost(job: dict, ctx: _RankContext) -> float:

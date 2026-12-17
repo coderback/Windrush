@@ -76,6 +76,17 @@ def test_the_feed_ranks_a_scored_job_by_its_fit(profiled, client_for, ollama):
     assert jobs[0]["fit_reason"] == "Strong C++ and Python."
 
 
+def test_a_stretch_in_seniority_ranks_below_a_role_at_your_level_that_fits_a_little_less(profiled, client_for, ollama):
+    jobs_db.add_jobs([make_job("j1", "Software Engineer", "Acme", description=AD),
+                      make_job("j2", "Senior Software Engineer", "Beta", description=AD),
+                      make_job("j3", "Platform Engineer", "Gamma", description=AD)])
+    ids = {j["company"]: j["id"] for j in jobs_db.get_jobs(limit=10)[0]}
+    tracker.store_job_fits(profiled, "v1", {ids["Beta"]: _verdict(88, "reach"), ids["Acme"]: _verdict(82, "strong"),
+                                            ids["Gamma"]: _verdict(70, "ok")})
+    jobs = client_for(profiled).get("/jobs").json()["jobs"]
+    assert [(j["company"], j["fit_score"]) for j in jobs] == [("Acme", 82), ("Beta", 88), ("Gamma", 70)]
+
+
 def test_fit_scoring_is_off_with_the_small_local_model(monkeypatch):
     monkeypatch.delenv("JOB_FIT_LLM", raising=False)
     monkeypatch.setenv("LLM_BACKEND", "ollama")
