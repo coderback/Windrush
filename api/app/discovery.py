@@ -79,6 +79,12 @@ def _collect_in_process(queries: list[str], locations: list[str], web_search: bo
     return asyncio.run(collect_jobs(queries, locations, web_search=web_search, boards=boards))
 
 
+def _harvest_in_process(progress: dict, candidates: list[tuple[str, str]], locations: list[str], pages: int) -> dict:
+    """Worker-process entry point: read Common Crawl's index and check candidate boards (see board_harvest)."""
+    from .board_harvest import run
+    return asyncio.run(run(progress, candidates, locations, pages))
+
+
 def _refresh_boards_in_process(lookups: list[str], checks: list[tuple[str, str]]) -> dict:
     """Worker-process entry point: look employers' boards up and check known ones (big JSON, so not here)."""
     from .job_searcher import refresh_boards
@@ -123,15 +129,48 @@ _BOARD_LOOKUPS_PER_RUN = 20
 _BOARD_RETRY_DAYS = 30          # look an employer up again after this long: they may have opened a board
 _BOARD_CHECK_DAYS = 7
 _BOARD_CHECKS_PER_RUN = 40
+# Harvesting (board_harvest): index pages read, and candidate boards checked, per collection; a candidate with no
+# jobs where the feeds look is checked again after a while, as employers open roles in new places.
+_CRAWL_PAGES_PER_RUN = 3
+_CANDIDATE_CHECKS_PER_RUN = 60
+_CANDIDATE_RECHECK_DAYS = 60
 
 
 async def _board_refresh(lookups: list[str], checks: list[tuple[str, str]]) -> dict:
     return await _run_in_pool(_refresh_boards_in_process, lookups, checks)
 
 
+async def _harvest(progress: dict, candidates: list[tuple[str, str]], locations: list[str], pages: int) -> dict:
+    return await _run_in_pool(_harvest_in_process, progress, candidates, locations, pages)
+
+
+async def harvest_boards() -> dict:
+    """Add the boards named by stored links (the feed's and the applications') as candidates, read a few pages of
+    Common Crawl's index for more, and check some candidates (see board_harvest). Returns its result."""
+    from .board_harvest import HARVESTED, board_from_url
+    links = await asyncio.to_thread(jobs_db.board_links) + await asyncio.to_thread(tracker.application_links)
+    named = [b for b in map(board_from_url, links) if b and b[0] in HARVESTED]
+    await asyncio.to_thread(jobs_db.add_board_candidates, named, "link")
+    progress = await asyncio.to_thread(jobs_db.crawl_progress)
+    candidates = await asyncio.to_thread(jobs_db.board_candidates_due, _CANDIDATE_CHECKS_PER_RUN,
+                                         _CANDIDATE_RECHECK_DAYS)
+    _, locations = await asyncio.to_thread(collection_plan)
+    result = await _harvest(progress, candidates, locations, _CRAWL_PAGES_PER_RUN)
+    result["new"] = await asyncio.to_thread(jobs_db.add_board_candidates, result["crawled"], "crawl")
+    await asyncio.to_thread(jobs_db.save_crawl_progress, result["progress"])
+    result["added"] = await asyncio.to_thread(jobs_db.record_candidate_checks, result["checked"], result["gone"])
+    logger.info("Board harvest: %d new candidates, %d boards added %s", result["new"], len(result["added"]),
+                result["added"][:20])
+    return result
+
+
 async def refresh_boards() -> dict | None:
-    """Look up employers and check boards (see job_searcher.refresh_boards), and store what's learnt.
-    Returns its result, or None when there was nothing to do."""
+    """Look up employers and check boards (see job_searcher.refresh_boards), and store what's learnt; then
+    harvest more (harvest_boards). Returns the lookups' result, or None when there was nothing to look up."""
+    try:
+        await harvest_boards()
+    except Exception:
+        logger.exception("board harvest failed; carrying on with the boards already known")
     listed = job_searcher.listed_boards()
     have = listed + await asyncio.to_thread(jobs_db.found_boards)
     lookups = await asyncio.to_thread(jobs_db.employers_to_look_up, _BOARD_LOOKUPS_PER_RUN, _BOARD_RETRY_DAYS, have)

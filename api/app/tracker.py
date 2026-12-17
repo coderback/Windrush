@@ -299,6 +299,16 @@ def _distinct_text(items) -> list[str]:
     return out
 
 
+def application_links() -> list[str]:
+    """Every application's job link, of every user: the boards they're on are worth reading (board_harvest)."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT DISTINCT job_url FROM applications WHERE coalesce(job_url, '') != ''").fetchall()
+    con.close()
+    return [r[0] for r in rows]
+
+
 def collection_targets() -> tuple[list[str], list[str]]:
     """(target titles, preferred locations) of every user together, without repeats: what a scheduled
     collection searches for."""

@@ -94,12 +94,21 @@ CREATE TABLE IF NOT EXISTS boards (
     ats        TEXT NOT NULL,
     slug       TEXT NOT NULL,
     company    TEXT,
-    origin     TEXT NOT NULL,          -- 'listed' (in job_searcher) or 'found'
+    origin     TEXT NOT NULL,          -- 'listed' (in job_searcher), 'found', or 'candidate' (see board_harvest)
     gone       INTEGER NOT NULL DEFAULT 0,
     jobs       INTEGER,
     found_at   TEXT,
     checked_at TEXT,
     PRIMARY KEY (ats, slug)
+);
+"""
+# Where reading Common Crawl's index got to (see board_harvest.read_index): one row per crawl and host.
+_CREATE_CRAWL_PROGRESS_TABLE = """
+CREATE TABLE IF NOT EXISTS crawl_progress (
+    key     TEXT PRIMARY KEY,            -- "<crawl's index URL> <host>"
+    page    INTEGER NOT NULL,            -- the next page to read
+    pages   INTEGER,
+    read_at TEXT
 );
 """
 _CREATE_BOARD_LOOKUPS_TABLE = """
@@ -158,6 +167,11 @@ def init_db(db_path: str = "") -> None:
         con.execute(_CREATE_SOURCE_RUNS_TABLE)
         con.execute(_CREATE_BOARDS_TABLE)
         con.execute(_CREATE_BOARD_LOOKUPS_TABLE)
+        con.execute(_CREATE_CRAWL_PROGRESS_TABLE)
+        # A candidate board's source ('link' or 'crawl') and how many of its jobs are in the feeds' places.
+        for column in ("source TEXT", "here INTEGER"):
+            try: con.execute(f"ALTER TABLE boards ADD COLUMN {column}")
+            except sqlite3.OperationalError: pass
 
         # Ensure older rows have a normalized_company before we create/recreate the index
         con.execute("UPDATE jobs SET normalized_company = lower(company) WHERE normalized_company IS NULL")
@@ -556,6 +570,106 @@ def save_found_boards(found: list[tuple[str, str, str, int]]) -> None:
             con.execute("INSERT INTO boards (ats, slug, company, origin, gone, jobs, found_at, checked_at) "
                         "VALUES (?, ?, ?, 'found', 0, ?, ?, ?) ON CONFLICT(ats, slug) DO UPDATE SET gone = 0, "
                         "jobs = excluded.jobs, checked_at = excluded.checked_at", (ats, slug, company, jobs, now, now))
+    con.close()
+
+
+# ── Candidate boards (see board_harvest) ──────────────────────────────────────
+
+def board_links() -> list[str]:
+    """Stored jobs' links on the sites board_harvest reads boards from: the web search and pasted links find
+    jobs on boards that aren't read yet."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT DISTINCT url FROM jobs WHERE url LIKE '%greenhouse.io/%' OR url LIKE '%ashbyhq.com/%' "
+                       "OR url LIKE '%lever.co/%' OR url LIKE '%apply.workable.com/%'").fetchall()
+    con.close()
+    return [r[0] for r in rows]
+
+
+def add_board_candidates(boards: list[tuple[str, str]], source: str) -> int:
+    """Store boards ((ats, slug)) not known yet as candidates from `source` ('link' or 'crawl'); a crawled one
+    named by a link later is checked as a link's. Returns how many are new."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    known = {(a, s.lower()): (origin, src) for a, s, origin, src in
+             con.execute("SELECT ats, slug, origin, source FROM boards").fetchall()}
+    new = 0
+    with con:
+        for ats, slug in dict.fromkeys((a, s.lower()) for a, s in boards):
+            was = known.get((ats, slug))
+            if was is None:
+                con.execute("INSERT INTO boards (ats, slug, origin, source, found_at) VALUES (?, ?, 'candidate', ?, ?)",
+                            (ats, slug, source, _now()))
+                new += 1
+            elif was[0] == "candidate" and source == "link" and was[1] != "link":
+                con.execute("UPDATE boards SET source = 'link', checked_at = NULL WHERE ats = ? AND slug = ?",
+                            (ats, slug))
+    con.close()
+    return new
+
+
+def board_candidates_due(limit: int, recheck_days: float) -> list[tuple[str, str]]:
+    """Up to `limit` candidate boards to check: never checked, or not for `recheck_days` (an employer may start
+    hiring where the feeds look); links' first, then the longest unchecked."""
+    if not _DB_PATH:
+        init_db()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=recheck_days)).isoformat()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT ats, slug FROM boards WHERE origin = 'candidate' AND gone = 0 "
+                       "AND coalesce(checked_at, '') < ? "
+                       "ORDER BY source = 'link' DESC, coalesce(checked_at, '') , found_at LIMIT ?",
+                       (cutoff, limit)).fetchall()
+    con.close()
+    return [tuple(r) for r in rows]
+
+
+def record_candidate_checks(checked: list[tuple[str, str, str, int, int]], gone: list[tuple[str, str]]) -> list[str]:
+    """Store what checking candidates learnt ((ats, slug, name, jobs, jobs here)): one from a link with any jobs,
+    or one with jobs in the feeds' places, becomes a found board, read every collection. Returns those
+    ("ats/slug")."""
+    if not _DB_PATH:
+        init_db()
+    now = _now()
+    con = sqlite3.connect(_DB_PATH)
+    source = {(a, s): src for a, s, src in con.execute("SELECT ats, slug, source FROM boards WHERE origin = 'candidate'")}
+    added = []
+    with con:
+        for ats, slug, name, jobs, here in checked:
+            keep = bool(here) or (source.get((ats, slug)) == "link" and jobs > 0)
+            con.execute("UPDATE boards SET company = coalesce(nullif(?, ''), company), jobs = ?, here = ?, "
+                        "checked_at = ?, origin = CASE WHEN ? THEN 'found' ELSE origin END "
+                        "WHERE ats = ? AND slug = ? AND origin = 'candidate'",
+                        (name, jobs, here, now, keep, ats, slug))
+            if keep:
+                added.append(f"{ats}/{slug}")
+        for ats, slug in gone:
+            con.execute("UPDATE boards SET gone = 1, checked_at = ? WHERE ats = ? AND slug = ? AND origin = 'candidate'",
+                        (now, ats, slug))
+    con.close()
+    return added
+
+
+def crawl_progress() -> dict[str, dict]:
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT key, page, pages FROM crawl_progress").fetchall()
+    con.close()
+    return {key: {"page": page, "pages": pages} for key, page, pages in rows}
+
+
+def save_crawl_progress(progress: dict[str, dict]) -> None:
+    if not _DB_PATH:
+        init_db()
+    now = _now()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.executemany("INSERT INTO crawl_progress (key, page, pages, read_at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET page = excluded.page, pages = excluded.pages, "
+                        "read_at = excluded.read_at",
+                        [(k, v["page"], v["pages"], now) for k, v in progress.items()])
     con.close()
 
 
