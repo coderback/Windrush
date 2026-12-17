@@ -331,10 +331,12 @@ export default function DashboardPage() {
             const badge = sponsorshipBadges(j)[0];
             const level = levelLabel(j.level);
             const match = j.semantic_score != null ? Math.round(j.semantic_score * 100) : null;
+            const fit = j.fit_score ?? null;
             return (
               <Link key={id} href={jobHref(id)} onClick={() => rememberFeed(matches)}
                 className="flex flex-wrap items-center gap-[14px] px-5 py-[13px] border-t border-divider text-ink no-underline hover:bg-subtle">
-                {match != null ? <FitRing value={match} size={42} label="Match" /> : <CompanyMark name={j.company} size={40} />}
+                {fit != null ? <FitRing value={fit} size={42} label="Fit" />
+                  : match != null ? <FitRing value={match} size={42} label="Match" /> : <CompanyMark name={j.company} size={40} />}
                 <div className="flex-[1_1_220px] flex flex-col gap-[3px] min-w-0">
                   <span className="text-[14px] font-semibold">{j.title}</span>
                   <span className="text-[13px] text-ink-3">{[j.company, j.location].filter(Boolean).join(" · ")}</span>

@@ -21,6 +21,7 @@ export function jobChips(job: Job): Badge[] {
 export default function JobRow({ job, selected, onSelect }: { job: Job; selected: boolean; onSelect: () => void }) {
   const salary = jobSalary(job);
   const match = job.semantic_score != null ? Math.round(job.semantic_score * 100) : null;
+  const fit = job.fit_score ?? null;
   const posted = shortAgo(job.created_at ?? job.posted_at);
   return (
     <button type="button" onClick={onSelect} aria-pressed={selected}
@@ -34,7 +35,8 @@ export default function JobRow({ job, selected, onSelect }: { job: Job; selected
           <span className="text-[14.5px] font-semibold leading-[1.3]">{job.title}</span>
           <span className="text-[13px] text-ink-2">{[job.company, job.location].filter(Boolean).join(" · ")}</span>
         </span>
-        {match != null && <FitRing value={match} size={42} label="Match" />}
+        {fit != null ? <FitRing value={fit} size={42} label="Fit" />
+          : match != null && <FitRing value={match} size={42} label="Match" />}
       </span>
       {jobChips(job).length > 0 && (
         <span className="flex flex-wrap gap-[6px]">

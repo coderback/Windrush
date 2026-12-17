@@ -20,6 +20,7 @@ from . import tracker
 from . import answers
 from . import assessments
 from . import autopilot
+from . import job_fit
 from . import gmail
 from . import enrich
 from . import auth
@@ -77,6 +78,7 @@ async def lifespan(app: FastAPI):
                   asyncio.create_task(ad_match.keep_linking()),
                   asyncio.create_task(discovery.keep_collecting()),
                   asyncio.create_task(autopilot.keep_running()),
+                  asyncio.create_task(job_fit.keep_scoring()),
                   asyncio.create_task(gmail.keep_syncing())]
     yield
     for task in background:
@@ -651,7 +653,7 @@ _DISCOVERY_LOCATIONS = 4
 # making the user wait on Ollama loading the model (background work still allows 600s).
 _FEED_EMBED_TIMEOUT_S = 20.0
 # Tracker statuses that hide a job from the feed.
-_HIDE_STATUSES = {"Applied", "Responded", "Interview", "Offer", "Rejected", "Discarded"}
+_HIDE_STATUSES = job_fit.HIDDEN_STATUSES
 
 
 def _distinct(items) -> list[str]:
@@ -716,13 +718,15 @@ async def get_jobs(
     if sponsorship not in jobs_db.SPONSORSHIP_FILTERS:
         sponsorship = "possible" if needs_sponsorship else "any"
     marks = tracker.get_job_marks(current_user.id)
+    # The model's fit with each job, where it's been read (see job_fit): it ranks a scored job.
+    fits = await asyncio.to_thread(tracker.job_fits, current_user.id)
 
     jobs, has_more = await asyncio.to_thread(
         jobs_db.get_jobs,
         query=query, location=effective_location, level=level, category=category, remote=remote,
         tags=tag_list, persona_vector=persona_vector, limit=limit, offset=(page - 1) * limit,
         exclude=hidden, sponsorship=sponsorship, marks=marks, max_years=max_years, no_degree=no_degree,
-        career_stage=career_stage(persona_data), needs_sponsorship=needs_sponsorship,
+        career_stage=career_stage(persona_data), needs_sponsorship=needs_sponsorship, fits=fits,
     )
     for job in jobs:
         match = tracked.find(job, certain_only=True)
@@ -944,8 +948,13 @@ async def analyze_job(
             yield _sse_json("done", {"message": "Analysis complete"})
             return
 
-        # Score job fit
+        # Score job fit, and keep it for the feed (see job_fit) when the job is a stored one.
         fit_result = await execute_tool("score_job_fit", {"jobs": [job], "persona": persona})
+        verdict = next((v for v in fit_result.get("ranked_jobs") or []
+                        if isinstance(v, dict) and isinstance(v.get("fit_score"), (int, float))), None)
+        if verdict and job.get("id") and await asyncio.to_thread(jobs_db.get_job, str(job["id"])):
+            await asyncio.to_thread(tracker.store_job_fits, current_user.id, job_fit.fit_key(persona),
+                                    {str(job["id"]): verdict})
         yield _sse_json("job_fit", fit_result)
         yield _sse_json("done", {"message": "Analysis complete"})
 
