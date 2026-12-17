@@ -315,6 +315,8 @@ async def _collect() -> dict | None:
         if web:
             await asyncio.to_thread(jobs_db.mark_source_run, _WEB_SEARCH)
         live, added, refreshed = await _store(jobs)
+        # One job found under two spellings, or by two sources, is shown once.
+        await asyncio.to_thread(jobs_db.mark_duplicates)
         # Only after a collection that found something: a run with every source down mustn't empty the feed.
         expired = (await asyncio.to_thread(jobs_db.expire_unseen,
                                            (started_at - timedelta(days=_UNSEEN_DAYS)).isoformat())) if live else 0
@@ -343,6 +345,10 @@ async def keep_collecting() -> None:
         logger.info("Scheduled job collection is off (JOB_COLLECT_HOURS=0)")
         return
     await asyncio.sleep(_COLLECT_FIRST_DELAY_S)
+    try:
+        await asyncio.to_thread(jobs_db.mark_duplicates)   # the jobs stored before a rule changed, at once
+    except Exception:
+        logger.exception("marking duplicate jobs failed")
     while True:
         try:
             if await asyncio.to_thread(_collection_due, datetime.now(timezone.utc)):
