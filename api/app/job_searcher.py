@@ -1328,6 +1328,7 @@ async def _fetch_smartrecruiters(slug: str, company: str, keywords: list[str]) -
 _SEARCH_DEPTH = 40           # best matches taken per search (query, and location where the service takes one)
 _READS_PER_BOARD = 25        # postings read in full per board and collection
 _SEARCH_CONCURRENCY = 4      # calls at once, across every searched board
+_BOARD_CONCURRENCY = 16      # boards read at once (hundreds are known, with the ones board_harvest adds)
 _BACKOFF_S = 3.0             # wait before the one retry of a call a site refused as too many (429)
 _MULTI_PLACE = re.compile(r"^\s*\d+\s+locations?\s*$", re.I)   # "2 Locations": the posting says which
 
@@ -1727,7 +1728,13 @@ async def _search_level2_ats_apis(queries: list[str], boards: dict[str, list[tup
                 "bamboohr": _fetch_bamboohr, "workday": searching(_fetch_workday),
                 "oracle": searching(_fetch_oracle), "eightfold": searching(_fetch_eightfold)}
     every = _all_boards() if boards is None else boards
-    tasks = [fetchers[ats](slug, name, keywords) for ats, listed in every.items() if ats in fetchers
+    board_gate = asyncio.Semaphore(_BOARD_CONCURRENCY)
+
+    async def gated(fetch, slug: str, name: str) -> list[dict]:
+        async with board_gate:
+            return await fetch(slug, name, keywords)
+
+    tasks = [gated(fetchers[ats], slug, name or slug) for ats, listed in every.items() if ats in fetchers
              for slug, name in listed]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)

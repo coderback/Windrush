@@ -22,12 +22,17 @@ def no_live_board_lookups(monkeypatch):
         calls.append((lookups, checks))
         return NO_BOARD_CHANGES
     monkeypatch.setattr(discovery, "_board_refresh", fake)
+    monkeypatch.setattr(discovery, "_harvest", _no_harvest)
     monkeypatch.setattr(job_searcher, "_search_level4_workable", lambda *a: _no_jobs())
     return calls
 
 
 async def _no_jobs():
     return []
+
+
+async def _no_harvest(progress, candidates, locations, pages):
+    return {"crawled": [], "progress": progress, "checked": [], "gone": []}
 
 
 @pytest.fixture
