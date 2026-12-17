@@ -186,6 +186,9 @@ def init_db(db_path: str = "") -> None:
         if version < 2:
             _classify_sponsorship(con)
             con.execute("PRAGMA user_version = 2")
+        if version < 3:
+            _read_unread_levels(con)
+            con.execute("PRAGMA user_version = 3")
 
         con.commit()
         con.close()
@@ -202,6 +205,17 @@ def _reclassify_levels(con: sqlite3.Connection) -> None:
     con.executemany("UPDATE jobs SET level = ? WHERE id = ?", changes)
     if changes:
         logger.info("Reclassified the seniority of %d of %d stored jobs", len(changes), len(rows))
+
+
+def _read_unread_levels(con: sqlite3.Connection) -> None:
+    """One-off: the regex's level and years of experience for every job the model hasn't read (before, the years
+    waited for the model, and "5+ years writing …" wasn't read as experience)."""
+    rows = con.execute("SELECT id, title, description FROM jobs WHERE attributes_version IS NULL").fetchall()
+    con.executemany("UPDATE jobs SET level = ?, years_min = ? WHERE id = ?",
+                    [(seniority.infer_level(t or "", d or ""), seniority.years_asked(t or "", d or ""), i)
+                     for i, t, d in rows])
+    if rows:
+        logger.info("Read the level and years asked of %d jobs the model hasn't read", len(rows))
 
 
 def _sponsorship_columns(company: str, title: str, description: str) -> tuple[str, str, str, str]:
@@ -401,8 +415,8 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
                 """INSERT INTO jobs
                    (id, job_id, title, company, normalized_company, location, description, url,
                     salary_min, salary_max, exposure_score, level, source, tags, semantic_vector, created_at, updated_at,
-                    expires_at, sponsorship, sponsorship_evidence, clearance, sponsor_key)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    expires_at, sponsorship, sponsorship_evidence, clearance, sponsor_key, years_min)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     uuid.uuid4().hex, str(job.get("job_id", "")), job.get("title", ""), job.get("company", ""),
                     _normalize_company(job.get("company", "")), job.get("location", ""), job.get("description", ""),
@@ -411,6 +425,8 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
                     job.get("source", "unknown"), _extract_tags(job), blob_for.get(id(job)),
                     now_str, now_str, job.get("expires_at"),
                     *_sponsorship_columns(job.get("company", ""), job.get("title", ""), job.get("description", "")),
+                    # until the model reads the ad (job_attributes), the years the regex finds
+                    seniority.years_asked(job.get("title", ""), job.get("description", "")),
                 ),
             )
             added += 1
@@ -967,12 +983,17 @@ _FRESH_BOOST = ((3, 0.02), (7, 0.01))   # first seen within N days
 # A role the model judged a stretch in seniority for the user ranks as if it fit 10 points less: it scored them
 # about as high as roles at their level (73 vs 75 on average), so they filled the middle of the feed.
 _STRETCH_PENALTY = 0.10
+# For an early-career profile, where a mid-level role sits: one asking for 0-2 years is within reach; one asking for
+# 3+, or a "… III" or above when the ad names no figure, is a step further than a plain or "… II" title.
+_MID_WITHIN_REACH = 0.02
+_MID_STEP_UP = -0.03
 
 
 class _RankContext:
     def __init__(self, groups, career_stage, needs_sponsorship, marks):
         self.title_patterns = [_compiled(_group_pattern(g)) for g in groups]
         self.level_boost = _LEVEL_BOOST.get(career_stage or "", {})
+        self.early_career = career_stage == "junior"
         self.needs_sponsorship = needs_sponsorship
         self.marks = marks
         self.now = datetime.now(timezone.utc)
@@ -990,8 +1011,19 @@ def _with_fit(job: dict, fit: dict | None) -> float:
     return job["fit_score"] / 100 - (_STRETCH_PENALTY if job["fit_level"] == "reach" else 0.0)
 
 
+def _mid_step(job: dict) -> float:
+    """How a mid-level role sits for an early-career profile (_MID_WITHIN_REACH, _MID_STEP_UP)."""
+    years = job.get("years_min")
+    if years is not None:
+        return _MID_WITHIN_REACH if years <= 2 else _MID_STEP_UP
+    step = seniority.title_step(job.get("title") or "")
+    return _MID_STEP_UP if step is not None and step >= 3 else 0.0
+
+
 def _boost(job: dict, ctx: _RankContext) -> float:
     boost = ctx.level_boost.get((job.get("level") or "").lower(), 0.0)
+    if ctx.early_career and (job.get("level") or "").lower() == "mid":
+        boost += _mid_step(job)
     if ctx.title_patterns:
         title = (job.get("title") or "").lower()
         boost += _TITLE_BOOST * sum(1 for p in ctx.title_patterns if p.search(title)) / len(ctx.title_patterns)
@@ -1208,11 +1240,11 @@ def update_description(job_db_id: str, description: str) -> None:
         # The full ad often says what the stored snippet didn't (sponsorship is usually near the end).
         status, evidence, clearance, sponsor_key = _sponsorship_columns(company or "", title or "", description)
         con.execute(
-            "UPDATE jobs SET description = ?, level = ?, updated_at = ?, sponsorship = ?, sponsorship_evidence = ?, "
-            "clearance = ?, sponsor_key = ?, attributes_version = NULL, attributes_tries = 0, "
+            "UPDATE jobs SET description = ?, level = ?, years_min = ?, updated_at = ?, sponsorship = ?, "
+            "sponsorship_evidence = ?, clearance = ?, sponsor_key = ?, attributes_version = NULL, attributes_tries = 0, "
             "skills_version = NULL, skills_tries = 0 WHERE id = ?",
-            (description, seniority.infer_level(title, description), _now(), status, evidence, clearance,
-             sponsor_key, job_db_id),
+            (description, seniority.infer_level(title, description), seniority.years_asked(title, description),
+             _now(), status, evidence, clearance, sponsor_key, job_db_id),
         )
         con.commit()
         con.close()

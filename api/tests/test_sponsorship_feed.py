@@ -88,7 +88,7 @@ def test_jobs_stored_before_the_signals_get_them_once(db, ollama, tmp_path):
     jobs_db.init_db(path)
     con = sqlite3.connect(path)
     assert con.execute("SELECT sponsorship, sponsor_key FROM jobs WHERE id='a'").fetchone() == ("not_offered", "acme")
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert con.execute("PRAGMA user_version").fetchone()[0] >= 2
 
 
 # ── The register ─────────────────────────────────────────────────────────────
