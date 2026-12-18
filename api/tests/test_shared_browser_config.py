@@ -90,3 +90,64 @@ def test_the_task_says_what_is_never_the_agents_to_do():
     alone = ba._build_task("https://x.example/job", {}, "", "", "", "")
     assert "hand_over_to_user" not in alone
     assert "Never try to get past a check that you're a person" in alone and "success=false" in alone
+
+
+def _answering(body: bytes, status: int = 200) -> str:
+    """A local server answering /json/version with `body`, as a browser's DevTools port does; returns its address."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def test_status_without_the_setting_is_the_hidden_browser(monkeypatch):
+    monkeypatch.delenv(shared_browser.ENV, raising=False)
+    assert shared_browser.status() == {"mode": "hidden", "connected": True, "browser": "", "detail": ""}
+
+
+def test_status_of_a_browser_that_answers(monkeypatch):
+    monkeypatch.setenv(shared_browser.ENV, _answering(b'{"Browser": "Chrome/131.0.6778.86"}'))
+    assert shared_browser.status() == {"mode": "shared", "connected": True, "browser": "Chrome/131.0.6778.86",
+                                       "detail": ""}
+
+
+def test_status_of_a_browser_that_isnt_open(monkeypatch):
+    import socket
+    with socket.socket() as s:                  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setenv(shared_browser.ENV, f"http://127.0.0.1:{port}")
+    found = shared_browser.status()
+    assert found["mode"] == "shared" and not found["connected"] and "Nothing answered" in found["detail"]
+
+
+@pytest.mark.parametrize("answer", [(b"not json", 200), (b"{}", 500)])
+def test_status_of_something_else_at_the_address(monkeypatch, answer):
+    monkeypatch.setenv(shared_browser.ENV, _answering(*answer))
+    found = shared_browser.status()
+    assert not found["connected"] and found["detail"].startswith("Something answered at its address")
+
+
+def test_status_of_a_wrong_setting(monkeypatch):
+    monkeypatch.setenv(shared_browser.ENV, "host.docker.internal:9222")
+    found = shared_browser.status()
+    assert not found["connected"] and found["detail"].startswith("Its address can't be used") and "DevTools address" in found["detail"]
+
+
+def test_the_status_endpoint(client, monkeypatch):
+    monkeypatch.setenv(shared_browser.ENV, _answering(b'{"Browser": "Chrome/131.0.6778.86"}'))
+    assert client.get("/browser/status").json()["connected"] is True
+    monkeypatch.delenv(shared_browser.ENV)
+    assert client.get("/browser/status").json()["mode"] == "hidden"

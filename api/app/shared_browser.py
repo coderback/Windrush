@@ -104,6 +104,34 @@ async def held_size(cdp_client, session_id, backend_node_id: int) -> int:
     return await _call_on_input(cdp_client, session_id, backend_node_id, _HELD_SIZE_JS, [])
 
 
+def status(timeout: float = 2.0) -> dict:
+    """
+    Which browser the agent uses, for the web app: {mode, connected, browser, detail}. mode "hidden" is the browser it
+    launches itself (always there); "shared" is the user's Windrush browser, `connected` when its DevTools address
+    answers now, with `browser` its name and version ("Chrome/131.0…"), else `detail` says why not.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+    if not os.environ.get(ENV, "").strip():
+        return {"mode": "hidden", "connected": True, "browser": "", "detail": ""}
+    try:
+        cdp = cdp_url()
+    except (ValueError, OSError) as exc:        # the setting itself is wrong, or its host name doesn't resolve
+        return {"mode": "shared", "connected": False, "browser": "", "detail": f"Its address can't be used: {exc}"}
+    try:
+        with urllib.request.urlopen(cdp.rstrip("/") + "/json/version", timeout=timeout) as resp:
+            version = json.loads(resp.read())
+        return {"mode": "shared", "connected": True, "browser": str(version.get("Browser") or ""), "detail": ""}
+    except urllib.error.HTTPError as exc:     # it answered, with an error
+        detail = f"Something answered at its address, but not as a browser does (HTTP {exc.code})."
+    except (urllib.error.URLError, OSError, TimeoutError):
+        detail = "Nothing answered at its address: it isn't open, or was opened without Windrush's settings."
+    except Exception as exc:                    # it answered, but not as a browser does
+        detail = f"Something answered at its address, but not as a browser does ({type(exc).__name__})."
+    return {"mode": "shared", "connected": False, "browser": "", "detail": detail}
+
+
 def open_tab(cdp: str) -> str:
     """Opens a blank tab in the browser at `cdp` for the agent to work in; returns its id. Its own tab, because
     browser-use otherwise starts in the first open tab, which in the shared browser is the user's."""

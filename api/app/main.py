@@ -20,6 +20,7 @@ from . import tracker
 from . import answers
 from . import assessments
 from . import autopilot
+from . import shared_browser
 from . import gmail
 from . import enrich
 from . import auth
@@ -1148,6 +1149,13 @@ from fastapi.responses import FileResponse  # noqa: E402
 # What the user can still do with a run: retry it (autopilot tries the job again) or clear it from the queue.
 _RETRYABLE = {"needs_you", "failed", "skipped", "ready", "dismissed"}
 _DISMISSABLE = {"needs_you", "failed", "skipped", "ready", "unconfirmed"}
+
+
+@app.get("/browser/status")
+async def browser_status(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Which browser the agent works in, and whether the user's Windrush browser can be reached now
+    (see shared_browser.status)."""
+    return await asyncio.to_thread(shared_browser.status)
 
 
 @app.get("/autopilot")

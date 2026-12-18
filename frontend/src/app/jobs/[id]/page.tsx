@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { authFetch } from "@/app/api";
 import BrowserView, { BrowserFrame, sendInstruction, type Turn } from "@/components/BrowserView";
+import BrowserStatus, { useBrowserStatus } from "@/components/BrowserStatus";
 import SponsorshipPanel, { useSponsorship, VERDICT_TONE, viewVerdict } from "@/components/SponsorshipPanel";
 import DocEditor, { CVDoc, LetterDoc, letterToText } from "@/components/DocEditor";
 import ReviewLayout, { AgentNotes, type LogLine } from "@/components/ReviewLayout";
@@ -108,6 +109,8 @@ export default function JobDetailPage() {
   const [browserInteractive, setBrowserInteractive] = useState(false);
   const [turn, setTurn] = useState<Turn | null>(null);   // the agent waits for you (a check, a sign-in, a pause)
   const [browserWarning, setBrowserWarning] = useState<string | null>(null);   // e.g. a form that doesn't look sent
+  const agentBrowser = useBrowserStatus().data;
+  const browserClosed = agentBrowser?.mode === "shared" && !agentBrowser.connected;   // your Windrush browser isn't open
   // The agent's summary ("Needs your input: …" first); sent once, kept for the whole review.
   const [browserNotes, setBrowserNotes] = useState<string | null>(null);
   // The form's questions, each with its answer and where it came from; sent with the notes.
@@ -669,9 +672,11 @@ export default function JobDetailPage() {
           <div className="p-[22px] flex flex-col gap-4">
             <h2 className="m-0 text-[17px] font-semibold">Let the agent fill the form</h2>
             <p className="m-0 text-[14px] leading-[1.6] text-ink-2 max-w-[62ch]">
-              The agent opens the application in a private browser, fills every field from your persona and attaches your
-              documents. It stops before the final submit button and waits for you.
+              The agent opens the application in {agentBrowser?.mode === "shared" ? "your Windrush browser" : "a private browser"},
+              fills every field from your persona and attaches your documents. It stops before the final submit button and
+              waits for you.
             </p>
+            <BrowserStatus />
             <fieldset className="border border-border rounded-inner px-[14px] py-3 m-0 flex flex-col gap-[10px] max-w-[520px]">
               <legend className="text-[13px] font-semibold px-1">CV to attach</legend>
               <label className={cx("flex gap-[10px] items-center text-[13.5px]", !cvDoc && "text-ink-3")}>
@@ -690,7 +695,8 @@ export default function JobDetailPage() {
             </fieldset>
             {!letterDoc && <p className="m-0 text-[13px] text-ink-3">No cover letter: the agent leaves any cover-letter field for you.</p>}
             {!job.url && <Callout tone="warn" title="No application link">This job has no link to apply through, so the agent can&apos;t open it.</Callout>}
-            <button type="button" onClick={() => { if (!cvDoc) setCvChoice("original"); handleApply(); }} disabled={applying || !job.url}
+            <button type="button" onClick={() => { if (!cvDoc) setCvChoice("original"); handleApply(); }}
+              disabled={applying || !job.url || browserClosed}
               className={buttonClass("commit", "lg", "self-start")}>
               {applying ? <><Spinner /> Starting…</> : <><Icon name="play" size={14} /> Start the agent</>}
             </button>
@@ -740,7 +746,7 @@ export default function JobDetailPage() {
                   {ended?.submitted ? "The application was sent." : "The agent's browser has closed."}
                 </span>
                 {!ended?.submitted && (
-                  <button type="button" onClick={handleApply} className={buttonClass("commit", "md")}>
+                  <button type="button" onClick={handleApply} disabled={browserClosed} className={buttonClass("commit", "md")}>
                     <Icon name="play" size={14} />Run the agent again
                   </button>
                 )}

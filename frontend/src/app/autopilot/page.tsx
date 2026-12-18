@@ -1,5 +1,6 @@
 "use client";
 
+import BrowserStatus from "@/components/BrowserStatus";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import FormQuestions, { QuestionRow } from "@/components/FormQuestions";
@@ -668,6 +669,7 @@ export default function AutopilotPage() {
           </p>
         </div>
 
+        <BrowserStatus />
         {status.error && <Callout>{String(status.error)}</Callout>}
         {error && <Callout>{error}</Callout>}
 
