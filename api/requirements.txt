@@ -21,3 +21,4 @@ fpdf2>=2.7.9          # fallback PDF renderer
 weasyprint>=62        # HTML/CSS -> PDF for structured CV / cover-letter templates
 jinja2>=3.1           # HTML template rendering for documents
 markdown>=3.5
+pypdf>=5.0           # second, simpler read-back of generated PDFs in the ATS check (doc_check.py)
