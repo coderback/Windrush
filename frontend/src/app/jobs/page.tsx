@@ -21,6 +21,15 @@ import type { FeedSummary, Job, Persona } from "@/lib/types";
 const PAGE_SIZE = 20;
 const WIDE = "(min-width: 1000px)";
 
+/** A link that couldn't be read, with what was: {title, company, location} when only the ad's text is missing. */
+class ReadError extends Error {
+  constructor(message: string, readonly read?: { title: string; company: string; location: string }) {
+    super(message);
+  }
+}
+
+const NO_AD = { title: "", company: "", location: "", description: "", url: "" };
+
 const NO_FILTERS: FeedFilterState = { sponsorship: "", remote: false, hybrid: false, level: "", noDegree: false, noClearance: false };
 
 /** Paste any job link: POST /jobs/from-url, then open that job. Lives in the top bar. When the link can't be read
@@ -32,13 +41,19 @@ function PasteLink({ focus }: { focus: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [manual, setManual] = useState(false);
-  const [ad, setAd] = useState({ title: "", company: "", location: "", description: "" });
+  const [ad, setAd] = useState(NO_AD);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (focus) input.current?.focus(); }, [focus]);
 
   const open = (job: Job) => {
     if (!(job.id ?? job.job_id)) throw new Error("The listing came back without an id");
+    // Cleared for the next job: the feed (and this box) can stay on screen beside the job.
+    setUrl("");
+    setAd(NO_AD);
+    setManual(false);
+    setFailed(false);
+    setBusy(false);
     router.push(jobHref(rememberJob(job)));
   };
 
@@ -49,7 +64,7 @@ function PasteLink({ focus }: { focus: boolean }) {
       body: JSON.stringify(body),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.detail || fallback);
+    if (!res.ok) throw new ReadError(data?.detail || fallback, data?.read);
     return data.job as Job;
   };
 
@@ -69,6 +84,11 @@ function PasteLink({ focus }: { focus: boolean }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read that listing. Try a direct job-posting link.");
       setFailed(true);
+      // The job's own link, kept with the ad pasted in its place (shown in the ad's form, to change if it's wrong),
+      // and what could be read of the job (its title, employer and place): only the ad's text is left to paste.
+      const read = err instanceof ReadError ? err.read : undefined;
+      setAd((a) => ({ ...a, ...(read ?? {}), url: link }));
+      if (read) setManual(true);
       setBusy(false);
     }
   };
@@ -78,20 +98,20 @@ function PasteLink({ focus }: { focus: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      open(await post("/api/jobs/from-text", { ...ad, url: url.trim() }, "Couldn't use that ad"));
+      open(await post("/api/jobs/from-text", { ...ad, url: ad.url.trim() }, "Couldn't use that ad"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't use that ad.");
       setBusy(false);
     }
   };
 
-  const field = "w-full h-[36px] px-3 border border-border rounded-control bg-surface text-[13.5px] text-ink outline-none focus:border-teal";
+  const field = "w-full h-[36px] px-3 border border-border rounded-control bg-surface text-[13.5px] text-ink outline-none focus:border-accent";
 
   return (
     <div className="flex flex-col gap-1 flex-[0_1_420px] min-w-0 w-full sm:w-auto">
       <form onSubmit={submit} className="flex items-center gap-2 min-w-0">
         <label htmlFor="joblink" className="sr-only">Paste a job link</label>
-        <span className="flex-1 min-w-0 flex items-center gap-2 h-[38px] px-3 border border-border rounded-control bg-subtle text-ink-3 focus-within:border-teal">
+        <span className="flex-1 min-w-0 flex items-center gap-2 h-[38px] px-3 border border-border rounded-control bg-subtle text-ink-3 focus-within:border-accent">
           <Icon name="link" size={16} />
           <input id="joblink" ref={input} type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)}
             placeholder="Paste a job link"
@@ -106,14 +126,14 @@ function PasteLink({ focus }: { focus: boolean }) {
         <p className="m-0 text-[12.5px] text-ink-2">
           Some sites refuse Windrush but open in your browser.{" "}
           <button type="button" onClick={() => { setManual(true); setError(null); }}
-            className="bg-transparent border-0 p-0 text-[12.5px] font-medium text-teal-deep underline underline-offset-2 cursor-pointer">
+            className="bg-transparent border-0 p-0 text-[12.5px] font-medium text-accent-deep underline underline-offset-2 cursor-pointer">
             Paste the ad instead
           </button>
         </p>
       )}
       {manual && (
         <form onSubmit={submitAd} aria-label="Paste the ad" className="flex flex-col gap-2 mt-1 p-3 border border-border rounded-card bg-surface">
-          <span className="text-[12.5px] text-ink-2">Copy these from the posting in your browser. The link above is kept so you can open it later.</span>
+          <span className="text-[12.5px] text-ink-2">Copy these from the posting in your browser. The job&apos;s link is kept with them so you can open it later.</span>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium">Job title
             <input required value={ad.title} onChange={(e) => setAd({ ...ad, title: e.target.value })} className={field} />
           </label>
@@ -128,7 +148,11 @@ function PasteLink({ focus }: { focus: boolean }) {
           <label className="flex flex-col gap-1 text-[12.5px] font-medium">The ad
             <textarea required rows={6} value={ad.description} onChange={(e) => setAd({ ...ad, description: e.target.value })}
               placeholder="Paste the whole job description"
-              className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13px] leading-[1.5] text-ink outline-none focus:border-teal" />
+              className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13px] leading-[1.5] text-ink outline-none focus:border-accent" />
+          </label>
+          <label className="flex flex-col gap-1 text-[12.5px] font-medium">The job&apos;s link (optional)
+            <input type="url" value={ad.url} onChange={(e) => setAd({ ...ad, url: e.target.value })}
+              placeholder="https://…" className={field} />
           </label>
           <span className="flex flex-wrap gap-2">
             <button type="submit" disabled={busy} className={buttonClass("primary", "sm")}>{busy ? <Spinner /> : null}Analyse this ad</button>
@@ -402,7 +426,7 @@ function FeedPage() {
               <p className="m-0">
                 {hiddenBySponsorship} more {hiddenBySponsorship === 1 ? "role is" : "roles are"} hidden by the sponsorship
                 filter: the ad rules out sponsoring a visa or needs security clearance.{" "}
-                <button type="button" onClick={showSponsored} className="text-teal underline underline-offset-2 hover:text-ink">
+                <button type="button" onClick={showSponsored} className="text-accent underline underline-offset-2 hover:text-ink">
                   Show {hiddenBySponsorship === 1 ? "it" : "them"}
                 </button>
               </p>
@@ -410,7 +434,7 @@ function FeedPage() {
             {dealtWith > 0 && (
               <p className="m-0">
                 {dealtWith} {dealtWith === 1 ? "role you've" : "roles you've"} applied to or discarded {dealtWith === 1 ? "isn't" : "aren't"} shown.{" "}
-                <Link href="/applications" className="text-teal underline underline-offset-2 hover:text-ink">See applications</Link>
+                <Link href="/applications" className="text-accent underline underline-offset-2 hover:text-ink">See applications</Link>
               </p>
             )}
           </div>
@@ -455,7 +479,7 @@ function FeedPage() {
                   Searching Greenhouse, Lever, Ashby and company boards for more roles. New matches slot in as they are found.
                 </span>
                 <span className="block h-1 rounded-full bg-border overflow-hidden" aria-hidden="true">
-                  <span className="indeterminate block w-[40%] h-full bg-teal rounded-full" />
+                  <span className="indeterminate block w-[40%] h-full bg-accent rounded-full" />
                 </span>
               </div>
             )}

@@ -55,7 +55,7 @@ export default function BrowserStatus({ className }: { className?: string }) {
       tone === "warn" && "border-amber-line-3 bg-amber-wash-2",
       className)}>
       <span aria-hidden="true" className={cx("mt-[5px] w-[9px] h-[9px] rounded-full shrink-0",
-        tone === "ok" && "bg-teal", tone === "neutral" && "bg-stone", tone === "warn" && "bg-amber")} />
+        tone === "ok" && "bg-accent", tone === "neutral" && "bg-stone", tone === "warn" && "bg-amber")} />
       <span className="flex-1 min-w-0 flex flex-col gap-[2px]">
         <span className={cx("font-semibold", tone === "warn" ? "text-amber-ink" : "text-ink")}>{title}</span>
         <span className={cx("leading-[1.5]", tone === "warn" ? "text-amber-ink" : "text-ink-2")}>{about}</span>

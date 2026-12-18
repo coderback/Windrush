@@ -21,7 +21,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timedelta, timezone
 
-from . import job_searcher, jobs_db, tracker
+from . import job_searcher, jobs_db, search_plan, tracker
 
 logger = logging.getLogger("windrush.discovery")
 
@@ -73,10 +73,16 @@ def shutdown() -> None:
 
 
 def _collect_in_process(queries: list[str], locations: list[str], web_search: bool,
-                        boards: dict[str, list[tuple[str, str]]]) -> list[dict]:
+                        boards: dict[str, list[tuple[str, str]]], skip: list[str] | None = None) -> list[dict]:
     """Worker-process entry point: run the async multi-source search on its own event loop."""
     from .job_searcher import collect_jobs
-    return asyncio.run(collect_jobs(queries, locations, web_search=web_search, boards=boards))
+    return asyncio.run(collect_jobs(queries, locations, web_search=web_search, boards=boards, skip=skip))
+
+
+def _harvest_in_process(progress: dict, candidates: list[tuple[str, str]], locations: list[str], pages: int) -> dict:
+    """Worker-process entry point: read Common Crawl's index and check candidate boards (see board_harvest)."""
+    from .board_harvest import run
+    return asyncio.run(run(progress, candidates, locations, pages))
 
 
 def _refresh_boards_in_process(lookups: list[str], checks: list[tuple[str, str]]) -> dict:
@@ -99,9 +105,15 @@ def _boards() -> dict[str, list[tuple[str, str]]]:
     return job_searcher._all_boards(jobs_db.found_boards(), jobs_db.gone_boards())
 
 
+def title_skips() -> list[str]:
+    """The title words that rule a job out, from every user's profile (search_plan.skip_words)."""
+    return search_plan.skip_words([tracker.get_user_persona(u) for u in tracker.users_with_profiles()])
+
+
 async def _in_pool(queries: list[str], locations: list[str], web_search: bool) -> list[dict]:
     boards = await asyncio.to_thread(_boards)
-    return await _run_in_pool(_collect_in_process, queries, locations, web_search, boards)
+    skip = await asyncio.to_thread(title_skips)
+    return await _run_in_pool(_collect_in_process, queries, locations, web_search, boards, skip)
 
 
 async def search_jobs(query: str, locations: list[str], web_search: bool = True) -> list[dict]:
@@ -123,15 +135,48 @@ _BOARD_LOOKUPS_PER_RUN = 20
 _BOARD_RETRY_DAYS = 30          # look an employer up again after this long: they may have opened a board
 _BOARD_CHECK_DAYS = 7
 _BOARD_CHECKS_PER_RUN = 40
+# Harvesting (board_harvest): index pages read, and candidate boards checked, per collection; a candidate with no
+# jobs where the feeds look is checked again after a while, as employers open roles in new places.
+_CRAWL_PAGES_PER_RUN = 3
+_CANDIDATE_CHECKS_PER_RUN = 300   # one public API call each (8 at a time): a backlog of 1,700 clears in about 2 days
+_CANDIDATE_RECHECK_DAYS = 60
 
 
 async def _board_refresh(lookups: list[str], checks: list[tuple[str, str]]) -> dict:
     return await _run_in_pool(_refresh_boards_in_process, lookups, checks)
 
 
+async def _harvest(progress: dict, candidates: list[tuple[str, str]], locations: list[str], pages: int) -> dict:
+    return await _run_in_pool(_harvest_in_process, progress, candidates, locations, pages)
+
+
+async def harvest_boards() -> dict:
+    """Add the boards named by stored links (the feed's and the applications') as candidates, read a few pages of
+    Common Crawl's index for more, and check some candidates (see board_harvest). Returns its result."""
+    from .board_harvest import HARVESTED, board_from_url
+    links = await asyncio.to_thread(jobs_db.board_links) + await asyncio.to_thread(tracker.application_links)
+    named = [b for b in map(board_from_url, links) if b and b[0] in HARVESTED]
+    await asyncio.to_thread(jobs_db.add_board_candidates, named, "link")
+    progress = await asyncio.to_thread(jobs_db.crawl_progress)
+    candidates = await asyncio.to_thread(jobs_db.board_candidates_due, _CANDIDATE_CHECKS_PER_RUN,
+                                         _CANDIDATE_RECHECK_DAYS)
+    _, locations = await asyncio.to_thread(collection_plan)
+    result = await _harvest(progress, candidates, locations, _CRAWL_PAGES_PER_RUN)
+    result["new"] = await asyncio.to_thread(jobs_db.add_board_candidates, result["crawled"], "crawl")
+    await asyncio.to_thread(jobs_db.save_crawl_progress, result["progress"])
+    result["added"] = await asyncio.to_thread(jobs_db.record_candidate_checks, result["checked"], result["gone"])
+    logger.info("Board harvest: %d new candidates, %d boards added %s", result["new"], len(result["added"]),
+                result["added"][:20])
+    return result
+
+
 async def refresh_boards() -> dict | None:
-    """Look up employers and check boards (see job_searcher.refresh_boards), and store what's learnt.
-    Returns its result, or None when there was nothing to do."""
+    """Look up employers and check boards (see job_searcher.refresh_boards), and store what's learnt; then
+    harvest more (harvest_boards). Returns the lookups' result, or None when there was nothing to look up."""
+    try:
+        await harvest_boards()
+    except Exception:
+        logger.exception("board harvest failed; carrying on with the boards already known")
     listed = job_searcher.listed_boards()
     have = listed + await asyncio.to_thread(jobs_db.found_boards)
     lookups = await asyncio.to_thread(jobs_db.employers_to_look_up, _BOARD_LOOKUPS_PER_RUN, _BOARD_RETRY_DAYS, have)
@@ -299,6 +344,10 @@ async def _collect() -> dict | None:
     """One collection: search every target title in one pass over the sources, store what's found,
     then expire the jobs nobody has listed for _UNSEEN_DAYS. Returns the stored run, or None when no
     user has a target title."""
+    try:   # titles related to a changed profile, searched from this collection on
+        await search_plan.refresh_related()
+    except Exception:
+        logger.exception("suggesting related titles failed; searching the ones already known")
     searches, locations = await asyncio.to_thread(collection_plan)
     if not searches:
         logger.info("collection skipped: no user has a target title")
@@ -315,6 +364,8 @@ async def _collect() -> dict | None:
         if web:
             await asyncio.to_thread(jobs_db.mark_source_run, _WEB_SEARCH)
         live, added, refreshed = await _store(jobs)
+        # One job found under two spellings, or by two sources, is shown once.
+        await asyncio.to_thread(jobs_db.mark_duplicates)
         # Only after a collection that found something: a run with every source down mustn't empty the feed.
         expired = (await asyncio.to_thread(jobs_db.expire_unseen,
                                            (started_at - timedelta(days=_UNSEEN_DAYS)).isoformat())) if live else 0
@@ -343,6 +394,10 @@ async def keep_collecting() -> None:
         logger.info("Scheduled job collection is off (JOB_COLLECT_HOURS=0)")
         return
     await asyncio.sleep(_COLLECT_FIRST_DELAY_S)
+    try:
+        await asyncio.to_thread(jobs_db.mark_duplicates)   # the jobs stored before a rule changed, at once
+    except Exception:
+        logger.exception("marking duplicate jobs failed")
     while True:
         try:
             if await asyncio.to_thread(_collection_due, datetime.now(timezone.utc)):

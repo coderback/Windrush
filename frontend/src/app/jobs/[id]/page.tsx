@@ -23,7 +23,7 @@ import {
 import { degreeLabel, documentFileName, experienceLabel, jobSalary, levelLabel, longAgo, workSetting } from "@/lib/format";
 import { cacheFit, cachedFit, feedNeighbours, jobHref, recallJob } from "@/lib/jobs";
 import { analyzeJob, postStream, readStream } from "@/lib/sse";
-import { discardJob, markApplied, notePostingOpened, saveJob, trackedApplication } from "@/lib/actions";
+import { applicationFor, discardJob, markApplied, notePostingOpened, saveJob, type JobMatch } from "@/lib/actions";
 import { load, useResource } from "@/lib/store";
 import { fitVerdict, jobExposure, noScoreReason, riskLevel, RISK } from "@/lib/status";
 import { sponsorshipVerdict } from "@/lib/sponsorship";
@@ -146,9 +146,19 @@ export default function JobDetailPage() {
     }
   }, [decodedId]);
 
+  // The application this job already is (or may be), however this listing spells it: asked again when the
+  // applications change.
+  const [match, setMatch] = useState<JobMatch | null>(null);
   useEffect(() => {
-    if (job && apps.data && trackedApplication(job)) setSaved(true);
+    if (!job) return;
+    let live = true;
+    applicationFor(job).then((m) => { if (live) setMatch(m); }).catch(() => {});
+    return () => { live = false; };
   }, [job, apps.data]);
+
+  useEffect(() => {
+    if (match?.certain) setSaved(true);
+  }, [match]);
 
   const [reporting, setReporting] = useState(false);
 
@@ -158,7 +168,7 @@ export default function JobDetailPage() {
   const [markingApplied, setMarkingApplied] = useState(false);
   const [openedPosting, setOpenedPosting] = useState(false);
   const [askApplied, setAskApplied] = useState(false);
-  const tracked = job && apps.data ? trackedApplication(job) : undefined;
+  const tracked = match?.certain ? match.application : undefined;
   const applied = markedApplied || (!!tracked && SENT.includes(tracked.status));
 
   useEffect(() => {
@@ -681,12 +691,12 @@ export default function JobDetailPage() {
               <legend className="text-[13px] font-semibold px-1">CV to attach</legend>
               <label className={cx("flex gap-[10px] items-center text-[13.5px]", !cvDoc && "text-ink-3")}>
                 <input type="radio" name="cv" checked={cvChoice === "tailored" && !!cvDoc} disabled={!cvDoc}
-                  onChange={() => setCvChoice("tailored")} className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />
+                  onChange={() => setCvChoice("tailored")} className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />
                 Tailored CV for {job.company}{!cvDoc && " (not written yet)"}
               </label>
               <label className="flex gap-[10px] items-center text-[13.5px]">
                 <input type="radio" name="cv" checked={cvChoice === "original" || !cvDoc}
-                  onChange={() => setCvChoice("original")} className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />
+                  onChange={() => setCvChoice("original")} className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />
                 Original uploaded CV
               </label>
               {cvChoice === "tailored" && cvDoc && !cvDocId && (
@@ -721,7 +731,7 @@ export default function JobDetailPage() {
   const review = started && step === 4 && (
     <ReviewLayout
       headingLevel={2}
-      tone={ended ? (ended.submitted ? "teal" : "neutral") : browserBlocked || turn ? "amber" : "teal"}
+      tone={ended ? (ended.submitted ? "accent" : "neutral") : browserBlocked || turn ? "amber" : "accent"}
       status={ended ? (ended.submitted ? "Submitted" : "Session ended") : turn ? "Your turn · agent paused"
         : browserBlocked ? "Paused before the final submit" : "The agent is filling the form"}
       title={`${job.title} · ${job.company}`}
@@ -794,12 +804,12 @@ export default function JobDetailPage() {
               </a>
             )}
             <button type="button" onClick={iApplied} disabled={markingApplied || applied} aria-pressed={applied}
-              className={buttonClass("secondary", "top", applied ? "disabled:opacity-100 text-teal-deep" : undefined)}>
+              className={buttonClass("secondary", "top", applied ? "disabled:opacity-100 text-accent-deep" : undefined)}>
               {markingApplied ? <Spinner /> : applied ? <Icon name="check" size={14} strokeWidth={2.4} /> : null}
               {applied ? "Applied" : "I applied"}
             </button>
             <button type="button" onClick={save} disabled={saving || saved} aria-pressed={saved}
-              className={buttonClass("secondary", "top", saved ? "disabled:opacity-100 text-teal-deep" : undefined)}>
+              className={buttonClass("secondary", "top", saved ? "disabled:opacity-100 text-accent-deep" : undefined)}>
               {saving ? <Spinner /> : saved ? <Icon name="check" size={14} strokeWidth={2.4} /> : <Icon name="bookmark" size={14} />}
               {saved ? "Saved" : "Save"}
             </button>
@@ -813,6 +823,7 @@ export default function JobDetailPage() {
             )}
           </div>
           {actionError && <div className="basis-full"><Callout>{actionError}</Callout></div>}
+          {match && <div className="basis-full"><AlreadyTracked match={match} job={job} /></div>}
           {askApplied && !applied && (
             <div className="basis-full">
               <Callout tone="info" title={`Did you apply on ${job.company}'s site?`}
@@ -868,7 +879,7 @@ export default function JobDetailPage() {
                 <div className="grid gap-[10px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))" }}>
                   <div className="px-[14px] py-3 rounded-inner bg-subtle border border-divider flex flex-col gap-1">
                     <span className="text-[12px] text-ink-3">Visa sponsor licence</span>
-                    <span className={cx("text-[14px] font-semibold", (sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) && "text-teal")}>
+                    <span className={cx("text-[14px] font-semibold", (sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) && "text-accent")}>
                       {(sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) ? "Yes, Skilled Worker" : "Not on the register"}
                     </span>
                   </div>
@@ -920,3 +931,28 @@ export default function JobDetailPage() {
     </>
   );
 }
+
+
+const SAME_HOW: Record<JobMatch["kind"], string> = {
+  same_posting: "the same posting",
+  same_title: "the same job title at this employer",
+  same_role: "the same role at this employer, worded differently",
+  similar: "a similar title at this employer",
+};
+
+/** This job is (or may be) one the user already has in their applications: say so before they apply again. */
+function AlreadyTracked({ match, job }: { match: JobMatch; job: Job }) {
+  const app = match.application;
+  const when = (app.date_applied || app.created_at || "").slice(0, 10);
+  const named = app.job_title !== job.title || app.company !== job.company ? `"${app.job_title}" at ${app.company}` : "This job";
+  const sent = ["Applied", "Responded", "Interview", "Offer", "Rejected"].includes(app.status);
+  if (match.certain && !sent) return null;   // saved or discarded: the Save button already says so
+  return (
+    <Callout tone="warn" title={match.certain ? "You've applied for this job already" : "You may have applied for this job already"}
+      action={<Link href="/applications" className="text-[12.5px] font-medium underline underline-offset-2">Open your applications</Link>}>
+      {named} is {app.status} in your applications{when ? ` (${when})` : ""}: {SAME_HOW[match.kind]}.
+      {match.certain ? " Applying again would send the employer a second application." : " Check it isn't the same job before applying."}
+    </Callout>
+  );
+}
+

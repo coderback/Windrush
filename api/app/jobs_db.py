@@ -10,10 +10,14 @@ import sqlite3
 import uuid
 import numpy as np
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 logger = logging.getLogger("windrush.jobs_db")
 
 _DB_PATH: str = ""
+
+# Jobs the feed leaves out: a test of a job (see tracker.application_index), or (lower company, lower title) pairs.
+Exclude = set[tuple[str, str]] | Callable[[dict], bool] | None
 
 _CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -90,12 +94,21 @@ CREATE TABLE IF NOT EXISTS boards (
     ats        TEXT NOT NULL,
     slug       TEXT NOT NULL,
     company    TEXT,
-    origin     TEXT NOT NULL,          -- 'listed' (in job_searcher) or 'found'
+    origin     TEXT NOT NULL,          -- 'listed' (in job_searcher), 'found', or 'candidate' (see board_harvest)
     gone       INTEGER NOT NULL DEFAULT 0,
     jobs       INTEGER,
     found_at   TEXT,
     checked_at TEXT,
     PRIMARY KEY (ats, slug)
+);
+"""
+# Where reading Common Crawl's index got to (see board_harvest.read_index): one row per crawl and host.
+_CREATE_CRAWL_PROGRESS_TABLE = """
+CREATE TABLE IF NOT EXISTS crawl_progress (
+    key     TEXT PRIMARY KEY,            -- "<crawl's index URL> <host>"
+    page    INTEGER NOT NULL,            -- the next page to read
+    pages   INTEGER,
+    read_at TEXT
 );
 """
 _CREATE_BOARD_LOOKUPS_TABLE = """
@@ -143,7 +156,9 @@ def init_db(db_path: str = "") -> None:
         except sqlite3.OperationalError: pass
         for column in ("sponsorship TEXT", "sponsorship_evidence TEXT", "clearance TEXT", "sponsor_key TEXT",
                        "years_min INTEGER", "degree TEXT", "attributes_version INTEGER", "attributes_tries INTEGER",
-                       "skills TEXT", "skills_version INTEGER", "skills_tries INTEGER"):
+                       "skills TEXT", "skills_version INTEGER", "skills_tries INTEGER",
+                       # Another row of the same job (see mark_duplicates): kept, but out of the feed.
+                       "duplicate_of TEXT"):
             try: con.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
             except sqlite3.OperationalError: pass
         con.execute(_CREATE_SPONSORS_TABLE)
@@ -152,6 +167,11 @@ def init_db(db_path: str = "") -> None:
         con.execute(_CREATE_SOURCE_RUNS_TABLE)
         con.execute(_CREATE_BOARDS_TABLE)
         con.execute(_CREATE_BOARD_LOOKUPS_TABLE)
+        con.execute(_CREATE_CRAWL_PROGRESS_TABLE)
+        # A candidate board's source ('link' or 'crawl') and how many of its jobs are in the feeds' places.
+        for column in ("source TEXT", "here INTEGER"):
+            try: con.execute(f"ALTER TABLE boards ADD COLUMN {column}")
+            except sqlite3.OperationalError: pass
 
         # Ensure older rows have a normalized_company before we create/recreate the index
         con.execute("UPDATE jobs SET normalized_company = lower(company) WHERE normalized_company IS NULL")
@@ -166,6 +186,9 @@ def init_db(db_path: str = "") -> None:
         if version < 2:
             _classify_sponsorship(con)
             con.execute("PRAGMA user_version = 2")
+        if version < 3:
+            _read_unread_levels(con)
+            con.execute("PRAGMA user_version = 3")
 
         con.commit()
         con.close()
@@ -182,6 +205,17 @@ def _reclassify_levels(con: sqlite3.Connection) -> None:
     con.executemany("UPDATE jobs SET level = ? WHERE id = ?", changes)
     if changes:
         logger.info("Reclassified the seniority of %d of %d stored jobs", len(changes), len(rows))
+
+
+def _read_unread_levels(con: sqlite3.Connection) -> None:
+    """One-off: the regex's level and years of experience for every job the model hasn't read (before, the years
+    waited for the model, and "5+ years writing …" wasn't read as experience)."""
+    rows = con.execute("SELECT id, title, description FROM jobs WHERE attributes_version IS NULL").fetchall()
+    con.executemany("UPDATE jobs SET level = ?, years_min = ? WHERE id = ?",
+                    [(seniority.infer_level(t or "", d or ""), seniority.years_asked(t or "", d or ""), i)
+                     for i, t, d in rows])
+    if rows:
+        logger.info("Read the level and years asked of %d jobs the model hasn't read", len(rows))
 
 
 def _sponsorship_columns(company: str, title: str, description: str) -> tuple[str, str, str, str]:
@@ -381,8 +415,8 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
                 """INSERT INTO jobs
                    (id, job_id, title, company, normalized_company, location, description, url,
                     salary_min, salary_max, exposure_score, level, source, tags, semantic_vector, created_at, updated_at,
-                    expires_at, sponsorship, sponsorship_evidence, clearance, sponsor_key)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    expires_at, sponsorship, sponsorship_evidence, clearance, sponsor_key, years_min)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     uuid.uuid4().hex, str(job.get("job_id", "")), job.get("title", ""), job.get("company", ""),
                     _normalize_company(job.get("company", "")), job.get("location", ""), job.get("description", ""),
@@ -391,6 +425,8 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
                     job.get("source", "unknown"), _extract_tags(job), blob_for.get(id(job)),
                     now_str, now_str, job.get("expires_at"),
                     *_sponsorship_columns(job.get("company", ""), job.get("title", ""), job.get("description", "")),
+                    # until the model reads the ad (job_attributes), the years the regex finds
+                    seniority.years_asked(job.get("title", ""), job.get("description", "")),
                 ),
             )
             added += 1
@@ -414,13 +450,19 @@ def add_jobs(jobs: list[dict]) -> tuple[int, int]:
 def expire_unseen(before: str) -> int:
     """Expire every live job last seen before `before` (an ISO time): it has closed, or no search looks
     for it any more. It leaves the feed and autopilot but keeps its row, so a job page, a mark or an
-    application that points at it still works, and add_jobs revives it if a source lists it again."""
+    application that points at it still works, and add_jobs revives it if a source lists it again. A job from a
+    LinkedIn email (job_alerts.py) is kept until ALERT_DAYS after the last email naming it."""
     if not _DB_PATH:
         init_db()
+    # A job from a LinkedIn email isn't listed by any search: it stays job_alerts.ALERT_DAYS after the last email.
+    from .job_alerts import ALERT_DAYS
+    emailed = (datetime.now(timezone.utc) - timedelta(days=ALERT_DAYS)).isoformat()
     con = sqlite3.connect(_DB_PATH)
     with con:
         cur = con.execute("UPDATE jobs SET expires_at = ? WHERE expires_at IS NULL "
-                          "AND coalesce(updated_at, created_at) < ?", (_now(), before))
+                          "AND coalesce(updated_at, created_at) < ? "
+                          "AND NOT (job_id LIKE 'linkedin-%' AND coalesce(updated_at, created_at) >= ?)",
+                          (_now(), before, emailed))
     con.close()
     return cur.rowcount
 
@@ -550,6 +592,106 @@ def save_found_boards(found: list[tuple[str, str, str, int]]) -> None:
             con.execute("INSERT INTO boards (ats, slug, company, origin, gone, jobs, found_at, checked_at) "
                         "VALUES (?, ?, ?, 'found', 0, ?, ?, ?) ON CONFLICT(ats, slug) DO UPDATE SET gone = 0, "
                         "jobs = excluded.jobs, checked_at = excluded.checked_at", (ats, slug, company, jobs, now, now))
+    con.close()
+
+
+# ── Candidate boards (see board_harvest) ──────────────────────────────────────
+
+def board_links() -> list[str]:
+    """Stored jobs' links on the sites board_harvest reads boards from: the web search and pasted links find
+    jobs on boards that aren't read yet."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT DISTINCT url FROM jobs WHERE url LIKE '%greenhouse.io/%' OR url LIKE '%ashbyhq.com/%' "
+                       "OR url LIKE '%lever.co/%' OR url LIKE '%apply.workable.com/%'").fetchall()
+    con.close()
+    return [r[0] for r in rows]
+
+
+def add_board_candidates(boards: list[tuple[str, str]], source: str) -> int:
+    """Store boards ((ats, slug)) not known yet as candidates from `source` ('link' or 'crawl'); a crawled one
+    named by a link later is checked as a link's. Returns how many are new."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    known = {(a, s.lower()): (origin, src) for a, s, origin, src in
+             con.execute("SELECT ats, slug, origin, source FROM boards").fetchall()}
+    new = 0
+    with con:
+        for ats, slug in dict.fromkeys((a, s.lower()) for a, s in boards):
+            was = known.get((ats, slug))
+            if was is None:
+                con.execute("INSERT INTO boards (ats, slug, origin, source, found_at) VALUES (?, ?, 'candidate', ?, ?)",
+                            (ats, slug, source, _now()))
+                new += 1
+            elif was[0] == "candidate" and source == "link" and was[1] != "link":
+                con.execute("UPDATE boards SET source = 'link', checked_at = NULL WHERE ats = ? AND slug = ?",
+                            (ats, slug))
+    con.close()
+    return new
+
+
+def board_candidates_due(limit: int, recheck_days: float) -> list[tuple[str, str]]:
+    """Up to `limit` candidate boards to check: never checked, or not for `recheck_days` (an employer may start
+    hiring where the feeds look); links' first, then the longest unchecked."""
+    if not _DB_PATH:
+        init_db()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=recheck_days)).isoformat()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT ats, slug FROM boards WHERE origin = 'candidate' AND gone = 0 "
+                       "AND coalesce(checked_at, '') < ? "
+                       "ORDER BY source = 'link' DESC, coalesce(checked_at, '') , found_at LIMIT ?",
+                       (cutoff, limit)).fetchall()
+    con.close()
+    return [tuple(r) for r in rows]
+
+
+def record_candidate_checks(checked: list[tuple[str, str, str, int, int]], gone: list[tuple[str, str]]) -> list[str]:
+    """Store what checking candidates learnt ((ats, slug, name, jobs, jobs here)): one from a link with any jobs,
+    or one with jobs in the feeds' places, becomes a found board, read every collection. Returns those
+    ("ats/slug")."""
+    if not _DB_PATH:
+        init_db()
+    now = _now()
+    con = sqlite3.connect(_DB_PATH)
+    source = {(a, s): src for a, s, src in con.execute("SELECT ats, slug, source FROM boards WHERE origin = 'candidate'")}
+    added = []
+    with con:
+        for ats, slug, name, jobs, here in checked:
+            keep = bool(here) or (source.get((ats, slug)) == "link" and jobs > 0)
+            con.execute("UPDATE boards SET company = coalesce(nullif(?, ''), company), jobs = ?, here = ?, "
+                        "checked_at = ?, origin = CASE WHEN ? THEN 'found' ELSE origin END "
+                        "WHERE ats = ? AND slug = ? AND origin = 'candidate'",
+                        (name, jobs, here, now, keep, ats, slug))
+            if keep:
+                added.append(f"{ats}/{slug}")
+        for ats, slug in gone:
+            con.execute("UPDATE boards SET gone = 1, checked_at = ? WHERE ats = ? AND slug = ? AND origin = 'candidate'",
+                        (now, ats, slug))
+    con.close()
+    return added
+
+
+def crawl_progress() -> dict[str, dict]:
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT key, page, pages FROM crawl_progress").fetchall()
+    con.close()
+    return {key: {"page": page, "pages": pages} for key, page, pages in rows}
+
+
+def save_crawl_progress(progress: dict[str, dict]) -> None:
+    if not _DB_PATH:
+        init_db()
+    now = _now()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.executemany("INSERT INTO crawl_progress (key, page, pages, read_at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET page = excluded.page, pages = excluded.pages, "
+                        "read_at = excluded.read_at",
+                        [(k, v["page"], v["pages"], now) for k, v in progress.items()])
     con.close()
 
 
@@ -685,6 +827,23 @@ def in_locations(job_location: str, locations: list[str]) -> bool:
     return any(matches(loc) for _, _, matches in map(_location_matcher, wanted))
 
 
+_UK_NAMES = frozenset({"uk", "united kingdom", "great britain", "gb", "england", "scotland", "wales",
+                       "northern ireland"})
+
+
+def names_place(name: str, locations: list[str]) -> bool:
+    """Whether a place a board offers as a filter ("London", "United Kingdom", "London - Canary Wharf") is one of
+    `locations` or holds one (the UK holds every UK place). Not remote: a board's "Remote" may be anywhere."""
+    name = " ".join((name or "").lower().split())
+    wanted = [l for l in locations or [] if l and l.strip() and l.strip().lower() != "remote"]
+    if not name or not wanted:
+        return False
+    if any(matches(name) for _, _, matches in map(_location_matcher, wanted)):
+        return True
+    in_uk = _location_matcher("uk")[2]
+    return name in _UK_NAMES and any(in_uk(l.lower()) for l in wanted)
+
+
 def _parse_tags(tags: list[str]) -> tuple[list[str], list[str], list[str]]:
     roles, domains, text = [], [], []
     for t in tags or []:
@@ -705,13 +864,14 @@ def get_jobs(
     persona_vector: list[float] = None,
     limit: int = 20,
     offset: int = 0,
-    exclude: set[tuple[str, str]] | None = None,
+    exclude: "Exclude" = None,
     sponsorship: str = "",
     marks: dict[str, str] | None = None,
     max_years: int | None = None,
     no_degree: bool = False,
     career_stage: str = "",
     needs_sponsorship: bool = False,
+    fits: dict[str, dict] | None = None,
 ) -> tuple[list[dict], bool]:
     """
     Filter in SQL, then rank and paginate: by `rank_score` (similarity to `persona_vector`, nudged
@@ -720,12 +880,14 @@ def get_jobs(
     by recency. `semantic_score` stays the plain similarity. `location` is one location or a list (any
     of them matches; "remote" in it means remote jobs too). `query`, `category` and free-text `tags`
     are hard filters, matched as words with their other forms (see search_groups); role
-    tags are OR'd, domain tags AND'd. `exclude` holds (lower company, lower title) pairs to
-    drop *before* pagination (jobs the user already applied to / discarded), so pages stay
+    tags are OR'd, domain tags AND'd. `exclude` (a test of a job, or (lower company, lower title) pairs) drops jobs
+    *before* pagination (jobs the user already applied to / discarded), so pages stay
     full. `sponsorship` is one of SPONSORSHIP_FILTERS ("" = any); `marks` ({job id: OFFERED or
     NOT_OFFERED}) are the user's own calls, which win over the ad and the register. `max_years` hides
     jobs asking for more years of experience and `no_degree` jobs requiring a degree; a job whose ad
-    doesn't say (or hasn't been read yet, see job_attributes.py) is kept.
+    doesn't say (or hasn't been read yet, see job_attributes.py) is kept. `fits` ({job id: the user's stored fit,
+    see job_fit}) rank a scored job by the model's fit score instead of the similarity, and are put on the job
+    (fit_score, fit_level, fit_reason).
     Returns (jobs, has_more). Blocking: call via asyncio.to_thread() from async code.
     """
     candidates, groups = _matching(
@@ -737,7 +899,8 @@ def get_jobs(
         _rank_semantically(candidates, persona_vector)
         context = _RankContext(groups, career_stage, needs_sponsorship, marks or {})
         for job in candidates:
-            job["rank_score"] = round(job["semantic_score"] + _boost(job, context), 4)
+            base = _with_fit(job, (fits or {}).get(str(job.get("id"))))
+            job["rank_score"] = round(base + _boost(job, context), 4)
         candidates.sort(key=lambda j: j["rank_score"], reverse=True)  # stable: ties stay newest-first
     else:
         for job in candidates:
@@ -834,19 +997,50 @@ _LEVEL_BOOST = {"junior": {"junior": 0.03, "senior": -0.05}, "experienced": {"ju
 _OFFERED_BOOST = 0.03           # the ad (or the user's mark) says it sponsors visas
 _LICENSED_BOOST = 0.02          # the employer is a licensed sponsor
 _FRESH_BOOST = ((3, 0.02), (7, 0.01))   # first seen within N days
+# A role the model judged a stretch in seniority for the user ranks as if it fit 10 points less: it scored them
+# about as high as roles at their level (73 vs 75 on average), so they filled the middle of the feed.
+_STRETCH_PENALTY = 0.10
+# For an early-career profile, where a mid-level role sits: one asking for 0-2 years is within reach; one asking for
+# 3+, or a "… III" or above when the ad names no figure, is a step further than a plain or "… II" title.
+_MID_WITHIN_REACH = 0.02
+_MID_STEP_UP = -0.03
 
 
 class _RankContext:
     def __init__(self, groups, career_stage, needs_sponsorship, marks):
         self.title_patterns = [_compiled(_group_pattern(g)) for g in groups]
         self.level_boost = _LEVEL_BOOST.get(career_stage or "", {})
+        self.early_career = career_stage == "junior"
         self.needs_sponsorship = needs_sponsorship
         self.marks = marks
         self.now = datetime.now(timezone.utc)
 
 
+def _with_fit(job: dict, fit: dict | None) -> float:
+    """Put the model's fit on the job, when it's been scored, and return what ranks it: the fit (0-100, as 0-1, less
+    _STRETCH_PENALTY for a stretch in seniority), else the text similarity, on much the same scale (most jobs are
+    0.6-0.75 similar)."""
+    if not fit or fit.get("fit_score") is None:
+        return job["semantic_score"]
+    job["fit_score"] = int(fit["fit_score"])
+    job["fit_level"] = fit.get("level_match") or ""
+    job["fit_reason"] = fit.get("reasoning") or ""
+    return job["fit_score"] / 100 - (_STRETCH_PENALTY if job["fit_level"] == "reach" else 0.0)
+
+
+def _mid_step(job: dict) -> float:
+    """How a mid-level role sits for an early-career profile (_MID_WITHIN_REACH, _MID_STEP_UP)."""
+    years = job.get("years_min")
+    if years is not None:
+        return _MID_WITHIN_REACH if years <= 2 else _MID_STEP_UP
+    step = seniority.title_step(job.get("title") or "")
+    return _MID_STEP_UP if step is not None and step >= 3 else 0.0
+
+
 def _boost(job: dict, ctx: _RankContext) -> float:
     boost = ctx.level_boost.get((job.get("level") or "").lower(), 0.0)
+    if ctx.early_career and (job.get("level") or "").lower() == "mid":
+        boost += _mid_step(job)
     if ctx.title_patterns:
         title = (job.get("title") or "").lower()
         boost += _TITLE_BOOST * sum(1 for p in ctx.title_patterns if p.search(title)) / len(ctx.title_patterns)
@@ -873,7 +1067,7 @@ _COUNT_COLUMNS = "id, title, company, location"  # what the checks after SQL rea
 
 
 def count_jobs(query: str = "", location: str | list[str] = "", level: str = "", category: str = "",
-               remote: bool = False, tags: list[str] = None, exclude: set[tuple[str, str]] | None = None,
+               remote: bool = False, tags: list[str] = None, exclude: "Exclude" = None,
                sponsorship: str = "", marks: dict[str, str] | None = None, max_years: int | None = None,
                no_degree: bool = False) -> int:
     """How many jobs get_jobs would find with these filters (up to its candidate pool), without
@@ -893,7 +1087,7 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
     groups = [g for term in text_terms for g in (search_groups(term) or [(term,)])] + search_groups(query)
     groups = list(dict.fromkeys(groups))
 
-    where = ["(expires_at IS NULL OR expires_at > ?)"]
+    where = ["(expires_at IS NULL OR expires_at > ?)", "duplicate_of IS NULL"]
     params: list = [_now()]
 
     if level:
@@ -938,10 +1132,14 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
     for job in rows:
         job["licensed_sponsor"] = bool(job["licensed_sponsor"])
 
-    exclude = exclude or set()
+    if callable(exclude):
+        excluded = exclude
+    else:
+        pairs = exclude or set()
+        excluded = lambda job: ((job.get("company") or "").lower(), (job.get("title") or "").lower()) in pairs  # noqa: E731
     candidates = []
     for job in rows:
-        if exclude and ((job.get("company") or "").lower(), (job.get("title") or "").lower()) in exclude:
+        if excluded(job):
             continue
         loc = (job.get("location") or "").lower()
         if matchers and not any(matches(loc) for _, _, matches in matchers):
@@ -982,7 +1180,8 @@ def find_by_job_id(job_id: str) -> dict | None:
     if not _DB_PATH:
         init_db()
     con = sqlite3.connect(_DB_PATH)
-    row = con.execute("SELECT id FROM jobs WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1", (job_id,)).fetchone()
+    row = con.execute("SELECT coalesce(duplicate_of, id) FROM jobs WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1",
+                      (job_id,)).fetchone()
     con.close()
     return get_job(row[0]) if row else None
 
@@ -1058,11 +1257,11 @@ def update_description(job_db_id: str, description: str) -> None:
         # The full ad often says what the stored snippet didn't (sponsorship is usually near the end).
         status, evidence, clearance, sponsor_key = _sponsorship_columns(company or "", title or "", description)
         con.execute(
-            "UPDATE jobs SET description = ?, level = ?, updated_at = ?, sponsorship = ?, sponsorship_evidence = ?, "
-            "clearance = ?, sponsor_key = ?, attributes_version = NULL, attributes_tries = 0, "
+            "UPDATE jobs SET description = ?, level = ?, years_min = ?, updated_at = ?, sponsorship = ?, "
+            "sponsorship_evidence = ?, clearance = ?, sponsor_key = ?, attributes_version = NULL, attributes_tries = 0, "
             "skills_version = NULL, skills_tries = 0 WHERE id = ?",
-            (description, seniority.infer_level(title, description), _now(), status, evidence, clearance,
-             sponsor_key, job_db_id),
+            (description, seniority.infer_level(title, description), seniority.years_asked(title, description),
+             _now(), status, evidence, clearance, sponsor_key, job_db_id),
         )
         con.commit()
         con.close()
@@ -1093,7 +1292,7 @@ def jobs_needing_attributes(limit: int, locations: list[str] | None = None) -> l
     the head of the queue."""
     if not _DB_PATH:
         init_db()
-    where = "coalesce(attributes_version, 0) < ? AND coalesce(attributes_tries, 0) < ?"
+    where = "coalesce(attributes_version, 0) < ? AND coalesce(attributes_tries, 0) < ? AND duplicate_of IS NULL"
     params: list = [ATTRIBUTES_VERSION, _MAX_ATTRIBUTE_TRIES]
     if locations is not None:
         loc_sql, loc_params, _, _ = _locations_clause(locations)
@@ -1139,7 +1338,7 @@ SKILLS_MIN_AD_CHARS = 600
 def _skills_queue(version: int, locations: list[str] | None) -> tuple[str, list]:
     """The WHERE clause and its parameters for ads the skill reader still has to read (see jobs_needing_skills)."""
     where = ("coalesce(skills_version, 0) < ? AND coalesce(skills_tries, 0) < ? "
-             "AND length(coalesce(description, '')) >= ?")
+             "AND length(coalesce(description, '')) >= ? AND duplicate_of IS NULL")
     params: list = [version, _MAX_SKILL_TRIES, SKILLS_MIN_AD_CHARS]
     if locations is not None:
         loc_sql, loc_params, _, _ = _locations_clause(locations)
@@ -1230,11 +1429,132 @@ def find_by_url(url: str) -> dict | None:
     if "/" not in key or len(last) < 3:
         return None
     con = sqlite3.connect(_DB_PATH)
-    rows = con.execute("SELECT id, url FROM jobs WHERE lower(url) LIKE ? ORDER BY updated_at DESC",
+    rows = con.execute("SELECT coalesce(duplicate_of, id), url FROM jobs WHERE lower(url) LIKE ? ORDER BY updated_at DESC",
                        (f"%{last}%",)).fetchall()
     con.close()
     hit = next((row_id for row_id, stored in rows if _link_key(stored) == key), None)
     return get_job(hit) if hit else None
+
+
+def find_same(job: dict) -> dict | None:
+    """The stored copy of this job (a pasted link's, or an ad's): the same posting (same_job.posting_key), else the
+    same title at the same employer, in the same place when the job says where. Open ones first, then the newest."""
+    from . import same_job
+    if not _DB_PATH:
+        init_db()
+    key = same_job.posting_key(job.get("url") or "", str(job.get("ats_job_id") or job.get("job_id") or ""))
+    words = same_job.employer_key(job.get("company") or "").split()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows: list[dict] = []
+    if key:
+        posting_id = key.rsplit(":", 1)[-1].rsplit("/", 1)[-1].split("?")[-1][-40:]
+        if len(posting_id) >= 4:
+            rows += [dict(r) for r in con.execute(
+                "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
+                "WHERE (url LIKE ? ESCAPE '\\' OR job_id LIKE ? ESCAPE '\\') AND duplicate_of IS NULL",
+                (_like(posting_id), _like(posting_id)))]
+    if words:
+        rows += [dict(r) for r in con.execute(
+            "SELECT id, job_id, title, company, location, url, expires_at, updated_at FROM jobs "
+            "WHERE normalized_company LIKE ? ESCAPE '\\' AND duplicate_of IS NULL", (_like(words[0]),))]
+    con.close()
+    now = _now()
+    best = None
+    for row in {r["id"]: r for r in rows}.values():
+        kind = same_job.same_listing(job, row)
+        if not kind:
+            continue
+        rank = (kind == "same_posting", not row.get("expires_at") or row["expires_at"] > now,
+                str(row.get("updated_at") or ""))
+        if best is None or rank > best[0]:
+            best = (rank, row["id"])
+    return get_job(best[1]) if best else None
+
+
+# ── One job stored more than once ─────────────────────────────────────────────
+
+_MARK_COLUMNS = ("id, job_id, title, company, location, url, expires_at, created_at, duplicate_of, "
+                 "length(coalesce(description, '')) AS text_chars")
+
+
+def _kept_first(row: dict, now: str) -> tuple:
+    """Which row of one job the feed shows (the least): an open one, then one naming its employer and its place, with
+    the ad's text, then the first stored (so the kept row, and the marks and links on it, stay put from run to run)."""
+    from . import same_job
+    towns, lands = same_job._place_words(row.get("location") or "")
+    return (bool(row.get("expires_at")) and row["expires_at"] <= now,
+            not same_job.employer_key(row.get("company") or ""), not (towns or lands),
+            (row.get("text_chars") or 0) < 200, row.get("created_at") or "", row["id"])
+
+
+def duplicate_marks(rows: list[dict], now: str = "") -> dict[str, str | None]:
+    """{row id: the id of the row kept for its job, or None for a kept or one-off row} over stored rows
+    (_MARK_COLUMNS): each set of rows of one job (same_job.same_listing) keeps one (_kept_first)."""
+    from . import same_job
+    now = now or _now()
+    # Rows that may be one job: one posting, or one employer (by its name's first word).
+    buckets: dict[str, list[dict]] = {}
+    for r in rows:
+        key = same_job.posting_key(r.get("url") or "", r.get("job_id") or "")
+        if key:
+            buckets.setdefault(key, []).append(r)
+        first = same_job.employer_key(r.get("company") or "").split()[:1]
+        if first:
+            buckets.setdefault(f"employer:{first[0]}", []).append(r)
+    byid = {r["id"]: r for r in rows}
+    kinds: dict[tuple, str] = {}
+
+    def kind(x: str, y: str) -> str:
+        pair = (x, y) if x < y else (y, x)
+        if pair not in kinds:
+            kinds[pair] = same_job.same_listing(byid[x], byid[y]) or ""
+        return kinds[pair]
+
+    for group in buckets.values():
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if a["id"] != b["id"]:
+                    kind(a["id"], b["id"])
+    # Join two sets of rows only when every row of one is the same job as every row of the other, the surest
+    # links first: "Software Engineer" with no place mustn't join the London and the New York one into one job.
+    order = {"same_posting": 0, "same_title": 1, "same_role": 2}
+    member = {r["id"]: [r["id"]] for r in rows}
+    for x, y in sorted((p for p, k in kinds.items() if k), key=lambda p: order[kinds[p]]):
+        a, b = member[x], member[y]
+        if a is b or not all(kind(i, j) for i in a for j in b):
+            continue
+        a.extend(b)
+        for i in b:
+            member[i] = a
+    groups = {id(m): [byid[x] for x in m] for m in member.values()}.values()
+    marks: dict[str, str | None] = {}
+    for group in groups:
+        kept = min(group, key=lambda r: _kept_first(r, now))["id"]
+        for r in group:
+            marks[r["id"]] = kept if r["id"] != kept else None
+    return marks
+
+
+def mark_duplicates() -> int:
+    """Mark each job stored more than once (one posting under two employer spellings, the same title at one employer
+    and place: see duplicate_marks) so only one row of it is in the feed, autopilot and the readers; the others keep
+    their rows (job pages, marks and applications point at them) with duplicate_of set to the kept one. Rows are
+    compared afresh each time, so a change of rule undoes its own marks. Returns how many rows are marked.
+    Blocking: call via asyncio.to_thread() from async code."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute(f"SELECT {_MARK_COLUMNS} FROM jobs")]
+    marks = duplicate_marks(rows)
+    was = {r["id"]: r.get("duplicate_of") for r in rows}
+    changed = [(mark, row_id) for row_id, mark in marks.items() if mark != was[row_id]]
+    if changed:
+        with con:
+            con.executemany("UPDATE jobs SET duplicate_of = ? WHERE id = ?", changed)
+    con.close()
+    return sum(1 for mark in marks.values() if mark)
 
 
 def ads_at_company(company: str) -> list[dict]:
@@ -1249,6 +1569,7 @@ def ads_at_company(company: str) -> list[dict]:
     con.row_factory = sqlite3.Row
     rows = con.execute("SELECT id, job_id, title, company, location, url, level, created_at, "
                        "length(coalesce(description, '')) AS text_chars FROM jobs WHERE normalized_company = ? "
+                       "AND duplicate_of IS NULL "
                        "ORDER BY created_at DESC", (key,)).fetchall()
     con.close()
     return [dict(r) for r in rows]

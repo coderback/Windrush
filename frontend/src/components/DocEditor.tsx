@@ -55,10 +55,10 @@ export function letterToText(l: LetterDoc): string {
 
 const inputCls =
   "w-full min-w-0 h-9 px-[10px] border border-border-strong rounded-[9px] bg-surface text-[13px] text-ink " +
-  "placeholder:text-ink-3 focus:outline-none focus:border-teal";
+  "placeholder:text-ink-3 focus:outline-none focus:border-accent";
 const areaCls =
   "w-full min-w-0 px-[10px] py-2 border border-border-strong rounded-[9px] bg-surface text-[13px] leading-[1.55] text-ink " +
-  "placeholder:text-ink-3 focus:outline-none focus:border-teal resize-y";
+  "placeholder:text-ink-3 focus:outline-none focus:border-accent resize-y";
 const labelCls = "block text-[12px] font-semibold text-ink-2 mb-1";
 const addBtn = buttonClass("secondary", "xs", "gap-[6px]");
 const removeBtn = "text-[12px] text-red hover:underline underline-offset-2";

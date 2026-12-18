@@ -704,9 +704,11 @@ _LETTER_RUBRIC = (
     "employer's name couldn't replace theirs); never 'I am writing to apply'. 2. EVIDENCE: two named projects, the "
     "first in precise detail with a real number matched to a requirement in the ad, the second a judgement call, "
     "joined by the discipline both show; neither is the hook's project when the candidate has three or more, and "
-    "no detail is told twice. 3. HONEST GAP: one real requirement from the ad the candidate is lighter "
-    "on, stated plainly with what they do have and how they'd close it; no invented weakness, no self-deprecation "
-    "(or, if nothing is missing, a third piece of evidence). 4. CLOSE: short; no perks or salary. 5. VOICE: first "
+    "no detail is told twice. 3. THIRD PARAGRAPH: a third piece of evidence, matched to another requirement in "
+    "the ad; only when the ad calls something essential (required, must have, minimum) that the candidate data "
+    "doesn't show is it an honest gap instead, stated plainly with what they do have and how they'd close it. A "
+    "gap about a nice-to-have ('a plus', 'desirable', 'bonus') or one the ad doesn't name is a fault; so is "
+    "self-deprecation. 4. CLOSE: short; no perks or salary. 5. VOICE: first "
     "person, direct and specific, no hedging filler or clichés."
 )
 
@@ -1210,7 +1212,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         }
 
         # The structure and voice of the candidate's own letters (their Jump Trading letter): a hook story from one
-        # of their projects, two projects as evidence, an honest gap, a short close. Described, not quoted: a
+        # of their projects, two projects as evidence, a third piece of evidence (an honest gap only where the ad
+        # makes something essential that the candidate lacks), a short close. Described, not quoted: a
         # sample letter's facts would leak into other letters.
         system = (
             f"Write a UK-English cover letter in the candidate's own voice for a {level} candidate. "
@@ -1236,12 +1239,14 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "candidate data, matched to a requirement in the ad (use the ad's own terms). Then 'Separately, ...' a "
             "second named project that shows a judgement call (a trade-off chosen, and why). End with one sentence "
             "naming the discipline both show. "
-            "(3) HONEST GAP ~90 words — pick ONE requirement the ad names that the candidate data shows least of (a "
-            "technology, tool or domain). State it plainly and briefly ('My <X> experience is limited so far'), say "
-            "exactly what related experience the data DOES show, say candidly that closing that gap is the stretch "
-            "they want ('I'll be upfront: ...'), then the strengths from the data that let them close it quickly. "
-            "Never invent a weakness the ad doesn't ask about; never apologise or run the candidate down. If the "
-            "data covers every requirement, use this paragraph for a third piece of evidence instead. "
+            "(3) THIRD PARAGRAPH ~90 words — normally a third piece of evidence: another requirement from the ad, in "
+            "the ad's own terms, met by something specific in the candidate data (a role, project or result not "
+            "already told). ONLY when the ad states a requirement as essential (required, must have, minimum, "
+            "'you will have') and the candidate data shows none of it, write an honest gap here instead: name that "
+            "one requirement plainly and briefly, say exactly what related experience the data DOES show, then the "
+            "strengths from the data that let them close it quickly. Never write a gap about something the ad "
+            "calls a plus, desirable, preferred or a bonus, or about anything the ad doesn't name, and never "
+            "apologise or run the candidate down. "
             "(4) CLOSE ~35 words — 'I'd welcome the opportunity to discuss how <the approach the letter showed> "
             f"could contribute to your <team>.' then end with this sentence, word for word: '{_CLOSING_LINE}' No "
             "perks, benefits, salary or working hours. "

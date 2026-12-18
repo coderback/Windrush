@@ -53,7 +53,7 @@ function Fields({ value }: { value: Record<string, unknown> }) {
             {k === "achievements" && Array.isArray(v) ? (
               <ul className="m-0 pl-4 flex flex-col gap-[2px]">{v.map((a, i) => <li key={i}>{String(a)}</li>)}</ul>
             ) : k === "url" ? (
-              <a href={String(v)} target="_blank" rel="noreferrer" className="text-teal underline underline-offset-2 break-all">{String(v)}</a>
+              <a href={String(v)} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2 break-all">{String(v)}</a>
             ) : show(v)}
           </dd>
         </div>
@@ -220,7 +220,7 @@ export default function Suggestions({ beforeChange, onPersona }: {
       </Card>
 
       {error && <Callout title="That didn't work">{error}</Callout>}
-      {note && <p role="status" className="m-0 px-4 py-[10px] rounded-inner bg-teal-soft text-[13.5px] text-ink">{note}</p>}
+      {note && <p role="status" className="m-0 px-4 py-[10px] rounded-inner bg-accent-soft text-[13.5px] text-ink">{note}</p>}
 
       {items.length === 0 ? (
         <EmptyState>Nothing to add right now. Read a source above to look for more.</EmptyState>

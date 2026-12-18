@@ -110,7 +110,7 @@ export default function AssessmentsCard() {
       {last && (
         <p role="status" className="m-0 py-3 border-t border-divider text-[13px] text-ink-2">
           {last.company} marked as {last.state === "done" ? "done" : "not being taken"}.{" "}
-          <button type="button" disabled={busy} className="bg-transparent border-0 p-0 text-[13px] font-medium text-teal-deep underline underline-offset-2 cursor-pointer"
+          <button type="button" disabled={busy} className="bg-transparent border-0 p-0 text-[13px] font-medium text-accent-deep underline underline-offset-2 cursor-pointer"
             onClick={async () => { if (await send(last.key, "open")) setLast(null); }}>Undo</button>
         </p>
       )}

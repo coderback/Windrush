@@ -125,6 +125,22 @@ def test_ats_reads_the_cv_back_from_its_pdf():
 
 
 @needs_weasyprint
+def test_ats_a_simple_parser_reads_each_skill_whole():
+    # Kerned pairs ("AW", "V,") once read back from the PDF as "A WS" and "OpenCV ,", which a keyword search misses.
+    # No certificates: the fixture's "AWS Cloud Practitioner" would otherwise supply a whole "AWS".
+    cv = _cv(certifications=[], skills=[{"category": "Tools", "items": ["Docker", "AWS", "OpenCV", "Numba JIT", "Azure"]}])
+    by_name = {c["check"]: c for c in doc_check.check_ats("cv", cv)["checks"]}
+    assert by_name["Skills read back whole"]["ok"], by_name["Skills read back whole"]
+
+
+def test_a_split_skill_is_caught_by_the_whole_word_read():
+    simple = doc_check._spaced("Tools: Docker, A WS,\nOpenCV ,  JavaScript, laws")
+    assert not doc_check._has_word(simple, "aws")
+    assert not doc_check._has_word(simple, "java")
+    assert doc_check._has_word(simple, "docker") and doc_check._has_word(simple, "opencv")
+
+
+@needs_weasyprint
 def test_ats_reads_the_letter_back():
     letter = {"candidate_name": "Sam Okafor", "salutation": "Dear Hiring Manager,", "signoff": "Yours faithfully,",
               "paragraphs": ["I build backend services that keep working under uneven load. " * 3,
@@ -262,6 +278,19 @@ def test_the_letter_opens_on_the_best_project_the_candidate_allows_there(replies
     assert "PROJECTS FOR THE EVIDENCE, in priority order: Windrush: Career Advisor" in replies.prompts[0]
     assert "Do NOT name Windrush in the first paragraph." in replies.prompts[0]
     assert len(replies.prompts) == 1                         # naming it as evidence isn't an issue, so no revision
+
+
+def test_the_letter_gives_a_gap_only_for_an_essential_requirement(replies):
+    # A gap paragraph in every letter spent a quarter of it on a weakness; it's now evidence unless the ad requires
+    # something the candidate doesn't have.
+    replies.queue = [json.dumps({"paragraphs": ["Pantry Planner was hard.", "Two projects."]})]
+    asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
+    prompt = replies.prompts[0]
+    assert "normally a third piece of evidence" in prompt
+    assert "ONLY when the ad states a requirement as essential" in prompt
+    assert "Never write a gap about something the ad calls a plus" in prompt
+    assert "HONEST GAP ~90 words" not in prompt
+    assert "nice-to-have" in agent._LETTER_RUBRIC and "HONEST GAP:" not in agent._LETTER_RUBRIC
 
 
 def test_a_letter_opening_on_a_barred_project_is_revised(replies):

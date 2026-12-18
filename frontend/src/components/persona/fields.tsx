@@ -113,7 +113,7 @@ export function ChipInput({ label, value, onChange, placeholder, addLabel, hideL
   return (
     <div className="flex flex-col gap-[6px] min-w-0">
       <label htmlFor={id} className={hideLabel ? "sr-only" : labelClass}>{label}</label>
-      <div className="flex flex-wrap gap-[6px] p-2 border border-border-strong rounded-control bg-surface focus-within:border-teal">
+      <div className="flex flex-wrap gap-[6px] p-2 border border-border-strong rounded-control bg-surface focus-within:border-accent">
         {committed.map((item, i) => (
           <span key={`${item}-${i}`} className="inline-flex items-center gap-[6px] h-7 pl-[10px] pr-[6px] rounded-[8px] bg-muted text-[13px]">
             {item}

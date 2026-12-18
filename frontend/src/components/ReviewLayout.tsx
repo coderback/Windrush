@@ -6,13 +6,13 @@ import { buttonClass, cx, Spinner } from "./ui/kit";
 
 export interface LogLine { t: number; text: string }
 
-export type ReviewTone = "amber" | "teal" | "neutral";
+export type ReviewTone = "amber" | "accent" | "neutral";
 
 interface Action { onClick: () => void; disabled?: boolean; busy?: boolean; label?: string; hint?: string }
 
 const PILL: Record<ReviewTone, { box: string; dot: string }> = {
   amber: { box: "bg-amber-soft text-amber-text", dot: "bg-amber" },
-  teal: { box: "bg-teal-chip text-teal-deep", dot: "bg-teal" },
+  accent: { box: "bg-accent-chip text-accent-deep", dot: "bg-accent" },
   neutral: { box: "bg-muted text-ink-2", dot: "bg-stone" },
 };
 
@@ -77,7 +77,7 @@ export default function ReviewLayout({ tone, status, title, subtitle, meta, fram
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-col gap-[6px] min-w-0">
           <span role="status" className={cx("self-start flex items-center gap-[7px] h-[26px] px-[10px] rounded-full text-[12.5px] font-semibold", PILL[tone].box)}>
-            <span aria-hidden="true" className={cx("w-[7px] h-[7px] rounded-full", PILL[tone].dot, tone === "teal" && "animate-pulse")} />
+            <span aria-hidden="true" className={cx("w-[7px] h-[7px] rounded-full", PILL[tone].dot, tone === "accent" && "animate-pulse")} />
             {status}
           </span>
           <H className={cx("m-0 font-semibold tracking-[-0.02em]", headingLevel === 1 ? "text-[24px]" : "text-[19px]")}>{title}</H>

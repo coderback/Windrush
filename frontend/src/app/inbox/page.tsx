@@ -166,7 +166,7 @@ function OlderMail({ state }: { state: Backfill | null | undefined }) {
             {state.stop ? "Stopping…" : state.to_read == null ? "Listing your emails…" : `Read ${state.read} of ${state.to_read} emails.`}
           </span>
           {!!state.to_read && (
-            <progress value={state.read} max={state.to_read} aria-label="Emails read" className="w-full h-2 accent-teal" />
+            <progress value={state.read} max={state.to_read} aria-label="Emails read" className="w-full h-2 accent-accent" />
           )}
           <button type="button" onClick={() => act(stopBackfill)} disabled={state.stop} className={buttonClass("secondary", "sm", "self-start")}>
             Stop
@@ -177,7 +177,7 @@ function OlderMail({ state }: { state: Backfill | null | undefined }) {
           {count && !counting && count.to_read === 0 ? (
             // Nothing left to read: say so, instead of a greyed-out "Read 0 emails" button.
             <span className="flex items-center gap-2 text-[13px] text-ink-2">
-              <span aria-hidden="true" className="w-[18px] h-[18px] rounded-full bg-teal-chip text-teal-deep flex items-center justify-center shrink-0">
+              <span aria-hidden="true" className="w-[18px] h-[18px] rounded-full bg-accent-chip text-accent-deep flex items-center justify-center shrink-0">
                 <Icon name="check" size={11} strokeWidth={2.6} />
               </span>
               {count.total
@@ -438,7 +438,7 @@ function Inbox() {
           <h1 className="m-0 text-[24px] font-[650] tracking-[-0.02em]">Inbox</h1>
           <p className="m-0 text-[14px] text-ink-2 max-w-[70ch]">
             What employers have emailed you, and what it changed on your{" "}
-            <Link href="/applications" className="text-teal hover:underline">applications</Link>.
+            <Link href="/applications" className="text-accent hover:underline">applications</Link>.
           </p>
         </div>
         {flag === "connected" && <Callout tone="info">Gmail is connected. Reading your job emails now.</Callout>}

@@ -147,6 +147,56 @@ _BROWSER_HEADERS = {
 }
 
 
+_WORKABLE_JOB = re.compile(r"^/([A-Za-z0-9_-]+)/j/([A-Za-z0-9]{6,12})(?:/|$)")
+_ORACLE_JOB = re.compile(r"^/hcmUI/CandidateExperience/[A-Za-z_-]+/sites/([A-Za-z0-9_-]+)/(?:job|requisitions/preview)/(\d+)")
+
+
+async def posting_from_api(url: str) -> dict:
+    """
+    A Workable or Oracle Recruiting job read from the system's own API: {title, company, location, description,
+    job_id}. Their job pages are built by script in the browser, so the page itself holds the title and no ad. {} for
+    other links, or when the job can't be read. Only apply.workable.com and the link's own oraclecloud.com host are
+    called.
+    """
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    try:
+        async with http_client.async_client(timeout=12.0, headers={"Accept": "application/json"}) as client:
+            if host == "apply.workable.com" and (m := _WORKABLE_JOB.match(parsed.path)):
+                slug, code = m.group(1), m.group(2).upper()
+                r = await client.get(f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{code}")
+                if r.status_code != 200:
+                    return {}
+                data = r.json()
+                account = await client.get(f"https://apply.workable.com/api/v1/accounts/{slug}")
+                company = str((account.json() if account.status_code == 200 else {}).get("name") or "")
+                where = data.get("location") or {}
+                place = ", ".join(x for x in (where.get("city"), where.get("country")) if x)
+                setting = (data.get("workplace") or "").replace("_", "-") or ("remote" if data.get("remote") else "")
+                text = " ".join(data.get(k) or "" for k in ("description", "requirements", "benefits"))
+                return {"title": str(data.get("title") or "").strip(), "company": company.strip(),
+                        "location": _place_and_setting([place], setting),
+                        "description": _html_to_text(text)[:_DESC_MAX].strip(), "job_id": f"workable-{code}"}
+            if host.endswith(".oraclecloud.com") and (m := _ORACLE_JOB.match(parsed.path)):
+                site, posting = m.group(1), m.group(2)
+                finder = quote(f'ById;Id="{posting}",siteNumber={site}', safe=';=,"')
+                r = await client.get(f"{_ORACLE_API.format(host=host)}/recruitingCEJobRequisitionDetails"
+                                     f"?expand=all&onlyData=true&finder={finder}")
+                info = ((r.json().get("items") or [{}])[0]) if r.status_code == 200 else {}
+                if not info.get("Title"):
+                    return {}
+                text = " ".join(info.get(k) or "" for k in ("ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+                                                           "ExternalQualificationsStr"))
+                return {"title": str(info["Title"]).strip(), "company": dict(_ORACLE_BOARDS).get(f"{host}/{site}", ""),
+                        "location": _place_and_setting([info.get("PrimaryLocation") or ""], info.get("WorkplaceType") or ""),
+                        "description": _html_to_text(text)[:_DESC_MAX].strip(),
+                        "job_id": f"oracle-{host.split('.')[0]}-{posting}"}
+    except Exception as exc:
+        logger.debug("API read failed for %s: %s", url[:80], type(exc).__name__)
+    return {}
+
+
 async def _ats_full_description(url: str) -> str:
     """
     Pull a full JD from a known ATS's structured API by reverse-engineering the
@@ -154,6 +204,9 @@ async def _ats_full_description(url: str) -> str:
     scraping the (often JS-rendered) hosted board page.
     """
     from urllib.parse import urlparse
+    posted = await posting_from_api(url)
+    if posted.get("description"):
+        return posted["description"]
     parsed = urlparse(url)
     host = parsed.netloc.lower()
     path = parsed.path
@@ -480,7 +533,9 @@ async def scrape_job_from_url(url: str) -> dict:
     # Fail loudly (400) rather than as a generic "couldn't read" — UnsafeURLError is a ValueError.
     await net_guard.assert_public_url(url)
 
-    description = await fetch_full_description(url)
+    # Workable and Oracle pages hold only the title until a browser runs them: their own API has the job.
+    direct = await posting_from_api(url)
+    description = direct.get("description") or await fetch_full_description(url)
 
     raw_html = ""
     try:
@@ -499,6 +554,9 @@ async def scrape_job_from_url(url: str) -> dict:
     company = _jsonld_org_name(posting)
     location = _jsonld_location(posting)
     salary_min, salary_max = _jsonld_salary(posting)
+    if direct.get("title"):
+        title, company = direct["title"], direct["company"] or company
+        location = direct["location"] or location
     # A careers page that loads the job from Greenhouse or Ashby: read the job from there, not the empty frame.
     embedded = await embedded_job(url, raw_html) if not (title and description) else {}
     if embedded.get("title"):
@@ -554,7 +612,8 @@ async def scrape_job_from_url(url: str) -> dict:
         "salary_min": salary_min,
         "salary_max": salary_max,
         "source": "user-url",
-        "ats_job_id": embedded.get("job_id", ""),   # the application system's id, to find the feed's own copy
+        # the application system's id, to find the feed's own copy
+        "ats_job_id": embedded.get("job_id", "") or direct.get("job_id", ""),
     }
     job.update(exposure_fields(job["title"]))
     return job
@@ -580,12 +639,23 @@ _POSITIVE_KW: list[str] = [
     "Graduate", "Junior", "Entry Level", "Associate Engineer", "Trainee Engineer",
 ]
 
-_NEGATIVE_KW: list[str] = [
-    "Intern", "Interns", "Internship", "Internships", ".NET", "Java", "iOS", "Android", "PHP", "Ruby",
-    "Embedded", "Firmware", "FPGA", "ASIC", "Blockchain", "Web3",
-    "Salesforce Admin", "SAP", "Oracle EBS", "Mainframe", "COBOL",
-    "Senior", "Sr", "Staff", "Principal", "Lead", "Head of", "Director", "VP", "Manager",
-]
+# Words in a title that rule it out, unless some user's profile asks for them (search_plan.skip_words): a seniority
+# above early career, an internship, and technologies, each with the words in a profile's skills or target titles
+# that ask for it.
+_SENIOR_KW: list[str] = ["Senior", "Sr", "Staff", "Principal", "Lead", "Head of", "Director", "VP", "Manager"]
+_INTERN_KW: list[str] = ["Intern", "Interns", "Internship", "Internships"]
+_TECH_KW: dict[str, tuple[str, ...]] = {
+    ".NET": (".net", "c#", "asp.net", "f#"), "Java": ("java", "spring", "spring boot"),
+    "iOS": ("ios", "swift", "swiftui", "objective-c"), "Android": ("android", "kotlin"),
+    "PHP": ("php", "laravel", "symfony"), "Ruby": ("ruby", "rails", "ruby on rails"),
+    "Embedded": ("embedded", "embedded systems", "rtos"), "Firmware": ("firmware",),
+    "FPGA": ("fpga", "verilog", "vhdl"), "ASIC": ("asic", "verilog", "vhdl"),
+    "Blockchain": ("blockchain", "solidity", "web3", "ethereum"), "Web3": ("web3", "solidity", "blockchain", "ethereum"),
+    "Salesforce Admin": ("salesforce",), "SAP": ("sap",), "Oracle EBS": ("oracle ebs", "oracle e-business suite"),
+    "Mainframe": ("mainframe", "cobol", "z/os"), "COBOL": ("cobol",),
+}
+# With no profile to go by, all of them.
+_NEGATIVE_KW: list[str] = _INTERN_KW + list(_TECH_KW) + _SENIOR_KW
 
 _SENIORITY_BOOST_KW: list[str] = ["Graduate", "Junior", "Entry Level", "Associate"]
 
@@ -610,11 +680,18 @@ def _names_the_search(title: str, query: str) -> bool:
         for w in words)
 
 
-def _passes_title_filter(title: str, *queries: str) -> bool:
+def skip_pattern(words: list[str] | None) -> re.Pattern | None:
+    """The title words to skip as one pattern: None for the default (_NEGATIVE_KW), [] for none."""
+    if words is None:
+        return _NEGATIVE
+    return _whole_words(words) if words else None
+
+
+def _passes_title_filter(title: str, *queries: str, skip: re.Pattern | None = _NEGATIVE) -> bool:
     """A role we look for (a listed role word, or every word of one of the searches) and none of the roles
-    we skip, all matched as whole words. Link text naming a page of jobs ("Engineering 26 open positions",
+    we skip (`skip`), all matched as whole words. Link text naming a page of jobs ("Engineering 26 open positions",
     "Arm Job Search Results for Graduate") isn't a job."""
-    if _NEGATIVE.search(title) or _NOT_A_JOB.search(title):
+    if (skip is not None and skip.search(title)) or _NOT_A_JOB.search(title):
         return False
     return bool(_POSITIVE.search(title)) or any(_names_the_search(title, q) for q in queries)
 
@@ -1269,6 +1346,7 @@ async def _fetch_smartrecruiters(slug: str, company: str, keywords: list[str]) -
 _SEARCH_DEPTH = 40           # best matches taken per search (query, and location where the service takes one)
 _READS_PER_BOARD = 25        # postings read in full per board and collection
 _SEARCH_CONCURRENCY = 4      # calls at once, across every searched board
+_BOARD_CONCURRENCY = 16      # boards read at once (hundreds are known, with the ones board_harvest adds)
 _BACKOFF_S = 3.0             # wait before the one retry of a call a site refused as too many (429)
 _MULTI_PLACE = re.compile(r"^\s*\d+\s+locations?\s*$", re.I)   # "2 Locations": the posting says which
 
@@ -1289,12 +1367,42 @@ async def _paced_call(client: httpx.AsyncClient, gate: asyncio.Semaphore, method
     return resp
 
 
+# A Workday search's facets that narrow it by place: "locationCountry", "locations", "Location_Country",
+# "locationRegionStateProvince", "locationHierarchy1"…
+_WORKDAY_PLACE_FACET = re.compile(r"location|country|region|city", re.I)
+
+
+def _workday_places(facets: list[dict], locations: list[str]) -> dict[str, list[str]]:
+    """The filter that narrows a Workday search to `locations`, from the facets its answer lists (nested: a group
+    such as "locationMainGroup" holds "locationCountry" and "locations"): of the place facets, the one whose values
+    in or holding the places (jobs_db.names_place) have the most postings, as {parameter: [value ids]}. Workday
+    keeps a posting that matches any value of a parameter, so a country covers its cities. {} when none fits."""
+    found: dict[str, list[tuple[str, int]]] = {}
+
+    def walk(items: list[dict], parameter: str) -> None:
+        for item in items or []:
+            here = item.get("facetParameter") or parameter
+            if item.get("values"):
+                walk(item["values"], here)
+            elif (item.get("id") and _WORKDAY_PLACE_FACET.search(here)
+                  and jobs_db.names_place(item.get("descriptor") or "", locations)):
+                found.setdefault(here, []).append((item["id"], item.get("count") or 0))
+
+    walk(facets, "")
+    if not found:
+        return {}
+    parameter, values = max(found.items(), key=lambda kv: sum(count for _, count in kv[1]))
+    return {parameter: [value for value, _ in values]}
+
+
 async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: list[str] = (),
                          locations: list[str] | None = None, gate: asyncio.Semaphore | None = None) -> list[dict]:
     """
     A Workday board ("<tenant>/wd<n>/<site>"), searched with each of `queries`: each posting whose title matches
     `keywords` and that may be in `locations` (its place is one of them, or it lists several) is read in full, at
-    most _READS_PER_BOARD. A site still refusing calls (429) after a wait keeps what was read before.
+    most _READS_PER_BOARD. Once a search's answer offers a filter for `locations` (_workday_places), it and every
+    search after it are narrowed to them: a big employer's first _SEARCH_DEPTH matches are otherwise mostly
+    abroad. A site still refusing calls (429) after a wait keeps what was read before.
     """
     tenant, wd, site = slug.split("/")
     host = f"https://{tenant}.{wd}.myworkdayjobs.com"
@@ -1304,21 +1412,27 @@ async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: 
     try:
         async with http_client.async_client(timeout=15.0, headers={"Accept": "application/json"}) as client:
             listed: dict[str, dict] = {}
+            places: dict[str, list[str]] = {}   # the site's filter for the places, once an answer offers one
             for query in queries or [" ".join(keywords)]:
-                for page in range(-(-_SEARCH_DEPTH // _WORKDAY_PAGE)):
+                page = 0
+                while page < -(-_SEARCH_DEPTH // _WORKDAY_PAGE):
                     resp = await _paced_call(client, gate, "POST", f"{base}/jobs", json={
-                        "appliedFacets": {}, "limit": _WORKDAY_PAGE, "offset": page * _WORKDAY_PAGE,
+                        "appliedFacets": places, "limit": _WORKDAY_PAGE, "offset": page * _WORKDAY_PAGE,
                         "searchText": query})
                     if resp.status_code == 429:
                         logger.info("Workday %s: refused as too many calls; searching it next time", slug)
                         return jobs
                     resp.raise_for_status()
-                    postings = resp.json().get("jobPostings") or []
+                    answer = resp.json()
+                    if not places and page == 0 and (places := _workday_places(answer.get("facets"), locations or [])):
+                        continue   # the same search again, narrowed to the places
+                    postings = answer.get("jobPostings") or []
                     for posting in postings:
                         if posting.get("externalPath"):
                             listed.setdefault(posting["externalPath"], posting)
                     if len(postings) < _WORKDAY_PAGE:
                         break
+                    page += 1
             wanted = [p for p in listed.values() if _title_matches_query(p.get("title") or "", keywords)
                       and (_MULTI_PLACE.match(p.get("locationsText") or "")
                            or jobs_db.in_locations(p.get("locationsText") or "", locations or []))]
@@ -1346,7 +1460,7 @@ async def _fetch_workday(slug: str, company: str, keywords: list[str], queries: 
                 })
         return jobs
     except Exception as exc:
-        logger.debug("Workday %s failed: %s", slug, type(exc).__name__)
+        logger.debug("Workday %s failed: %r", slug, exc)
         return jobs
 
 
@@ -1668,7 +1782,13 @@ async def _search_level2_ats_apis(queries: list[str], boards: dict[str, list[tup
                 "bamboohr": _fetch_bamboohr, "workday": searching(_fetch_workday),
                 "oracle": searching(_fetch_oracle), "eightfold": searching(_fetch_eightfold)}
     every = _all_boards() if boards is None else boards
-    tasks = [fetchers[ats](slug, name, keywords) for ats, listed in every.items() if ats in fetchers
+    board_gate = asyncio.Semaphore(_BOARD_CONCURRENCY)
+
+    async def gated(fetch, slug: str, name: str) -> list[dict]:
+        async with board_gate:
+            return await fetch(slug, name, keywords)
+
+    tasks = [gated(fetchers[ats], slug, name or slug) for ats, listed in every.items() if ats in fetchers
              for slug, name in listed]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2268,17 +2388,21 @@ async def _search_level4_adzuna(query: str, location: str) -> list[dict]:
 
 def _deduplicate(jobs: list[dict]) -> list[dict]:
     """The first of each posting: same title and employer (legal suffixes aside, so an aggregator's
-    "Squarepoint Capital LLP" is the board's "Squarepoint Capital"), or same URL. Callers put the employers'
-    own boards before the aggregators, so the copy that can be applied to is the one kept."""
-    seen_keys: set[tuple] = set()
+    "Squarepoint Capital LLP" is the board's "Squarepoint Capital") in a place that can be the same
+    (same_job.same_place: one employer's "Junior Software Engineer" in Madrid and in London are two postings), or
+    same URL. Callers put the employers' own boards before the aggregators, so the copy that can be applied to is
+    the one kept."""
+    from .same_job import same_place
+    seen_places: dict[tuple, list[str]] = {}
     seen_urls: set[str] = set()
     out = []
     for job in jobs:
         key = (job.get("title", "").lower()[:40], normalise_company_name(job.get("company", ""))[:30])
         url = job.get("url", "")
-        if key in seen_keys or (url and url in seen_urls):
+        place = job.get("location") or ""
+        if (url and url in seen_urls) or any(same_place(place, p) for p in seen_places.get(key, ())):
             continue
-        seen_keys.add(key)
+        seen_places.setdefault(key, []).append(place)
         if url:
             seen_urls.add(url)
         out.append(job)
@@ -2301,7 +2425,8 @@ _ADZUNA_CONCURRENCY = 2
 
 
 async def collect_jobs(queries: list[str], locations: list[str], web_search: bool = True,
-                       boards: dict[str, list[tuple[str, str]]] | None = None) -> list[dict]:
+                       boards: dict[str, list[tuple[str, str]]] | None = None,
+                       skip: list[str] | None = None) -> list[dict]:
     """
     Run every source once for all `queries`: the career pages, job boards and web search are fetched
     once and matched against every query locally; only the aggregators (level 4: Adzuna and Workable's
@@ -2309,8 +2434,10 @@ async def collect_jobs(queries: list[str], locations: list[str], web_search: boo
     deduplicate, apply the title filter, sort seniority-boosted titles first, and return every match.
     `web_search=False` skips level 3: its site: searches don't depend on the queries, so callers run it
     once a day. `boards` are the job boards to fetch ({ats: [(slug, company)]}, see _all_boards), by
-    default the listed ones. Falls back to fixture if all live sources return nothing.
+    default the listed ones. `skip`: the title words that rule a job out (search_plan.skip_words), by default
+    _NEGATIVE_KW. Falls back to fixture if all live sources return nothing.
     """
+    skipped = skip_pattern(skip)
     queries = [q for q in dict.fromkeys((q or "").strip() for q in queries) if q]
     keywords = list(dict.fromkeys(k for q in queries for k in _query_keywords(q)))
     pairs = [(q, area) for area in _aggregator_areas(locations) for q in queries]
@@ -2362,7 +2489,7 @@ async def collect_jobs(queries: list[str], locations: list[str], web_search: boo
         return [dict(j) for j in _FIXTURE]  # copies: callers mutate jobs
 
     # Apply title filter — fall back to unfiltered if filter removes everything
-    filtered = [j for j in deduped if _passes_title_filter(j["title"], *queries)]
+    filtered = [j for j in deduped if _passes_title_filter(j["title"], *queries, skip=skipped)]
     if not filtered:
         logger.warning("Title filter removed all %d results — returning unfiltered", len(deduped))
         filtered = deduped

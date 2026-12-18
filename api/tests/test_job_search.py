@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from app import job_searcher
+from app import job_searcher, jobs_db
 
 LIVE_SOURCES = ("_search_level1_playwright", "_search_level2_ats_apis", "_search_level3_websearch",
                 "_search_level4_adzuna")
@@ -359,8 +359,10 @@ class _Workday:
     from `details` by its path; `status` other than 200 answers every call with it."""
     BASE = "https://t.wd3.myworkdayjobs.com/wday/cxs/t/Site"
 
-    def __init__(self, postings=None, details=None, status=200):
+    def __init__(self, postings=None, details=None, status=200, facets=None, places=None):
         self.postings, self.details, self.status, self.calls = postings or {}, details or {}, status, []
+        # `facets` as Workday lists them; `places` {value id: the postings' places it keeps}
+        self.facets, self.places, self.filters = facets or [], places or {}, []
 
     def __call__(self, *a, **k):   # as http_client.async_client
         return self
@@ -378,8 +380,13 @@ class _Workday:
             return httpx.Response(self.status, json={}, request=req)
         if method == "POST":
             found = self.postings.get(json["searchText"], [])
+            applied = [i for ids in (json.get("appliedFacets") or {}).values() for i in ids]
+            self.filters.append(json.get("appliedFacets") or {})
+            if applied:
+                found = [p for p in found if any(p["locationsText"] in self.places[i] for i in applied)]
             page = found[json["offset"]:json["offset"] + json["limit"]]
-            return httpx.Response(200, json={"total": len(found), "jobPostings": page}, request=req)
+            return httpx.Response(200, json={"total": len(found), "jobPostings": page,
+                                             **({"facets": self.facets} if json["offset"] == 0 else {})}, request=req)
         return httpx.Response(200, json={"jobPostingInfo": self.details[url[len(self.BASE):]]}, request=req)
 
     async def post(self, url, json=None):
@@ -420,6 +427,50 @@ def test_a_workday_board_is_searched_and_only_postings_that_may_be_here_are_read
         ("workday-t-R4", "Software Engineer", "Leeds; Austin, TX (Hybrid)", "Code.",
          "https://t.wd3.myworkdayjobs.com/Site/job/Many/SE_4"),
     ]
+
+
+def test_a_workday_search_is_narrowed_to_the_places_once_the_site_offers_them(monkeypatch):
+    abroad = [_posting(f"Pune/SE_{i}", "Software Engineer", "Pune, India") for i in range(45)]
+    here = [_posting("London/SE_L", "Software Engineer", "London"), _posting("Leeds/SE_E", "Software Engineer", "Leeds")]
+    site = _Workday(
+        postings={"Software Engineer": abroad + here,                 # past the first 40: missed unless narrowed
+                  "Data Engineer": [_posting("Pune/DE_1", "Data Engineer", "Pune, India"),
+                                    _posting("London/DE_2", "Data Engineer", "London")]},
+        details={"/job/London/SE_L": {"title": "Software Engineer", "location": "London", "jobReqId": "L"},
+                 "/job/Leeds/SE_E": {"title": "Software Engineer", "location": "Leeds", "jobReqId": "E"},
+                 "/job/London/DE_2": {"title": "Data Engineer", "location": "London", "jobReqId": "D"}},
+        facets=[{"facetParameter": "locationMainGroup", "descriptor": "Locations", "values": [
+            {"facetParameter": "locationCountry", "descriptor": "Country", "values": [
+                {"descriptor": "India", "id": "IN", "count": 46}, {"descriptor": "United Kingdom", "id": "GB", "count": 3}]},
+            {"facetParameter": "locations", "descriptor": "Locations", "values": [
+                {"descriptor": "Pune", "id": "PUN", "count": 46}, {"descriptor": "London", "id": "LON", "count": 2}]}]},
+            {"facetParameter": "jobFamilyGroup", "values": [{"descriptor": "London Markets", "id": "JF", "count": 9}]}],
+        places={"GB": {"London", "Leeds"}, "LON": {"London"}})
+    monkeypatch.setattr(job_searcher, "http_client", MagicMock(async_client=site))
+    jobs = asyncio.run(job_searcher._fetch_workday(
+        "t/wd3/Site", "T", ["software", "data", "engineer"], ["Software Engineer", "Data Engineer"], ["London"]))
+    # the country, which holds London and has the most postings there, not the city or a team named after it
+    assert site.filters == [{}, {"locationCountry": ["GB"]}, {"locationCountry": ["GB"]}]
+    assert sorted(j["job_id"] for j in jobs) == ["workday-t-D", "workday-t-L"]   # Leeds: in the UK, not a place asked for
+
+
+def test_a_workday_site_without_a_filter_for_the_places_is_searched_as_it_was(monkeypatch):
+    site = _Workday(postings={"Software Engineer": [_posting("London/SE_1", "Software Engineer", "London")]},
+                    details={"/job/London/SE_1": {"title": "Software Engineer", "location": "London", "jobReqId": "1"}},
+                    facets=[{"facetParameter": "locationCountry", "values": [{"descriptor": "India", "id": "IN", "count": 5}]}])
+    monkeypatch.setattr(job_searcher, "http_client", MagicMock(async_client=site))
+    jobs = asyncio.run(job_searcher._fetch_workday("t/wd3/Site", "T", ["software"], ["Software Engineer"], ["London"]))
+    assert site.filters == [{}] and [j["job_id"] for j in jobs] == ["workday-t-1"]
+
+
+@pytest.mark.parametrize("name, locations, expected", [
+    ("United Kingdom", ["London"], True), ("England", ["London, UK"], True), ("London", ["London"], True),
+    ("London - Canary Wharf", ["London"], True), ("Edinburgh", ["United Kingdom"], True),
+    ("Pune", ["London"], False), ("United States", ["London"], False), ("England", ["Paris"], False),
+    ("Remote", ["London", "Remote"], False), ("London", [], False), ("London, Ontario", ["London"], False),
+])
+def test_a_boards_place_filter_is_one_of_the_users_places_or_holds_one(name, locations, expected):
+    assert jobs_db.names_place(name, locations) is expected
 
 
 def test_a_workday_site_refusing_calls_is_waited_out_once_then_left(monkeypatch):
@@ -717,6 +768,16 @@ def test_an_aggregators_copy_of_a_board_job_is_dropped():
     board = {"title": "Quant Researcher", "company": "Squarepoint Capital", "url": "https://boards.greenhouse.io/x/1"}
     adzuna = {"title": "Quant Researcher", "company": "Squarepoint Capital LLP", "url": "https://www.adzuna.co.uk/jobs/land/ad/9"}
     assert job_searcher._deduplicate([board, adzuna]) == [board]
+
+
+def test_one_employers_posting_in_each_of_several_places_is_kept_once_per_place():
+    def job(place, n):
+        return {"title": "Junior Software Engineer", "company": "Prima", "location": place,
+                "url": f"https://jobs.eu.lever.co/prima/{n}"}
+    madrid, london, milan = job("Madrid (Remote)", 1), job("London (Remote)", 2), job("Milan (Remote)", 3)
+    adzuna = {**job("London, UK", 4), "url": "https://www.adzuna.co.uk/jobs/land/ad/4"}
+    anywhere = {**job("", 5), "url": "https://www.adzuna.co.uk/jobs/land/ad/5"}
+    assert job_searcher._deduplicate([madrid, london, milan, adzuna, anywhere]) == [madrid, london, milan]
 
 
 # ── What a search keeps ───────────────────────────────────────────────────────

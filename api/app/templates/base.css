@@ -52,6 +52,9 @@ body.cv {
   font-size: 10.2pt;
   line-height: 1.17;
   color: #1a1a1a;
+  /* No kerning: a kerned pair is written as a small backwards shift between letters, which simpler PDF readers take
+     for a gap, so "AWS" read back as "A WS" and "OpenCV," as "OpenCV ,". Unkerned text reads back whole. */
+  font-kerning: none;
 }
 @media screen {
   body.cv { padding: 7mm 14mm 10mm 15mm; }

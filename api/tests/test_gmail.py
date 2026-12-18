@@ -340,7 +340,8 @@ def test_a_backlog_is_read_oldest_first_over_several_syncs(inbox, user, google, 
     asyncio.run(gmail.sync(user))
     asyncio.run(gmail.sync(user))
     assert {e["gmail_id"] for e in tracker.list_email_events(user)} == {f"b{i}" for i in range(5)}
-    assert google.queries[1].split()[0] == f"after:{start}" and tracker.get_gmail_account(user)["synced_until"] > start
+    syncs = [q for q in google.queries if "linkedin.com" not in q]     # not the job alerts' (job_alerts.read)
+    assert syncs[1].split()[0] == f"after:{start}" and tracker.get_gmail_account(user)["synced_until"] > start
 
 
 def test_an_email_about_an_untracked_application_can_be_added(inbox, user, client, make_user, client_for):
@@ -683,15 +684,16 @@ def test_two_confirmations_are_two_applications_however_alike_their_roles(past, 
 
 
 def test_a_follow_up_that_could_be_about_several_applications_isnt_guessed(past, user):
+    # (A "Technology Graduate Scheme" would be the same job as the "Technology Graduate Programme": see same_job.)
     past("m1", "Glencore <hr@glencore.com>", "Your Glencore graduate application", "Received.",
-         _past("received", company="Glencore", role="Technology Graduate Scheme"), days_ago=40)
+         _past("received", company="Glencore", role="Technology Analyst Scheme"), days_ago=40)
     past("m2", "Glencore <hr@glencore.com>", "Your Glencore technology application", "Received.",
          _past("received", company="Glencore", role="Technology Programme"), days_ago=38)
     past("m3", "Glencore <hr@glencore.com>", "Your Glencore application", "Unfortunately not.",
          _past("rejected", company="Glencore", role="Technology Graduate Programme"), days_ago=20)
     asyncio.run(_finish(user))
     assert {a["job_title"]: a["status"] for a in _apps_at(user, "Glencore")} == {
-        "Technology Graduate Scheme": "Applied", "Technology Programme": "Applied",
+        "Technology Analyst Scheme": "Applied", "Technology Programme": "Applied",
         "Technology Graduate Programme": "Rejected"}
 
 

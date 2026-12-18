@@ -156,7 +156,7 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
         </ul>
       )}
       {state === "saved" ? (
-        <span role="status" className="flex items-center gap-[6px] text-[12.5px] text-teal-deep">
+        <span role="status" className="flex items-center gap-[6px] text-[12.5px] text-accent-deep">
           <Icon name="check" size={13} strokeWidth={2.4} />{q.source === "needs_you" || approve === "Approve" ? savedNote : "Saved for your next form."}
         </span>
       ) : q.because ? (
@@ -242,7 +242,7 @@ export default function FormQuestions({ questions, company, savedNote, onFill }:
         </span>
       </div>
       {onFill && waiting.length > 0 && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 px-[14px] py-3 rounded-inner bg-teal-soft text-teal-deep text-[13px]">
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 px-[14px] py-3 rounded-inner bg-accent-soft text-accent-deep text-[13px]">
           <span>
             {filling
               ? `The agent is putting your ${waiting.length === 1 ? "answer" : `${waiting.length} answers`} on the form…`

@@ -30,7 +30,7 @@ function Check({ id, label, done, onToggle, children }: {
     <span className="flex items-start gap-[10px] min-w-0">
       <input type="checkbox" id={`plan-${id}`} checked={done} aria-label={label}
         onChange={(e) => onToggle(id, e.target.checked)}
-        className="mt-[3px] w-4 h-4 shrink-0 accent-[var(--teal)] cursor-pointer" />
+        className="mt-[3px] w-4 h-4 shrink-0 accent-[var(--accent)] cursor-pointer" />
       <label htmlFor={`plan-${id}`} className={cx("min-w-0 flex flex-col gap-[2px] cursor-pointer", done && "text-ink-3 line-through decoration-ink-3/60")}>
         {children}
       </label>
@@ -42,7 +42,7 @@ function Resource({ r }: { r: PlanResource }) {
   if (r.checked && r.url) {
     return (
       <li className="text-[12.5px] leading-[1.45]">
-        <a href={r.url} target="_blank" rel="noreferrer noopener" className="text-teal-deep underline underline-offset-2">{r.name}</a>
+        <a href={r.url} target="_blank" rel="noreferrer noopener" className="text-accent-deep underline underline-offset-2">{r.name}</a>
         {r.title && r.title !== r.name && <span className="text-ink-3"> · {r.title}</span>}
       </li>
     );
@@ -118,7 +118,7 @@ function Venue({ v, done, onToggle }: { v: PlanVenue; done: boolean; onToggle: (
     <li className="flex flex-col gap-[4px] px-5 py-[12px] border-b border-divider last:border-0">
       <Check id={v.id} label={`Went to or joined ${v.name}`} done={done} onToggle={onToggle}>
         <span className="flex flex-wrap items-center gap-2">
-          <a href={v.url} target="_blank" rel="noreferrer noopener" className="text-[13.5px] font-medium text-teal-deep underline underline-offset-2">{v.name}</a>
+          <a href={v.url} target="_blank" rel="noreferrer noopener" className="text-[13.5px] font-medium text-accent-deep underline underline-offset-2">{v.name}</a>
           <Chip size="sm">{VENUE_LABEL[v.kind] ?? v.kind}</Chip>
           {v.when && <span className="text-[12px] text-ink-3">{v.when}</span>}
         </span>
@@ -142,7 +142,7 @@ export default function CareerPlan({ saved, onToggle }: { saved: SavedPlan; onTo
             <ul className="list-none m-0 p-0 flex flex-col gap-2 max-w-[80ch]" aria-label="Strengths">
               {p.strengths.map((s) => (
                 <li key={s} className="flex items-start gap-[10px] text-[13px] leading-[1.5] text-ink-2">
-                  <span aria-hidden="true" className="mt-[2px] w-[18px] h-[18px] rounded-full bg-teal-chip text-teal-deep flex items-center justify-center shrink-0">
+                  <span aria-hidden="true" className="mt-[2px] w-[18px] h-[18px] rounded-full bg-accent-chip text-accent-deep flex items-center justify-center shrink-0">
                     <Icon name="check" size={11} strokeWidth={2.6} />
                   </span>
                   <span className="min-w-0">{s}</span>

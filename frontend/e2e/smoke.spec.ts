@@ -29,11 +29,12 @@ const app = (id: string, status: string, extra: object = {}) => ({
 });
 
 /** What every signed-in page asks for: the sidebar reads the persona, the applications, autopilot's runs, the inbox
-    and the profile suggestions. */
+    and the profile suggestions; Applications asks for jobs tracked twice, and a job page whether it's been applied to. */
 const NO_SUGGESTIONS = { suggestions: [], reading: "", sources: { github: { address: "" }, website: { address: "" },
                                                                  linkedin: { address: "" } } };
 const SHELL = { "GET /api/persona": PERSONA, "GET /api/applications": [], "GET /api/autopilot/runs": [],
-                "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS };
+                "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS,
+                "GET /api/applications/duplicates": { groups: [] }, "POST /api/applications/match": { match: null } };
 
 test("a signed-out visitor is sent to the login page", async ({ page }) => {
   const api = await mockApi(page, {});
@@ -116,6 +117,27 @@ test("the feed shows each job's badges and sends the filters to the API", async 
   await expect.poll(() => api.params("/api/jobs").at(-1)?.has("no_degree")).toBe(false);
   const last = api.params("/api/jobs").at(-1)!;
   expect([last.has("max_years"), last.has("sponsorship"), last.get("page")]).toEqual([false, false, "1"]);
+  api.expectAllMocked();
+});
+
+test("a job the model has scored shows its fit and why; one it hasn't, how closely it reads like you", async ({ page }) => {
+  await signIn(page);
+  const scored = { ...JOBS[0], semantic_score: 0.69, fit_score: 88, fit_level: "strong",
+                   fit_reason: "Robotics and Python match your projects." };
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs": { jobs: [scored, { ...JOBS[1], semantic_score: 0.71 }], has_more: false, discovering: false },
+  });
+  await page.goto("/jobs");
+
+  const roles = page.getByRole("region", { name: "Roles" });
+  await expect(roles.getByRole("button").filter({ hasText: JOBS[0].title }).getByRole("img", { name: "Fit 88 of 100" }))
+    .toBeVisible();
+  await expect(roles.getByRole("button").filter({ hasText: JOBS[1].title }).getByRole("img", { name: "Match 71 of 100" }))
+    .toBeVisible();
+  // The first job is open beside the list: its fit, the model's reason, and the way to its skills and gaps.
+  await expect(page.getByText("Robotics and Python match your projects.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "See matched skills and gaps" })).toBeVisible();
   api.expectAllMocked();
 });
 

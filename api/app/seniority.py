@@ -147,7 +147,15 @@ _GAP_STOP = r"(?:you|your|we|our|they|their|it|its|in|on|at|for|from|with|by|as|
 _AMOUNT_THEN_EXPERIENCE = re.compile(
     _AMOUNT + rf"(?:(?: of)?(?: (?!{_GAP_STOP})[\w'’/-]+){{0,4}}? (?:experience|(?:exp|yoe|pqe)\b)(?! ?:)"
     r"| (?:in|as) (?:an? |the )?(?:similar|comparable|relevant|equivalent|related|same) "
-    r"(?:roles?|positions?|capacity)\b)"
+    r"(?:roles?|positions?|capacity)\b"
+    # "5+ years writing production-grade backend code", "3+ years of hands-on experience" aside: "4 years building
+    # and operating distributed systems", "2+ years working with Python", "3+ years in a backend engineering role",
+    # "3+ years of professional software development" (whose subject is still checked: "we've spent 10 years
+    # building" is the employer's)
+    r"|(?: of)?(?: (?:professional|commercial|industry|industrial|hands-on|production|practical))? (?:writing|building|"
+    r"developing|designing|shipping|deploying|programming|coding|engineering|operating|maintaining|working (?:with|on|in|as))\b"
+    r"| (?:in|as) (?:an? |the )?(?:[\w/&+-]+ ){0,3}?(?:roles?|positions?)\b"
+    r"| of (?:professional|commercial|industry|industrial|hands-on|production|practical)\b)"
 )
 # "Experience: 5+ years", "Experience required: 3 years", "experience of at least 5 years",
 # "Experience: between 1 and 2 years", "Experience of 5 years+", and Indeed's "Experience: • Python:
@@ -310,6 +318,40 @@ def _has_junior_wording(d: str, clauses: list[int]) -> bool:
     return False
 
 
+def _years_asked(t: str, d: str, clauses: list[int]) -> int | None:
+    need = _years_required(d, clauses)
+    if need is None and t:
+        # The title's own figure: "Software Engineer (0-1 yrs)", "Developer, 0–2 YOE".
+        tt = _TITLE_YEARS.sub(r"\1 experience", t)
+        need = _years_required(tt, _starts(_CLAUSE_END, tt))
+    return need
+
+
+# A numbered step after the role, as companies number their levels: "Software Engineer II", "Data Scientist 3",
+# "Engineer (III)". Not a year ("Engineer 2027") and not a company's own scale ("L3", which is a new graduate at some).
+_TITLE_STEP = re.compile(
+    r"\b(?:engineer|developer|scientist|analyst|sde|swe|specialist|consultant|architect|designer|programmer|"
+    r"researcher|technologist|administrator|associate)\s*,?\s*\(?(iv|v|i{1,3}|[1-5])\)?(?![\w.])", re.I)
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
+
+
+def title_step(title: str) -> int | None:
+    """The numbered step a title names (1-5), or None: "Software Engineer II" is 2."""
+    m = _TITLE_STEP.search(title or "")
+    if not m:
+        return None
+    step = m.group(1).lower()
+    return int(step) if step.isdigit() else _ROMAN[step]
+
+
+def years_asked(title: str, description: str = "") -> int | None:
+    """The years of experience the ad asks of the candidate (see the module's docstring), or None if it names
+    none: what the feed shows and filters on until the model has read the ad (job_attributes)."""
+    t = " ".join((title or "").split()).lower()
+    d = " ".join((description or "").split()).lower()
+    return _years_asked(t, d, _starts(_CLAUSE_END, d))
+
+
 def infer_level(title: str, description: str = "") -> str:
     t = " ".join((title or "").split()).lower()
     t = _PROGRAMME_STAFF.sub("", _NOT_A_RANK.sub("", t))
@@ -324,11 +366,7 @@ def infer_level(title: str, description: str = "") -> str:
 
     d = " ".join((description or "").split()).lower()
     clauses = _starts(_CLAUSE_END, d)
-    need = _years_required(d, clauses)
-    if need is None and t:
-        # The title's own figure: "Software Engineer (0-1 yrs)", "Developer, 0–2 YOE".
-        tt = _TITLE_YEARS.sub(r"\1 experience", t)
-        need = _years_required(tt, _starts(_CLAUSE_END, tt))
+    need = _years_asked(t, d, clauses)
     if need is not None and need >= 5:
         return "senior"
     if need is not None and need >= 3:

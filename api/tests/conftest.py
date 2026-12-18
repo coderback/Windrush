@@ -73,6 +73,8 @@ os.environ.update({
     "ANONYMIZED_TELEMETRY": "false",
     # The critique pass is one more model call per document; tests that cover it turn it on.
     "DOC_CRITIQUE": "0",
+    # Suggesting related search titles is a model call per profile change; tests that cover it turn it on.
+    "RELATED_TITLES": "0",
 })
 
 

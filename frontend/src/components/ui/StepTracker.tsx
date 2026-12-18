@@ -9,7 +9,7 @@ export interface Step {
   sub?: string;
 }
 
-/** Steps as a row of buttons: done steps show a teal check, the current one an ink dot, later
+/** Steps as a row of buttons: done steps show a accent check, the current one an ink dot, later
     ones an outlined number. Only done steps (and the current one) can be picked. */
 export default function StepTracker({ steps, current, reached, onPick, label = "Application steps" }: {
   steps: Step[];
@@ -36,7 +36,7 @@ export default function StepTracker({ steps, current, reached, onPick, label = "
               )}>
               <span aria-hidden="true" className={cx(
                 "w-7 h-7 rounded-full flex items-center justify-center font-mono text-[12px] font-semibold shrink-0 border",
-                done ? "bg-teal border-teal text-on-ink" : on ? "bg-ink border-ink text-on-ink" : "bg-surface border-border-strong text-ink-2",
+                done ? "bg-accent border-accent text-on-ink" : on ? "bg-ink border-ink text-on-ink" : "bg-surface border-border-strong text-ink-2",
               )}>
                 {done ? (
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"
@@ -45,7 +45,7 @@ export default function StepTracker({ steps, current, reached, onPick, label = "
               </span>
               <span className="flex flex-col gap-px min-w-0">
                 <span className="text-[13.5px] font-semibold">{s.title}</span>
-                <span className={cx("text-[12px]", done ? "text-teal" : on ? "text-ink" : "text-ink-3")}>
+                <span className={cx("text-[12px]", done ? "text-accent" : on ? "text-ink" : "text-ink-3")}>
                   {s.sub ?? (done ? "Done" : on ? "In progress" : "Up next")}
                   <span className="sr-only">{done ? ", completed" : on ? ", current step" : ""}</span>
                 </span>

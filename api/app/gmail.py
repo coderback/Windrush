@@ -597,6 +597,13 @@ async def sync(user_id: str) -> dict:
                                      last_sync_at=datetime.now(timezone.utc).isoformat())
         if more:
             counts["waiting"] = len(unseen) - fetched
+        try:   # the jobs LinkedIn's alert emails list, for the feed
+            from . import job_alerts
+            found = await job_alerts.read(user_id, token)
+            if found["added"]:
+                counts["alert_jobs"] = found["added"]
+        except Exception:
+            logger.exception("reading job alert emails failed")
         logger.info("gmail sync: %d messages read, %s", len(emails), counts)
         return {"counts": counts}
     finally:

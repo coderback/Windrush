@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from . import crypto
+from . import crypto, same_job
 
 logger = logging.getLogger("windrush.tracker")
 
@@ -181,6 +181,20 @@ def init_db(db_path: str = "") -> None:
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_job ON autopilot_runs(user_id, job_id)")
         con.execute(_CREATE_STATUS_HISTORY_TABLE)
         con.execute("CREATE INDEX IF NOT EXISTS idx_status_history_user ON status_history(user_id, changed_at)")
+        # Each user's fit with feed jobs, read by the model in the background (see job_fit): `profile_key` is the
+        # version of the profile the score was judged against, `tries` the reads that failed against `tried_key`'s.
+        con.execute("CREATE TABLE IF NOT EXISTS job_fits (user_id TEXT NOT NULL, job_id TEXT NOT NULL, "
+                    "profile_key TEXT NOT NULL DEFAULT '', fit_score INTEGER, level_match TEXT, reasoning TEXT, "
+                    "matched_skills TEXT, skill_gaps TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_key TEXT, "
+                    "scored_at TEXT, "
+                    "PRIMARY KEY (user_id, job_id))")
+        # The titles a collection also searches for each user, suggested from their profile (search_plan.py), and
+        # the version of the profile they were suggested for.
+        con.execute("CREATE TABLE IF NOT EXISTS search_titles (user_id TEXT PRIMARY KEY, profile_key TEXT NOT NULL, "
+                    "titles TEXT NOT NULL DEFAULT '[]', made_at TEXT)")
+        # Groups of applications the user said aren't one job (see duplicate_groups): ids_key is their sorted ids.
+        con.execute("CREATE TABLE IF NOT EXISTS duplicate_dismissals (user_id TEXT NOT NULL, ids_key TEXT NOT NULL, "
+                    "dismissed_at TEXT NOT NULL, PRIMARY KEY (user_id, ids_key))")
         # Migrations — safe to run on existing DBs
         for stmt in [
             "ALTER TABLE users ADD COLUMN persona TEXT DEFAULT '{}'",
@@ -298,12 +312,118 @@ def _distinct_text(items) -> list[str]:
     return out
 
 
+# ── Fit with feed jobs (see job_fit) ──────────────────────────────────────────
+
+def users_with_profiles() -> list[str]:
+    """Ids of the users whose profile says enough to judge a job's fit by: target titles, experience or skills."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT id, persona FROM users").fetchall()
+    con.close()
+    out = []
+    for user_id, raw in rows:
+        try:
+            persona = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(persona, dict) and (persona.get("history") or persona.get("skills")
+                                          or (persona.get("preferences") or {}).get("target_titles")):
+            out.append(user_id)
+    return out
+
+
+def job_fits(user_id: str) -> dict[str, dict]:
+    """{job id: {fit_score, level_match, reasoning, matched_skills, skill_gaps, profile_key, tries, tried_key}}
+    for the user; fit_score is None for a job only tried."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT * FROM job_fits WHERE user_id = ?", (user_id,)).fetchall()
+    con.close()
+    out = {}
+    for r in rows:
+        fit = dict(r)
+        for key in ("matched_skills", "skill_gaps"):
+            try:
+                fit[key] = json.loads(fit[key] or "[]")
+            except json.JSONDecodeError:
+                fit[key] = []
+        out[fit.pop("job_id")] = fit
+    return out
+
+
+def store_job_fits(user_id: str, profile_key: str, verdicts: dict[str, dict], missed: list[str] = ()) -> None:
+    """Keep the model's verdicts ({job id: score_job_fit's verdict}) against this version of the profile; `missed`
+    are jobs it gave none for, counted so a job it can't read isn't tried for ever."""
+    if not _DB_PATH:
+        init_db()
+    now = datetime.now(timezone.utc).isoformat()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        for job_id, v in verdicts.items():
+            score = v.get("fit_score")
+            con.execute(
+                "INSERT INTO job_fits (user_id, job_id, profile_key, fit_score, level_match, reasoning, matched_skills, "
+                "skill_gaps, tries, scored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, job_id) DO "
+                "UPDATE SET profile_key = excluded.profile_key, fit_score = excluded.fit_score, "
+                "level_match = excluded.level_match, reasoning = excluded.reasoning, "
+                "matched_skills = excluded.matched_skills, skill_gaps = excluded.skill_gaps, tries = 0, "
+                "tried_key = NULL, scored_at = excluded.scored_at",
+                (user_id, job_id, profile_key, max(0, min(100, int(score))), str(v.get("level_match") or "")[:20],
+                 str(v.get("reasoning") or "")[:500], json.dumps([str(x) for x in v.get("matched_skills") or []][:12]),
+                 json.dumps([str(x) for x in v.get("skill_gaps") or []][:12]), now))
+        for job_id in missed:
+            # A miss against a newer profile starts its count again, and keeps any older score to show meanwhile.
+            con.execute(
+                "INSERT INTO job_fits (user_id, job_id, tries, tried_key) VALUES (?, ?, 1, ?) "
+                "ON CONFLICT(user_id, job_id) DO UPDATE SET tries = CASE WHEN job_fits.tried_key = excluded.tried_key "
+                "THEN job_fits.tries + 1 ELSE 1 END, tried_key = excluded.tried_key",
+                (user_id, job_id, profile_key))
+    con.close()
+
+
+def application_links() -> list[str]:
+    """Every application's job link, of every user: the boards they're on are worth reading (board_harvest)."""
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    rows = con.execute("SELECT DISTINCT job_url FROM applications WHERE coalesce(job_url, '') != ''").fetchall()
+    con.close()
+    return [r[0] for r in rows]
+
+
 def collection_targets() -> tuple[list[str], list[str]]:
-    """(target titles, preferred locations) of every user together, without repeats: what a scheduled
-    collection searches for."""
+    """(titles, preferred locations) of every user together, without repeats: what a scheduled collection
+    searches for. Every user's target titles come first, then the titles suggested from their profiles
+    (search_titles), so a cap on searches drops suggestions before targets."""
     prefs = _users_preferences()
-    return (_distinct_text(t for p in prefs for t in p.get("target_titles") or []),
+    con = sqlite3.connect(_DB_PATH)
+    suggested = [json.loads(raw or "[]") for (raw,) in con.execute(
+        "SELECT titles FROM search_titles WHERE user_id IN (SELECT id FROM users)").fetchall()]
+    con.close()
+    return (_distinct_text([*(t for p in prefs for t in p.get("target_titles") or []),
+                            *(t for titles in suggested for t in titles if isinstance(t, str))]),
             _distinct_text(l for p in prefs for l in p.get("preferred_locations") or []))
+
+
+def search_titles(user_id: str) -> dict | None:
+    """The titles suggested from this user's profile ({profile_key, titles, made_at}), or None."""
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute("SELECT profile_key, titles, made_at FROM search_titles WHERE user_id = ?", (user_id,)).fetchone()
+    con.close()
+    return None if row is None else {"profile_key": row[0], "titles": json.loads(row[1] or "[]"), "made_at": row[2]}
+
+
+def store_search_titles(user_id: str, profile_key: str, titles: list[str]) -> None:
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.execute("INSERT INTO search_titles (user_id, profile_key, titles, made_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET profile_key = excluded.profile_key, titles = excluded.titles, "
+                    "made_at = excluded.made_at",
+                    (user_id, profile_key, json.dumps(titles), datetime.now(timezone.utc).isoformat()))
+    con.close()
 
 
 def feed_locations() -> list[str] | None:
@@ -472,12 +592,19 @@ def add_application(
 ) -> str | None:
     """
     Insert a new application row for a specific user.
-    Returns the new id, or None if this (company, job_title) already exists for this user.
+    Returns the new id, or None when the user already has an application for this job (see same_application:
+    the same posting, or the same title and employer however they're spelt); find_application_id gives its id.
     score_data: {composite_score, exposure_score, fit_score, skill_gaps, level_match}
     at: when it reached `status`, if that wasn't now (the date of the email that says so).
     """
     if status not in VALID_STATUSES:
         status = "Pending Review"
+    job = {**job, "title": _tidy(job.get("title")), "company": _tidy(job.get("company"))}
+    existing = same_application(user_id, job)
+    if existing:
+        logger.info("Tracker: user %s already has this job as %s (%s)", user_id, existing.application["id"],
+                    existing.kind)
+        return None
 
     app_id = uuid.uuid4().hex
     # Always close: a failed INSERT leaves its implicit transaction open, and an unclosed
@@ -576,15 +703,160 @@ def list_applications(user_id: str, status: str | None = None) -> list[dict]:
         return []
 
 
-def find_application_id(user_id: str, company: str, job_title: str) -> str | None:
-    """Id of this user's existing application for (company, title) — the dedup key — if any."""
+def find_application_id(user_id: str, company: str, job_title: str, url: str = "", job_id: str = "") -> str | None:
+    """Id of this user's existing application for this job, if any: the same (company, title), or otherwise one
+    same_application is certain of (given the job's link and source id too, the same posting)."""
     con = sqlite3.connect(_DB_PATH)
     row = con.execute(
         "SELECT id FROM applications WHERE user_id=? AND lower(company)=lower(?) AND lower(job_title)=lower(?)",
         (user_id, company or "", job_title or ""),
     ).fetchone()
     con.close()
-    return row[0] if row else None
+    if row:
+        return row[0]
+    match = same_application(user_id, {"company": company, "title": job_title, "url": url, "job_id": job_id})
+    return match.application["id"] if match else None
+
+
+def _tidy(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+_MATCH_COLUMNS = "id, company, job_title, job_url, job_id, status, date_applied, created_at, location"
+_SENT = ("Applied", "Responded", "Interview", "Offer", "Rejected")
+
+
+def _match_rows(user_id: str) -> list[dict]:
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute(f"SELECT {_MATCH_COLUMNS} FROM applications WHERE user_id=?", (user_id,))]
+    con.close()
+    return rows
+
+
+def application_index(user_id: str, statuses: set[str] | None = None) -> same_job.ApplicationIndex:
+    """The user's applications (those at `statuses`, default all) for asking whether a job is one of them."""
+    rows = _match_rows(user_id)
+    return same_job.ApplicationIndex([r for r in rows if statuses is None or r["status"] in statuses])
+
+
+def same_application(user_id: str, job: dict, *, certain_only: bool = True) -> same_job.Match | None:
+    """The user's application for this job ({company, title, url, job_id}), if they have one (see same_job); with
+    certain_only=False, also one that may be it (a similar title at the same employer)."""
+    return application_index(user_id).find(job, certain_only=certain_only)
+
+
+# ── Duplicate applications ────────────────────────────────────────────────────
+# Applications made before Windrush compared jobs this way (or tracked from emails naming the role differently) can
+# be one job twice. The user sees them grouped, picks the one to keep, and the others are merged into it.
+
+_WHY = {"same_posting": "Same posting link", "same_title": "Same employer and job title",
+        "same_role": "Same role, worded differently"}
+
+
+def _ids_key(ids) -> str:
+    return ",".join(sorted(ids))
+
+
+def _suggested_keep(group: list[dict]) -> str:
+    """The one to keep by default: sent rather than only saved, with its posting's link, then the first."""
+    return min(group, key=lambda a: (a["status"] not in _SENT, not a.get("job_url"), str(a.get("created_at"))))["id"]
+
+
+def duplicate_groups(user_id: str) -> list[dict]:
+    """The user's applications that are certainly one job, grouped, without groups they said aren't: [{key, why,
+    keep, applications}]."""
+    rows = _match_rows(user_id)
+    con = sqlite3.connect(_DB_PATH)
+    dismissed = {r[0] for r in con.execute("SELECT ids_key FROM duplicate_dismissals WHERE user_id=?", (user_id,))}
+    con.close()
+    index = same_job.ApplicationIndex(rows)
+    out = []
+    for group in same_job.duplicate_groups(rows):
+        key = _ids_key(a["id"] for a in group)
+        if key in dismissed:
+            continue
+        ids = {a["id"] for a in group}
+        kinds = {m.kind for a in group for m in index.matches(a, now=same_job._when(a))
+                 if m.application["id"] in ids and m.application["id"] != a["id"]}
+        why = next((_WHY[k] for k in same_job.CERTAIN if k in kinds), _WHY["same_role"])
+        out.append({"key": key, "why": why, "keep": _suggested_keep(group),
+                    "applications": [{k: a.get(k) for k in _MATCH_COLUMNS.split(", ")} for a in group]})
+    return out
+
+
+def dismiss_duplicates(user_id: str, ids: list[str]) -> None:
+    """The user says these applications aren't one job: their group isn't offered again."""
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.execute("INSERT OR REPLACE INTO duplicate_dismissals (user_id, ids_key, dismissed_at) VALUES (?,?,?)",
+                    (user_id, _ids_key(ids), _now()))
+    con.close()
+
+
+# Filled on the one kept from the others when it has none: what was written, scored or linked for the job.
+_MERGE_FILL = ("job_url", "location", "cover_letter", "tailored_cv", "cv_profile", "composite_score", "exposure_score",
+               "fit_score", "skill_gaps", "level_match", "questions", "ad_link", "ad_checked", "fit_checked")
+_EMPTY = (None, "", "[]", "{}")
+
+
+def merge_applications(user_id: str, keep_id: str, drop_ids: list[str]) -> dict:
+    """Merge `drop_ids` into `keep_id`, all the user's applications for one job (one of duplicate_groups): the kept
+    one takes their status history, emails, autopilot runs, test marks and notes, and whatever it lacks of their
+    documents, scores and link; its status becomes the latest step of the whole history (of the steps after
+    applying, when any of them was sent); it's dated from the first application. The others are deleted.
+    Raises LookupError when an id isn't the user's, ValueError when they aren't one job."""
+    drops = [d for d in dict.fromkeys(drop_ids or []) if d and d != keep_id]
+    if not drops:
+        raise ValueError("Choose the applications to merge into this one.")
+    ids = {keep_id, *drops}
+    together = next((g for g in same_job.duplicate_groups(_match_rows(user_id)) if ids <= {a["id"] for a in g}), None)
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    try:
+        marks = ",".join("?" * len(ids))
+        rows = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT * FROM applications WHERE user_id=? AND id IN ({marks})", (user_id, *ids))}
+        if len(rows) != len(ids):
+            raise LookupError("No such application")
+        if together is None:
+            raise ValueError("Those applications aren't the same job.")
+        keep = rows[keep_id]
+        others = sorted((rows[d] for d in drops), key=lambda r: r["created_at"])
+        updates: dict = {}
+        for column in _MERGE_FILL:
+            if keep.get(column) in _EMPTY:
+                value = next((o[column] for o in others if o.get(column) not in _EMPTY), None)
+                if value is not None:
+                    updates[column] = value
+        notes = [n for n in dict.fromkeys((r.get("notes") or "").strip() for r in (keep, *others)) if n]
+        if len(notes) > 1 or (notes and not (keep.get("notes") or "").strip()):
+            updates["notes"] = "\n\n".join(notes)
+        applied = [r["date_applied"] for r in (keep, *others) if r.get("date_applied")]
+        if applied:
+            updates["date_applied"] = min(applied)
+        with con:
+            dmarks = ",".join("?" * len(drops))
+            for table in ("status_history", "email_events", "autopilot_runs"):
+                con.execute(f"UPDATE {table} SET application_id=? WHERE user_id=? AND application_id IN ({dmarks})",
+                            (keep_id, user_id, *drops))
+            for drop in drops:
+                con.execute("UPDATE OR IGNORE assessment_marks SET key=? WHERE user_id=? AND key=?",
+                            (f"app:{keep_id}", user_id, f"app:{drop}"))
+                con.execute("DELETE FROM assessment_marks WHERE user_id=? AND key=?", (user_id, f"app:{drop}"))
+            steps = con.execute("SELECT status, changed_at FROM status_history WHERE user_id=? AND application_id=? "
+                                "ORDER BY changed_at, rowid", (user_id, keep_id)).fetchall()
+            sent = [s for s in steps if s["status"] in _SENT]
+            if sent or steps:
+                updates["status"] = (sent or steps)[-1]["status"]
+            con.execute(f"DELETE FROM applications WHERE user_id=? AND id IN ({dmarks})", (user_id, *drops))
+            if updates:
+                con.execute(f"UPDATE applications SET {', '.join(f'{c}=?' for c in updates)} WHERE id=? AND user_id=?",
+                            (*updates.values(), keep_id, user_id))
+        logger.info("Tracker: merged %d applications into %s for user %s", len(drops), keep_id, user_id)
+    finally:
+        con.close()
+    return application_row(user_id, keep_id)
 
 
 _BEFORE_APPLYING = ("Saved", "Evaluated", "Pending Review")
@@ -982,6 +1254,9 @@ def _gmail_tables(con: sqlite3.Connection) -> None:
         minutes        INTEGER
     )""")
     # Added to existing databases here, since every use of these tables comes through this function
+    # (alerts_until: the time up to which job alert emails have been read for jobs, see job_alerts.py)
+    if "alerts_until" not in {row[1] for row in con.execute("PRAGMA table_info(gmail_accounts)")}:
+        con.execute("ALTER TABLE gmail_accounts ADD COLUMN alerts_until INTEGER")
     columns = {row[1] for row in con.execute("PRAGMA table_info(email_events)")}
     for column, definition in (("assessment", "TEXT NOT NULL DEFAULT ''"), ("deadline", "TEXT"), ("minutes", "INTEGER")):
         if column not in columns:
@@ -1075,7 +1350,7 @@ def gmail_users() -> list[str]:
 
 
 def update_gmail_account(user_id: str, **fields) -> None:
-    allowed = {"synced_until", "last_sync_at", "problem"}
+    allowed = {"synced_until", "last_sync_at", "problem", "alerts_until"}
     if set(fields) - allowed:
         raise ValueError(f"unknown gmail account fields: {sorted(set(fields) - allowed)}")
     con = _gmail_con()

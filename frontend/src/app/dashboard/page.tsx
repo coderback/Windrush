@@ -36,22 +36,22 @@ function weekly<T>(items: T[], dateOf: (t: T) => string | null | undefined, n = 
   return out;
 }
 
-function MiniBars({ values, accent }: { values: number[]; accent: "ink" | "teal" }) {
+function MiniBars({ values, accent }: { values: number[]; accent: "ink" | "accent" }) {
   const max = Math.max(1, ...values);
   return (
     <span className="flex items-end gap-[3px] h-[30px]" aria-hidden="true">
       {values.map((v, i) => (
         <span key={i}
-          className={cx("w-1 rounded-[2px]", i === values.length - 1 ? (accent === "teal" ? "bg-teal" : "bg-ink") : "bg-bar-idle")}
+          className={cx("w-1 rounded-[2px]", i === values.length - 1 ? (accent === "accent" ? "bg-accent" : "bg-ink") : "bg-bar-idle")}
           style={{ height: Math.max(3, Math.round((v / max) * 26) + 2) }} />
       ))}
     </span>
   );
 }
 
-function Kpi({ label, value, bars, accent = "ink", delta, deltaTone = "teal", note }: {
-  label: string; value: string; bars: number[]; accent?: "ink" | "teal";
-  delta?: string; deltaTone?: "teal" | "orange" | "ink"; note: string;
+function Kpi({ label, value, bars, accent = "ink", delta, deltaTone = "accent", note }: {
+  label: string; value: string; bars: number[]; accent?: "ink" | "accent";
+  delta?: string; deltaTone?: "accent" | "orange" | "ink"; note: string;
 }) {
   return (
     <div className="bg-surface border border-border rounded-[14px] px-[18px] py-4 flex flex-col gap-3">
@@ -61,7 +61,7 @@ function Kpi({ label, value, bars, accent = "ink", delta, deltaTone = "teal", no
         <MiniBars values={bars} accent={accent} />
       </div>
       <span className="text-[12.5px] text-ink-2">
-        {delta && <span className={cx("font-semibold", deltaTone === "teal" ? "text-teal" : deltaTone === "orange" ? "text-orange-text" : "text-ink")}>{delta} </span>}
+        {delta && <span className={cx("font-semibold", deltaTone === "accent" ? "text-green-text" : deltaTone === "orange" ? "text-orange-text" : "text-ink")}>{delta} </span>}
         {note}
       </span>
     </div>
@@ -219,12 +219,12 @@ export default function DashboardPage() {
           {apps.loading ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-[124px] rounded-[14px]" />) : (
             <>
               <Kpi label="Applied this week" value={String(stats.thisWeek)} bars={stats.appliedBars}
-                delta={`${delta >= 0 ? "+" : ""}${delta}`} deltaTone={delta > 0 ? "teal" : delta < 0 ? "orange" : "ink"} note="vs last week" />
+                delta={`${delta >= 0 ? "+" : ""}${delta}`} deltaTone={delta > 0 ? "accent" : delta < 0 ? "orange" : "ink"} note="vs last week" />
               <Kpi label="Replies" value={String(stats.replied)} bars={stats.replyBars}
                 delta={`${pct(stats.replied, stats.sent)}%`} note="of sent applications" />
               <Kpi label="Interviews" value={String(stats.interviews)} bars={stats.interviewBars}
                 note={stats.interviews ? "in progress" : "none yet"} />
-              <Kpi label="Average fit" value={stats.avgFit != null ? String(stats.avgFit) : "–"} bars={stats.fitBars} accent="teal"
+              <Kpi label="Average fit" value={stats.avgFit != null ? String(stats.avgFit) : "–"} bars={stats.fitBars} accent="accent"
                 note={stats.fits ? `across ${stats.fits} analysed ${stats.fits === 1 ? "role" : "roles"}` : "no roles analysed yet"} />
             </>
           )}
@@ -331,10 +331,12 @@ export default function DashboardPage() {
             const badge = sponsorshipBadges(j)[0];
             const level = levelLabel(j.level);
             const match = j.semantic_score != null ? Math.round(j.semantic_score * 100) : null;
+            const fit = j.fit_score ?? null;
             return (
               <Link key={id} href={jobHref(id)} onClick={() => rememberFeed(matches)}
                 className="flex flex-wrap items-center gap-[14px] px-5 py-[13px] border-t border-divider text-ink no-underline hover:bg-subtle">
-                {match != null ? <FitRing value={match} size={42} label="Match" /> : <CompanyMark name={j.company} size={40} />}
+                {fit != null ? <FitRing value={fit} size={42} label="Fit" />
+                  : match != null ? <FitRing value={match} size={42} label="Match" /> : <CompanyMark name={j.company} size={40} />}
                 <div className="flex-[1_1_220px] flex flex-col gap-[3px] min-w-0">
                   <span className="text-[14px] font-semibold">{j.title}</span>
                   <span className="text-[13px] text-ink-3">{[j.company, j.location].filter(Boolean).join(" · ")}</span>

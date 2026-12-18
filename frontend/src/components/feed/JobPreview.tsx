@@ -73,7 +73,9 @@ export default function JobPreview({ job, onDiscard, onOpen }: {
     }
   };
 
-  const fit = analysis?.fit_score;
+  // The fit checked here, else the one read in the background for the feed.
+  const fit = analysis?.fit_score ?? job.fit_score;
+  const reason = analysis ? analysis.reasoning : job.fit_reason;
   return (
     <aside aria-label="Selected role" className="bg-surface border border-border rounded-card overflow-hidden">
       <div className="px-5 pt-5 pb-4 flex flex-col gap-4">
@@ -87,7 +89,7 @@ export default function JobPreview({ job, onDiscard, onOpen }: {
           <button type="button" onClick={save} disabled={saving} aria-pressed={saved}
             aria-label={saved ? "Saved to your applications" : "Save role"} title={saved ? "Saved" : "Save role"}
             className={cx("w-[38px] h-[38px] border rounded-control flex items-center justify-center shrink-0",
-              saved ? "border-teal-line bg-teal-soft text-teal" : "border-border bg-surface text-ink-2 hover:text-ink")}>
+              saved ? "border-accent-line bg-accent-soft text-accent" : "border-border bg-surface text-ink-2 hover:text-ink")}>
             {saving ? <Spinner /> : (
               <svg width="17" height="17" viewBox="0 0 24 24" fill={saved ? "currentColor" : "none"} stroke="currentColor"
                 strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z" /></svg>
@@ -108,7 +110,12 @@ export default function JobPreview({ job, onDiscard, onOpen }: {
             <FitRing value={fit} size={64} label="Fit" />
             <div className="flex flex-col gap-[5px] min-w-0">
               <span className="text-[15px] font-semibold">{fitVerdict(fit)}</span>
-              {analysis?.reasoning && <span className="text-[13px] leading-[1.5] text-ink-2 text-pretty">{analysis.reasoning}</span>}
+              {reason && <span className="text-[13px] leading-[1.5] text-ink-2 text-pretty">{reason}</span>}
+              {!analysis && (
+                <button type="button" onClick={checkFit} disabled={checking} className={cx(buttonClass("secondary", "sm"), "self-start")}>
+                  {checking ? <><Spinner /> Checking your fit…</> : <><Icon name="sparkle" size={14} /> See matched skills and gaps</>}
+                </button>
+              )}
             </div>
           </div>
         ) : (
