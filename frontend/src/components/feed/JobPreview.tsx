@@ -89,7 +89,7 @@ export default function JobPreview({ job, onDiscard, onOpen }: {
           <button type="button" onClick={save} disabled={saving} aria-pressed={saved}
             aria-label={saved ? "Saved to your applications" : "Save role"} title={saved ? "Saved" : "Save role"}
             className={cx("w-[38px] h-[38px] border rounded-control flex items-center justify-center shrink-0",
-              saved ? "border-teal-line bg-teal-soft text-teal" : "border-border bg-surface text-ink-2 hover:text-ink")}>
+              saved ? "border-accent-line bg-accent-soft text-accent" : "border-border bg-surface text-ink-2 hover:text-ink")}>
             {saving ? <Spinner /> : (
               <svg width="17" height="17" viewBox="0 0 24 24" fill={saved ? "currentColor" : "none"} stroke="currentColor"
                 strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z" /></svg>

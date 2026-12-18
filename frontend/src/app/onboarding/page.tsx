@@ -132,9 +132,9 @@ export default function OnboardingPage() {
             return (
               <li key={label} aria-current={on ? "step" : undefined}
                 className={cx("flex items-center gap-2 h-[34px] pl-[6px] pr-3 rounded-full text-[13px]",
-                  on ? "bg-ink text-on-ink font-semibold" : done ? "bg-teal-soft text-teal-deep font-medium" : "bg-muted text-ink-2 font-medium")}>
+                  on ? "bg-ink text-on-ink font-semibold" : done ? "bg-accent-soft text-accent-deep font-medium" : "bg-muted text-ink-2 font-medium")}>
                 <span className={cx("w-[22px] h-[22px] rounded-full flex items-center justify-center font-mono text-[11px] font-semibold",
-                  on ? "bg-surface text-ink" : done ? "bg-teal text-on-ink" : "bg-surface text-ink-2")}>
+                  on ? "bg-surface text-ink" : done ? "bg-accent text-on-ink" : "bg-surface text-ink-2")}>
                   {done ? <Icon name="check" size={12} strokeWidth={3} /> : i + 1}
                 </span>
                 {label}<span className="sr-only">{done ? ", done" : ""}</span>
@@ -159,14 +159,14 @@ export default function OnboardingPage() {
             {found ? (
               <div className="bg-surface border border-border rounded-card p-[18px] flex flex-col gap-[14px]" role="status">
                 <span className="flex flex-wrap items-center gap-3">
-                  <span className="w-10 h-10 rounded-control bg-teal-soft text-teal flex items-center justify-center shrink-0">
+                  <span className="w-10 h-10 rounded-control bg-accent-soft text-accent flex items-center justify-center shrink-0">
                     <Icon name="fileCheck" size={18} />
                   </span>
                   <span className="flex-1 min-w-0 flex flex-col gap-[2px]">
                     <span className="text-[14.5px] font-semibold truncate">{fileName}</span>
-                    <span className="text-[12.5px] text-teal-deep">Read · here is what we found</span>
+                    <span className="text-[12.5px] text-accent-deep">Read · here is what we found</span>
                   </span>
-                  <label htmlFor="cvfile" className={cx(buttonClass("secondary", "sm"), "relative cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-teal")}>
+                  <label htmlFor="cvfile" className={cx(buttonClass("secondary", "sm"), "relative cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-accent")}>
                     {uploading ? <><Spinner /> Reading…</> : "Use a different file"}
                     {fileInput}
                   </label>
@@ -186,9 +186,9 @@ export default function OnboardingPage() {
                 onDragLeave={() => setDragging(false)}
                 onDrop={(e) => { e.preventDefault(); setDragging(false); upload(e.dataTransfer.files?.[0]); }}
                 className={cx("relative flex flex-col items-center justify-center gap-3 px-6 py-12 text-center rounded-card border-2 border-dashed cursor-pointer bg-surface",
-                  "focus-within:outline focus-within:outline-2 focus-within:outline-teal focus-within:outline-offset-2",
-                  dragging ? "border-teal bg-teal-soft" : "border-border-strong hover:border-teal")}>
-                <span className="w-12 h-12 rounded-inner bg-teal-soft text-teal flex items-center justify-center">
+                  "focus-within:outline focus-within:outline-2 focus-within:outline-accent focus-within:outline-offset-2",
+                  dragging ? "border-accent bg-accent-soft" : "border-border-strong hover:border-accent")}>
+                <span className="w-12 h-12 rounded-inner bg-accent-soft text-accent flex items-center justify-center">
                   {uploading ? <Spinner /> : <Icon name="upload" size={20} />}
                 </span>
                 <span className="text-[15px] font-semibold">{uploading ? "Reading your CV…" : "Drop your CV here, or choose a file"}</span>
@@ -199,7 +199,7 @@ export default function OnboardingPage() {
             {!found && (
               <p className="m-0 text-[13px] text-ink-3">
                 No CV to hand?{" "}
-                <button type="button" onClick={() => setStep(1)} className="text-teal font-medium hover:underline underline-offset-2">Skip and fill it in later</button>
+                <button type="button" onClick={() => setStep(1)} className="text-accent font-medium hover:underline underline-offset-2">Skip and fill it in later</button>
               </p>
             )}
           </>
@@ -249,7 +249,7 @@ export default function OnboardingPage() {
                     return (
                       <button key={o.label} type="button" aria-pressed={on} onClick={() => setSetting(o.value)}
                         className={cx("h-[38px] px-[14px] rounded-control text-[13.5px] border",
-                          on ? "border-teal bg-teal-soft text-teal-deep font-semibold" : "border-border bg-surface text-ink font-medium hover:border-border-strong")}>
+                          on ? "border-accent bg-accent-soft text-accent-deep font-semibold" : "border-border bg-surface text-ink font-medium hover:border-border-strong")}>
                         {o.label}
                       </button>
                     );
@@ -262,7 +262,7 @@ export default function OnboardingPage() {
                   {([[true, "Yes"], [false, "No"]] as const).map(([v, label]) => (
                     <label key={label} className="flex gap-2 items-center">
                       <input type="radio" name="spon" checked={sponsorship === v} onChange={() => setSponsorship(v)}
-                        className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />{label}
+                        className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />{label}
                     </label>
                   ))}
                 </span>

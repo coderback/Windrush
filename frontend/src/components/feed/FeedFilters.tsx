@@ -16,7 +16,7 @@ function Check({ label, checked, onChange, title }: { label: string; checked: bo
   return (
     <label title={title} className="flex items-center gap-[10px] min-h-7 text-[13.5px] cursor-pointer">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)}
-        className="w-4 h-4 m-0 accent-teal shrink-0" style={{ accentColor: "var(--teal)" }} />
+        className="w-4 h-4 m-0 accent-accent shrink-0" style={{ accentColor: "var(--accent)" }} />
       <span className="flex-1">{label}</span>
     </label>
   );
@@ -26,7 +26,7 @@ function Radio({ name, label, checked, onChange }: { name: string; label: string
   return (
     <label className="flex items-center gap-[10px] min-h-7 text-[13.5px] cursor-pointer">
       <input type="radio" name={name} checked={checked} onChange={onChange}
-        className="w-4 h-4 m-0 shrink-0" style={{ accentColor: "var(--teal)" }} />
+        className="w-4 h-4 m-0 shrink-0" style={{ accentColor: "var(--accent)" }} />
       <span className="flex-1">{label}</span>
     </label>
   );

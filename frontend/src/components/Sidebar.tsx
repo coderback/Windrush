@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Icon, { type IconName } from "@/components/ui/Icon";
+import BrandMark from "@/components/ui/BrandMark";
 import { cx, Skeleton } from "@/components/ui/kit";
 import { clearStore, useResource } from "@/lib/store";
 import { displayName, personaStrength } from "@/lib/persona";
@@ -15,7 +16,7 @@ interface NavItem {
   label: string;
   icon: IconName;
   badge?: number;
-  badgeTone?: "teal" | "amber";
+  badgeTone?: "accent" | "amber";
   /** Other paths that light this item up (the job workspace belongs to the feed). */
   match?: string[];
 }
@@ -25,9 +26,7 @@ const SENIORITY = /^(graduate|junior|senior|lead|principal|intern|entry)/i;
 function Logo() {
   return (
     <Link href="/dashboard" className="flex items-center gap-[10px] px-[6px] py-[2px] text-ink no-underline">
-      <span className="w-8 h-8 rounded-[9px] bg-teal text-surface flex items-center justify-center shrink-0">
-        <Icon name="wind" size={18} strokeWidth={2} />
-      </span>
+      <BrandMark size={34} />
       <span className="flex flex-col gap-px">
         <span className="text-[16px] font-[650] tracking-[-0.02em] leading-tight">windrush</span>
         <span className="text-[11.5px] text-ink-3 leading-tight">Career navigator</span>
@@ -48,12 +47,12 @@ function NavGroup({ title, items, isActive }: { title: string; items: NavItem[];
               "flex items-center gap-[10px] h-[38px] px-[10px] rounded-[9px] text-[14px] no-underline",
               on ? "bg-muted text-ink font-semibold" : "text-ink-2 font-medium hover:bg-subtle hover:text-ink",
             )}>
-            <Icon name={item.icon} size={18} strokeWidth={1.7} className={on ? "text-teal" : "text-ink-3"} />
+            <Icon name={item.icon} size={18} strokeWidth={1.7} className={on ? "text-accent" : "text-ink-3"} />
             <span className="flex-1 min-w-0 truncate">{item.label}</span>
             {!!item.badge && (
               <span className={cx(
                 "min-w-5 h-5 px-[6px] rounded-full font-mono text-[11px] font-semibold flex items-center justify-center",
-                item.badgeTone === "amber" ? "bg-amber-chip text-amber-text" : "bg-teal-logo text-teal",
+                item.badgeTone === "amber" ? "bg-brand text-on-brand" : "bg-muted text-ink",
               )}>
                 {item.badge}
                 <span className="sr-only">{item.badgeTone === "amber" ? " waiting" : " new"}</span>
@@ -149,7 +148,8 @@ export default function Sidebar() {
   };
 
   return (
-    <aside className="md:w-[240px] md:shrink-0 md:h-screen md:sticky md:top-0 bg-surface border-b md:border-b-0 md:border-r border-border">
+    // `dark` here scopes the dark tokens to the sidebar, so it stays black, like the logo, in both themes.
+    <aside className="dark md:w-[240px] md:shrink-0 md:h-screen md:sticky md:top-0 bg-side text-ink border-b md:border-b-0 md:border-r border-border">
       <nav aria-label="Main" className="h-full md:overflow-y-auto box-border px-[14px] pt-4 md:pt-5 pb-4 md:pb-[18px] flex flex-col gap-[22px]">
         <div className="flex items-center justify-between gap-2">
           <Logo />
@@ -174,10 +174,10 @@ export default function Sidebar() {
             <Link href="/profile" className="flex flex-col gap-[10px] p-[14px] border border-border rounded-inner bg-subtle text-ink no-underline hover:border-border-strong">
               <span className="flex justify-between items-baseline">
                 <span className="text-[13px] font-semibold">Persona strength</span>
-                <span className="font-mono text-[12px] font-semibold text-teal">{strength.pct}%</span>
+                <span className="font-mono text-[12px] font-semibold text-accent">{strength.pct}%</span>
               </span>
               <span className="block h-[6px] rounded-full bg-border overflow-hidden" aria-hidden="true">
-                <span className="block h-full rounded-full bg-teal" style={{ width: `${strength.pct}%` }} />
+                <span className="block h-full rounded-full bg-accent" style={{ width: `${strength.pct}%` }} />
               </span>
               <span className="text-[12px] leading-[1.45] text-ink-2">
                 {strength.todos[0] ? `${strength.todos[0]}.` : "Your persona is complete. The agent has what it needs."}
@@ -198,7 +198,7 @@ export default function Sidebar() {
                 </>
               ) : (
                 <>
-                  <span aria-hidden="true" className="w-[34px] h-[34px] rounded-full bg-ink text-surface flex items-center justify-center text-[12.5px] font-semibold shrink-0">
+                  <span aria-hidden="true" className="w-[34px] h-[34px] rounded-full bg-brand text-on-brand flex items-center justify-center text-[12.5px] font-semibold shrink-0">
                     {userInitials}
                   </span>
                   <span className="flex flex-col gap-px flex-1 min-w-0">

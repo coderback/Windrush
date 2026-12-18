@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { authFetch } from "./api";
-import Icon from "@/components/ui/Icon";
+import BrandMark from "@/components/ui/BrandMark";
 
 export default function RootPage() {
   const router = useRouter();
@@ -28,9 +28,7 @@ export default function RootPage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-canvas" role="status">
-      <span className="w-8 h-8 rounded-[9px] bg-teal text-surface flex items-center justify-center">
-        <Icon name="wind" size={18} strokeWidth={2} />
-      </span>
+      <BrandMark size={40} className="animate-pulse" />
       <span className="sr-only">Loading</span>
     </div>
   );

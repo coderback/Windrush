@@ -16,7 +16,7 @@ function SkillRow({ skill, of }: { skill: MarketSkill; of: number }) {
       style={{ gridTemplateColumns: "minmax(0, 1fr) auto" }}>
       <span className="min-w-0 text-[13.5px] font-medium">{skill.name}</span>
       <span className="font-mono text-[12px] text-ink-2 shrink-0">{skill.ads} of {of} ads</span>
-      <span className="col-span-2"><Bar value={100 * skill.share} className={skill.shown ? "bg-teal" : "bg-amber"} /></span>
+      <span className="col-span-2"><Bar value={100 * skill.share} className={skill.shown ? "bg-accent" : "bg-amber"} /></span>
       <span className="col-span-2 flex flex-wrap items-center gap-[6px]">
         {skill.shown ? (
           <Chip tone="matched" size="sm">You show it: {skill.where.join(", ")}</Chip>
@@ -100,7 +100,7 @@ export default function MarketDemandPanel({ market }: { market: MarketDemand }) 
           {market.skills.length > SHOWN_AT_FIRST && (
             <div className="px-5 py-3 border-t border-divider">
               <button type="button" onClick={() => setAll(!all)}
-                className="bg-transparent border-0 p-0 text-[13px] font-medium text-teal-deep underline underline-offset-2 cursor-pointer">
+                className="bg-transparent border-0 p-0 text-[13px] font-medium text-accent-deep underline underline-offset-2 cursor-pointer">
                 {all ? "Show fewer" : `Show all ${market.skills.length}`}
               </button>
             </div>

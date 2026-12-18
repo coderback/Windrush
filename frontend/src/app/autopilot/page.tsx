@@ -396,7 +396,7 @@ function Receipt({ lines }: { lines: ReceiptLine[] }) {
             <li key={`${l.label}${i}`} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-x-3 gap-y-[2px] py-[6px] border-t border-track first:border-t-0 text-[12.5px] leading-[1.45]">
               <span className="text-ink-2 break-words">{l.label}</span>
               <span className="text-ink break-words">{l.value.slice(0, 160)}</span>
-              <span className={l.status === "ok" ? "text-teal-deep" : "text-amber-text"}>{RECEIPT[l.status]}{l.why ? `: ${l.why}` : ""}</span>
+              <span className={l.status === "ok" ? "text-accent-deep" : "text-amber-text"}>{RECEIPT[l.status]}{l.why ? `: ${l.why}` : ""}</span>
             </li>
           ))}
         </ul>

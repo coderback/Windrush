@@ -11,8 +11,8 @@ export type ButtonVariant = "primary" | "commit" | "secondary" | "quiet" | "dest
 export type ButtonSize = "xs" | "sm" | "md" | "top" | "lg" | "xl";
 
 const VARIANT: Record<ButtonVariant, string> = {
-  primary: "bg-ink text-on-ink hover:opacity-90",
-  commit: "bg-teal text-on-ink font-semibold hover:opacity-90",
+  primary: "bg-brand text-on-brand font-semibold hover:opacity-90",
+  commit: "bg-brand text-on-brand font-semibold hover:opacity-90",
   secondary: "border border-border bg-surface text-ink hover:bg-subtle",
   quiet: "bg-transparent text-ink-2 hover:bg-muted hover:text-ink",
   destructive: "bg-transparent text-red hover:bg-red-soft",
@@ -69,7 +69,7 @@ export function Callout({ tone = "error", title, children, className, action }: 
 }) {
   const tones = {
     error: "bg-red-soft text-red",
-    info: "bg-teal-soft text-teal-deep",
+    info: "bg-accent-soft text-accent-deep",
     warn: "bg-amber-wash-2 border border-amber-line-3 text-amber-ink",
   };
   return (
@@ -104,8 +104,8 @@ export type ChipTone = "neutral" | "positive" | "matched" | "gap" | "warn" | "da
 
 const CHIP_TONE: Record<ChipTone, string> = {
   neutral: "bg-muted text-ink-2",
-  positive: "bg-teal-chip text-teal-deep",
-  matched: "bg-teal-soft text-teal-deep",
+  positive: "bg-green-soft text-green-text",
+  matched: "bg-green-soft text-green-text",
   gap: "border border-dashed border-amber-dash text-amber-text",
   warn: "bg-amber-soft text-amber-text",
   danger: "bg-red-soft text-red",
@@ -205,7 +205,7 @@ export function Bar({ value, className, height = 6, track = "bg-track" }: {
 }
 
 const MARK_TINTS = [
-  "bg-teal-logo text-teal",
+  "bg-accent-logo text-accent",
   "bg-blue-soft text-blue-text",
   "bg-violet-soft text-violet-text",
   "bg-amber-soft text-amber-text",
@@ -268,11 +268,11 @@ export function DateTile({ date, tint = "sky", size = 46, onTeal }: { date: Date
 
 export const inputClass =
   "h-10 px-3 border border-border-strong rounded-control bg-surface text-[14px] text-ink placeholder:text-ink-3 " +
-  "focus:outline-none focus:border-teal focus-visible:outline-none w-full min-w-0";
+  "focus:outline-none focus:border-accent focus-visible:outline-none w-full min-w-0";
 
 export const textareaClass =
   "px-3 py-[10px] border border-border-strong rounded-control bg-surface text-[13.5px] leading-[1.5] text-ink " +
-  "placeholder:text-ink-3 focus:outline-none focus:border-teal focus-visible:outline-none w-full min-w-0 resize-y";
+  "placeholder:text-ink-3 focus:outline-none focus:border-accent focus-visible:outline-none w-full min-w-0 resize-y";
 
 export const labelClass = "text-[12.5px] font-semibold text-ink-2";
 
@@ -282,7 +282,7 @@ export function Switch({ checked, onChange, label, disabled }: {
   return (
     <button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)}
       className={cx(buttonClass("secondary", "sm"), "gap-2 px-[10px] text-[12.5px] font-normal")}>
-      <span aria-hidden="true" className={cx("relative block w-7 h-4 rounded-full transition-colors", checked ? "bg-teal" : "bg-border-strong")}>
+      <span aria-hidden="true" className={cx("relative block w-7 h-4 rounded-full transition-colors", checked ? "bg-accent" : "bg-border-strong")}>
         <span className="absolute top-[2px] w-3 h-3 rounded-full bg-surface transition-[left]" style={{ left: checked ? 14 : 2 }} />
       </span>
       {label}
@@ -294,7 +294,7 @@ export function Switch({ checked, onChange, label, disabled }: {
 
 export function TextLink({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) {
   return (
-    <Link href={href} className={cx("whitespace-nowrap text-teal text-[13.5px] font-medium hover:text-teal-deep hover:underline underline-offset-2", className)}>
+    <Link href={href} className={cx("whitespace-nowrap text-accent text-[13.5px] font-semibold underline underline-offset-[3px] decoration-1 hover:decoration-2", className)}>
       {children}
     </Link>
   );

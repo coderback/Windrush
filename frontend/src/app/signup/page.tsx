@@ -110,7 +110,7 @@ export default function SignupPage() {
 
         <p className="m-0 text-[14px] text-ink-2 text-center">
           Already have an account?{" "}
-          <Link href="/login" className="font-medium text-teal hover:text-teal-deep underline-offset-2 hover:underline">Sign in</Link>
+          <Link href="/login" className="font-medium text-accent hover:text-accent-deep underline-offset-2 hover:underline">Sign in</Link>
         </p>
       </form>
     </AuthLayout>

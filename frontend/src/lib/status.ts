@@ -13,9 +13,9 @@ export const STATUS: Record<string, StatusMeta> = {
   Saved: { label: "Saved", dot: "bg-stone", chip: "bg-muted text-ink-2" },
   Evaluated: { label: "Saved", dot: "bg-stone", chip: "bg-muted text-ink-2" },
   "Pending Review": { label: "Needs review", dot: "bg-amber", chip: "bg-amber-soft text-amber-text" },
-  Applied: { label: "Applied", dot: "bg-blue", chip: "bg-blue-soft text-blue-text" },
-  Responded: { label: "Responded", dot: "bg-violet", chip: "bg-violet-soft text-violet-text" },
-  Interview: { label: "Interview", dot: "bg-teal", chip: "bg-teal-chip text-teal-deep" },
+  Applied: { label: "Applied", dot: "bg-ink", chip: "bg-muted text-ink" },
+  Responded: { label: "Responded", dot: "bg-blue", chip: "bg-blue-soft text-blue-text" },
+  Interview: { label: "Interview", dot: "bg-violet", chip: "bg-violet-soft text-violet-text" },
   Offer: { label: "Offer", dot: "bg-green", chip: "bg-green-soft text-green-text" },
   Rejected: { label: "Rejected", dot: "bg-orange", chip: "bg-red-soft text-red" },
   Discarded: { label: "Discarded", dot: "bg-border-strong", chip: "bg-surface border border-border text-ink-3" },
@@ -82,14 +82,14 @@ export function noScoreReason(occupation?: string | null): string {
 }
 
 export const RISK: Record<RiskLevel, { bar: string; text: string; chip: string }> = {
-  Low: { bar: "bg-teal", text: "text-teal", chip: "bg-teal-chip text-teal-deep" },
+  Low: { bar: "bg-green", text: "text-green-text", chip: "bg-green-soft text-green-text" },
   Medium: { bar: "bg-amber", text: "text-amber-text", chip: "bg-amber-soft text-amber-text" },
   High: { bar: "bg-orange", text: "text-orange-text", chip: "bg-red-soft text-orange-text" },
 };
 
-/** Fit ring stroke: ≥ 80 teal, 70–79 blue, < 70 amber. */
+/** Fit ring stroke: ≥ 80 accent (black on light, yellow on dark), 70–79 blue, < 70 orange. */
 export function fitColor(value: number): string {
-  return value >= 80 ? "var(--teal)" : value >= 70 ? "var(--blue)" : "var(--amber)";
+  return value >= 80 ? "var(--accent)" : value >= 70 ? "var(--blue)" : "var(--orange)";
 }
 
 export function fitVerdict(value: number): string {

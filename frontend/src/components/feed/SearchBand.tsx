@@ -88,7 +88,7 @@ export default function SearchBand({ role, onRole, location, onLocation, maxYear
         </span>
       </span>
       <button type="submit"
-        className="flex-[0_0_auto] max-sm:flex-1 flex items-center justify-center gap-2 min-h-[52px] px-[22px] rounded-inner bg-teal text-on-ink text-[14px] font-semibold hover:opacity-90">
+        className="flex-[0_0_auto] max-sm:flex-1 flex items-center justify-center gap-2 min-h-[52px] px-[22px] rounded-inner bg-brand text-on-brand text-[14px] font-semibold hover:opacity-90">
         <Icon name="search" size={16} strokeWidth={2} />
         Search
       </button>

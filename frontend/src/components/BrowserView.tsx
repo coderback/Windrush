@@ -48,8 +48,8 @@ export function BrowserFrame({ url, live, children, footer }: {
           <span className="truncate">{host || "about:blank"}</span>
         </span>
         {live && (
-          <span className="flex items-center gap-[6px] text-[12px] text-teal font-medium">
-            <span className="w-[7px] h-[7px] rounded-full bg-teal animate-pulse" aria-hidden="true" />Live
+          <span className="flex items-center gap-[6px] text-[12px] text-accent font-medium">
+            <span className="w-[7px] h-[7px] rounded-full bg-accent animate-pulse" aria-hidden="true" />Live
           </span>
         )}
       </div>
@@ -154,7 +154,7 @@ export default function BrowserView({
       <div className="flex flex-col gap-[10px] px-[14px] py-[10px] border-t border-track">
         <div className="flex flex-wrap items-center gap-[14px] text-[12.5px] text-ink-2">
           <span className="flex items-center gap-[6px]">
-            <span aria-hidden="true" className="w-3 h-3 rounded-[3px] border-[1.5px] border-teal-ok-line bg-teal-ok" />Filled by agent
+            <span aria-hidden="true" className="w-3 h-3 rounded-[3px] border-[1.5px] border-accent-ok-line bg-accent-ok" />Filled by agent
           </span>
           <span className="flex items-center gap-[6px]">
             <span aria-hidden="true" className="w-3 h-3 rounded-[3px] border-[1.5px] border-amber bg-amber-wash-2" />Needs you
@@ -172,7 +172,7 @@ export default function BrowserView({
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } }}
                 placeholder={interactive ? "Type text into the focused field…" : "Tell the agent what to change…"}
-                className="flex-[1_1_220px] min-w-0 h-[38px] px-3 border border-border-strong rounded-control bg-surface text-[13.5px] text-ink placeholder:text-ink-3 focus:outline-none focus:border-teal" />
+                className="flex-[1_1_220px] min-w-0 h-[38px] px-3 border border-border-strong rounded-control bg-surface text-[13.5px] text-ink placeholder:text-ink-3 focus:outline-none focus:border-accent" />
               <button type="button" onClick={() => send({ type: "key", key: "Tab" })} disabled={!interactive || sending}
                 className={buttonClass("secondary", "top", "px-3")} aria-label="Send the Tab key">Tab</button>
               <button type="button" onClick={() => send({ type: "key", key: "Enter" })} disabled={!interactive || sending}

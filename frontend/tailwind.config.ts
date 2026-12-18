@@ -15,6 +15,9 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        brand: v("brand"),
+        "on-brand": v("on-brand"),
+        side: v("side"),
         canvas: v("canvas"),
         surface: v("surface"),
         subtle: v("subtle"),
@@ -27,9 +30,9 @@ const config: Config = {
         stone: v("stone"),
         ink: { DEFAULT: v("ink"), 2: v("ink-2"), 3: v("ink-3") },
         "on-ink": v("on-ink"),
-        teal: {
-          DEFAULT: v("teal"), deep: v("teal-deep"), soft: v("teal-soft"), chip: v("teal-chip"),
-          logo: v("teal-logo"), line: v("teal-line"), ok: v("teal-ok"), "ok-line": v("teal-ok-line"),
+        accent: {
+          DEFAULT: v("accent"), deep: v("accent-deep"), soft: v("accent-soft"), chip: v("accent-chip"),
+          logo: v("accent-logo"), line: v("accent-line"), ok: v("accent-ok"), "ok-line": v("accent-ok-line"),
         },
         amber: {
           DEFAULT: v("amber"), text: v("amber-text"), soft: v("amber-soft"), chip: v("amber-chip"),
@@ -51,7 +54,7 @@ const config: Config = {
       },
       borderRadius: { card: "16px", inner: "12px", control: "10px" },
       boxShadow: {
-        selected: "0 0 0 3px var(--ring-teal)",
+        selected: "0 0 0 3px var(--ring-accent)",
         slideover: "-12px 0 32px rgba(20,20,15,0.08)",
         paper: "0 1px 3px rgba(20,20,15,0.08), 0 8px 24px rgba(20,20,15,0.06)",
         lift: "0 1px 2px rgba(20,20,15,0.05)",
