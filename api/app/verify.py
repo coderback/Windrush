@@ -40,6 +40,43 @@ def stated(question: str, polarity: bool | None, persona: dict, about_uk: bool) 
     return bool(_SPONSORSHIP.search(question) and _REQUIRES.search(question)) and core.get("require_sponsorship") is polarity
 
 
+# ── An employer they've never worked for ──────────────────────────────────────────────────────
+
+_WORKED_THERE = re.compile(r"\b(?:employ(?:ed|ee|ment)|work(?:ed|ing)?\s+(?:at|for|with|in)|contract(?:or|ed)|intern(?:ed|ship)?)\b", re.I)
+# Someone else working there, or more than this one employer: not what their own work history settles.
+_NOT_JUST_THEM = re.compile(
+    r"\b(?:famil\w*|relatives?|friends?|spouse|partner|know\s+(?:anyone|someone)|anyone|someone|referr\w*|related|"
+    r"group|subsidiar\w*|affiliat\w*|clients?|customers?|parent|sister|competitors?)\b", re.I)
+# More than whether they did: when, what as, why they left.
+_MORE_ABOUT_IT = re.compile(r"\bif (?:so|yes)\b|\bplease\b|\bwhen\b|\bwhich\b|\bwhat\b|\bwhere\b|\bhow\b|\bwhy\b|\bdates?\b|"
+                            r"\bdetails?\b|\breason\b|\bleav\w*|\bleft\b", re.I)
+_SAYS_NOT = re.compile(r"^\W*no\b|\b(?:not|never)\b|n['’]t\b", re.I)
+# A name in the question besides the employer's: another employer it asks about too.
+_CAPITALISED = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][A-Za-z0-9&'’-]*")
+_LEGAL_WORDS = re.compile(r"\b(?:the|inc|ltd|limited|llc|llp|plc|gmbh|corp|corporation|co|company|group|ai|io|com|holdings?)\b")
+
+
+def _core_name(company: str) -> str:
+    """An employer's name as people write it: "Aircall.io, Inc." is "aircall"."""
+    return " ".join(_LEGAL_WORDS.sub(" ", re.sub(r"[^a-z0-9]+", " ", (company or "").lower())).split())
+
+
+def never_worked_there(question: str, answer: str, persona: dict, company: str) -> bool:
+    """Whether a no to "have you worked at <this employer>?" is the profile's own answer, so needs no second reading: the
+    question asks only that, of this employer by name, and nothing the candidate has given us names it. A name anywhere
+    in their profile, a project or a story as much as a job, leaves it to the second reading."""
+    from .doc_check import _flatten
+    name = _core_name(company)
+    asked = " ".join(re.sub(r"[^a-z0-9]+", " ", question.lower()).split())
+    if (not name or not _SAYS_NOT.search(answer or "") or not _WORKED_THERE.search(question)
+            or _NOT_JUST_THEM.search(question) or _MORE_ABOUT_IT.search(question)
+            or not re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", asked)
+            or any(w.lower() not in name.split() and w != "I" for w in _CAPITALISED.findall(question.strip()))):
+        return False
+    theirs = " ".join(re.sub(r"[^a-z0-9]+", " ", "\n".join(_flatten(persona)).lower()).split())
+    return not any(re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", theirs) for word in {name, *name.split()} if len(word) > 2)
+
+
 _NEEDS_VISA = re.compile(r"\b(?:requir\w*|need\w*)\b.{0,40}\b(?:visa|work\s+permit)\b", re.I)
 # More than a plain yes or no, or not about them needing one at all.
 _MORE = re.compile(r"\bif (?:so|yes|no)\b|\bplease (?:provide|give|state|specify|explain|describe|list)\b|\bwhat\b|\bwhich\b|\bwhen\b|"
