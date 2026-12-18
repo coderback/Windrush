@@ -105,13 +105,13 @@ function PasteLink({ focus }: { focus: boolean }) {
     }
   };
 
-  const field = "w-full h-[36px] px-3 border border-border rounded-control bg-surface text-[13.5px] text-ink outline-none focus:border-teal";
+  const field = "w-full h-[36px] px-3 border border-border rounded-control bg-surface text-[13.5px] text-ink outline-none focus:border-accent";
 
   return (
     <div className="flex flex-col gap-1 flex-[0_1_420px] min-w-0 w-full sm:w-auto">
       <form onSubmit={submit} className="flex items-center gap-2 min-w-0">
         <label htmlFor="joblink" className="sr-only">Paste a job link</label>
-        <span className="flex-1 min-w-0 flex items-center gap-2 h-[38px] px-3 border border-border rounded-control bg-subtle text-ink-3 focus-within:border-teal">
+        <span className="flex-1 min-w-0 flex items-center gap-2 h-[38px] px-3 border border-border rounded-control bg-subtle text-ink-3 focus-within:border-accent">
           <Icon name="link" size={16} />
           <input id="joblink" ref={input} type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)}
             placeholder="Paste a job link"
@@ -126,7 +126,7 @@ function PasteLink({ focus }: { focus: boolean }) {
         <p className="m-0 text-[12.5px] text-ink-2">
           Some sites refuse Windrush but open in your browser.{" "}
           <button type="button" onClick={() => { setManual(true); setError(null); }}
-            className="bg-transparent border-0 p-0 text-[12.5px] font-medium text-teal-deep underline underline-offset-2 cursor-pointer">
+            className="bg-transparent border-0 p-0 text-[12.5px] font-medium text-accent-deep underline underline-offset-2 cursor-pointer">
             Paste the ad instead
           </button>
         </p>
@@ -148,7 +148,7 @@ function PasteLink({ focus }: { focus: boolean }) {
           <label className="flex flex-col gap-1 text-[12.5px] font-medium">The ad
             <textarea required rows={6} value={ad.description} onChange={(e) => setAd({ ...ad, description: e.target.value })}
               placeholder="Paste the whole job description"
-              className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13px] leading-[1.5] text-ink outline-none focus:border-teal" />
+              className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13px] leading-[1.5] text-ink outline-none focus:border-accent" />
           </label>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium">The job&apos;s link (optional)
             <input type="url" value={ad.url} onChange={(e) => setAd({ ...ad, url: e.target.value })}
@@ -426,7 +426,7 @@ function FeedPage() {
               <p className="m-0">
                 {hiddenBySponsorship} more {hiddenBySponsorship === 1 ? "role is" : "roles are"} hidden by the sponsorship
                 filter: the ad rules out sponsoring a visa or needs security clearance.{" "}
-                <button type="button" onClick={showSponsored} className="text-teal underline underline-offset-2 hover:text-ink">
+                <button type="button" onClick={showSponsored} className="text-accent underline underline-offset-2 hover:text-ink">
                   Show {hiddenBySponsorship === 1 ? "it" : "them"}
                 </button>
               </p>
@@ -434,7 +434,7 @@ function FeedPage() {
             {dealtWith > 0 && (
               <p className="m-0">
                 {dealtWith} {dealtWith === 1 ? "role you've" : "roles you've"} applied to or discarded {dealtWith === 1 ? "isn't" : "aren't"} shown.{" "}
-                <Link href="/applications" className="text-teal underline underline-offset-2 hover:text-ink">See applications</Link>
+                <Link href="/applications" className="text-accent underline underline-offset-2 hover:text-ink">See applications</Link>
               </p>
             )}
           </div>
@@ -479,7 +479,7 @@ function FeedPage() {
                   Searching Greenhouse, Lever, Ashby and company boards for more roles. New matches slot in as they are found.
                 </span>
                 <span className="block h-1 rounded-full bg-border overflow-hidden" aria-hidden="true">
-                  <span className="indeterminate block w-[40%] h-full bg-teal rounded-full" />
+                  <span className="indeterminate block w-[40%] h-full bg-accent rounded-full" />
                 </span>
               </div>
             )}

@@ -285,7 +285,7 @@ export default function ProfilePage() {
   const setSkills = (skills: SkillCategory[]) => setTop("skills", skills);
 
   const status = {
-    saved: <><Icon name="check" size={14} strokeWidth={2.4} className="text-teal" />All changes saved</>,
+    saved: <><Icon name="check" size={14} strokeWidth={2.4} className="text-accent" />All changes saved</>,
     pending: <>Unsaved changes</>,
     saving: <><Spinner className="w-3 h-3" />Saving…</>,
     error: <span className="text-red flex items-center gap-2">Couldn&apos;t save.
@@ -344,7 +344,7 @@ export default function ProfilePage() {
                 <TextField label="Password for job sites" type={showPassword ? "text" : "password"} value={c.job_password}
                   onChange={(v) => set("core_info", "job_password", v)} autoComplete="new-password" />
                 <button type="button" onClick={() => setShowPassword((s) => !s)} aria-pressed={showPassword}
-                  className="self-start text-[12.5px] text-teal hover:underline underline-offset-2">{showPassword ? "Hide password" : "Show password"}</button>
+                  className="self-start text-[12.5px] text-accent hover:underline underline-offset-2">{showPassword ? "Hide password" : "Show password"}</button>
               </div>
             </div>
             <Callout tone="info">Encrypted at rest. The AI only sees a placeholder; the real password is typed only into the job site&apos;s own login field.</Callout>
@@ -374,7 +374,7 @@ export default function ProfilePage() {
                   <label htmlFor={`group-${i}`} className="sr-only">Group name</label>
                   <input id={`group-${i}`} value={g.category} placeholder="Group, e.g. Backend"
                     onChange={(e) => setSkills(persona.skills.map((x, j) => (j === i ? { ...x, category: e.target.value } : x)))}
-                    className="h-9 px-[10px] border border-transparent hover:border-border rounded-[9px] bg-transparent text-[13.5px] font-semibold text-ink focus:outline-none focus:border-teal" />
+                    className="h-9 px-[10px] border border-transparent hover:border-border rounded-[9px] bg-transparent text-[13.5px] font-semibold text-ink focus:outline-none focus:border-accent" />
                   <button type="button" onClick={() => {
                     const item = g;
                     setSkills(persona.skills.filter((_, j) => j !== i));
@@ -408,7 +408,7 @@ export default function ProfilePage() {
                     </div>
                     <label className="flex items-center gap-2 text-[13.5px]">
                       <input type="checkbox" checked={r.is_current} onChange={(e) => roles.edit(i, { is_current: e.target.checked, end_date: e.target.checked ? "" : r.end_date })}
-                        className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />I work here now
+                        className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />I work here now
                     </label>
                     <AreaField label="Achievements, one per line" rows={4} value={r.achievements.join("\n")}
                       onChange={(v) => roles.edit(i, { achievements: v.split("\n") })} hint="Lead with results: what changed because of you." />
@@ -445,7 +445,7 @@ export default function ProfilePage() {
                     </div>
                     <label className="flex items-center gap-2 text-[13.5px]">
                       <input type="checkbox" checked={e.is_currently_enrolled} onChange={(ev) => edu.edit(i, { is_currently_enrolled: ev.target.checked })}
-                        className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />Still studying here
+                        className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />Still studying here
                     </label>
                   </div>
                 } />
@@ -461,7 +461,7 @@ export default function ProfilePage() {
                 <label className="flex items-center gap-2 text-[13.5px]">
                   <input type="checkbox" checked={!p.not_in_documents} onChange={(e) => projects.edit(i, { not_in_documents: !e.target.checked })}
                     aria-label={`Use ${p.name || "this project"} on CVs and cover letters`}
-                    className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />Use on CVs and cover letters
+                    className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />Use on CVs and cover letters
                 </label>
               );
               return (
@@ -480,13 +480,13 @@ export default function ProfilePage() {
                     <ChipInput label="Technologies" value={p.technologies} onChange={(v) => projects.edit(i, { technologies: v })} placeholder="e.g. Next.js, SQLite" />
                     <label className="flex items-center gap-2 text-[13.5px]">
                       <input type="checkbox" checked={p.is_ongoing} onChange={(e) => projects.edit(i, { is_ongoing: e.target.checked })}
-                        className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />Still working on it
+                        className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />Still working on it
                     </label>
                     {onDocuments}
                     {!p.not_in_documents && (
                       <label className="flex items-center gap-2 text-[13.5px]">
                         <input type="checkbox" checked={!!p.not_in_opening} onChange={(e) => projects.edit(i, { not_in_opening: e.target.checked })}
-                          className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />Don&apos;t open cover letters with this project
+                          className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />Don&apos;t open cover letters with this project
                       </label>
                     )}
                   </div>
@@ -637,10 +637,10 @@ export default function ProfilePage() {
           <Card className="flex-[1_1_320px] px-[18px] py-4 flex flex-col gap-[10px]">
             <span className="flex justify-between items-baseline">
               <span className="text-[14px] font-semibold">Persona strength</span>
-              <span className="font-mono text-[15px] font-semibold text-teal">{strength.pct}%</span>
+              <span className="font-mono text-[15px] font-semibold text-accent">{strength.pct}%</span>
             </span>
             <span className="block h-2 rounded-full bg-track overflow-hidden" aria-hidden="true">
-              <span className="block h-full rounded-full bg-teal" style={{ width: `${strength.pct}%` }} />
+              <span className="block h-full rounded-full bg-accent" style={{ width: `${strength.pct}%` }} />
             </span>
             {strength.todos.length ? (
               <ul className="m-0 p-0 list-none flex flex-col gap-[6px] text-[13px]">
@@ -657,10 +657,10 @@ export default function ProfilePage() {
             <button type="button" onClick={() => go("suggestions")} aria-current={section === "suggestions" ? "true" : undefined}
               className={cx("flex items-center gap-[10px] h-[38px] px-[10px] rounded-[9px] text-[13.5px] text-left mb-1",
                 section === "suggestions" ? "bg-muted text-ink font-semibold" : "text-ink-2 font-medium hover:bg-subtle hover:text-ink")}>
-              <Icon name="sparkle" size={15} className="text-teal" />
+              <Icon name="sparkle" size={15} className="text-accent" />
               <span className="flex-1 truncate">Suggestions</span>
               {!!suggestions.data?.suggestions.length && (
-                <span className="min-w-5 h-5 px-[6px] rounded-full font-mono text-[11px] font-semibold flex items-center justify-center bg-teal-logo text-teal">
+                <span className="min-w-5 h-5 px-[6px] rounded-full font-mono text-[11px] font-semibold flex items-center justify-center bg-accent-logo text-accent">
                   {suggestions.data.suggestions.length}<span className="sr-only"> waiting</span>
                 </span>
               )}
@@ -673,7 +673,7 @@ export default function ProfilePage() {
                     on ? "bg-muted text-ink font-semibold" : "text-ink-2 font-medium hover:bg-subtle hover:text-ink")}>
                   <span className="flex-1 truncate">{s.label}</span>
                   {s.state === "complete" ? (
-                    <span className="text-teal" title="Complete"><Icon name="check" size={13} strokeWidth={2.6} /><span className="sr-only"> complete</span></span>
+                    <span className="text-accent" title="Complete"><Icon name="check" size={13} strokeWidth={2.6} /><span className="sr-only"> complete</span></span>
                   ) : s.state === "attention" ? (
                     <span className="text-[11.5px] font-semibold text-amber-text" title={s.todo}>!<span className="sr-only"> needs attention: {s.todo}</span></span>
                   ) : (
@@ -693,7 +693,7 @@ export default function ProfilePage() {
             )}
             {body}
             <section aria-labelledby="priv" className="flex flex-wrap gap-[14px] items-start px-[18px] py-4 rounded-card bg-surface border border-border">
-              <span className="w-9 h-9 rounded-control bg-teal-soft text-teal flex items-center justify-center shrink-0">
+              <span className="w-9 h-9 rounded-control bg-accent-soft text-accent flex items-center justify-center shrink-0">
                 <Icon name="shield" size={18} />
               </span>
               <span className="flex-[1_1_300px] flex flex-col gap-1">

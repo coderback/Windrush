@@ -91,7 +91,7 @@ function Group({ group, onDone }: { group: DuplicateGroup; onDone: () => Promise
     <fieldset className="m-0 p-0 border-0 flex flex-col gap-2">
       <legend className="text-[12px] font-medium text-ink-3 uppercase tracking-[0.04em] mb-1">{group.why}</legend>
       {group.applications.map((a) => (
-        <label key={a.id} className="flex gap-3 items-start p-3 border border-border rounded-card bg-surface cursor-pointer has-[:checked]:border-teal">
+        <label key={a.id} className="flex gap-3 items-start p-3 border border-border rounded-card bg-surface cursor-pointer has-[:checked]:border-accent">
           <input type="radio" name={`keep-${group.key}`} checked={keep === a.id} onChange={() => setKeep(a.id)} className="mt-1" />
           <span className="flex-1 min-w-0 flex flex-col gap-1">
             <span className="text-[13.5px] font-medium text-ink">{a.job_title}</span>

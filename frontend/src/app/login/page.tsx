@@ -73,7 +73,7 @@ export default function LoginPage() {
 
         <p className="m-0 text-[14px] text-ink-2 text-center">
           New to Windrush?{" "}
-          <Link href="/signup" className="font-medium text-teal hover:text-teal-deep underline-offset-2 hover:underline">Create an account</Link>
+          <Link href="/signup" className="font-medium text-accent hover:text-accent-deep underline-offset-2 hover:underline">Create an account</Link>
         </p>
       </form>
     </AuthLayout>

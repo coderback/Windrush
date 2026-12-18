@@ -73,7 +73,7 @@ function BoardCard({ app, selected, onOpen, onDragStart }: {
     <button type="button" draggable onDragStart={onDragStart} onClick={onOpen}
       aria-label={`${app.job_title} at ${app.company}, ${statusMeta(app.status).label}. Open details`}
       className={cx("flex flex-col gap-2 w-full text-left p-3 rounded-inner bg-surface text-ink border shadow-lift cursor-grab active:cursor-grabbing",
-        selected ? "border-teal" : "border-border hover:border-border-strong")}>
+        selected ? "border-accent" : "border-border hover:border-border-strong")}>
       <span className="flex gap-2 items-center min-w-0">
         <CompanyMark name={app.company} size={22} />
         <span className="text-[12px] text-ink-2 truncate">{app.company}</span>
@@ -207,7 +207,7 @@ export default function ApplicationsPage() {
             {view !== "flow" && <Segmented label="Applied within" value={range} onChange={setRange} items={RANGES} />}
             {view !== "flow" && (
               <>
-                <span className="flex items-center gap-2 h-9 px-3 border border-border rounded-control bg-surface text-ink-3 focus-within:border-teal">
+                <span className="flex items-center gap-2 h-9 px-3 border border-border rounded-control bg-surface text-ink-3 focus-within:border-accent">
                   <Icon name="search" size={15} />
                   <label htmlFor="app-search" className="sr-only">Search applications</label>
                   <input id="app-search" type="search" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -272,7 +272,7 @@ export default function ApplicationsPage() {
                     onDragLeave={() => setDragOver((d) => (d === col ? null : d))}
                     onDrop={(e) => { e.preventDefault(); setDragOver(null); const id = e.dataTransfer.getData("text/plain"); if (id) move(id, col); }}
                     className={cx("min-w-0 flex flex-col gap-2 p-[10px] rounded-[14px] bg-track transition-shadow",
-                      dragOver === col && "shadow-[inset_0_0_0_2px_var(--teal)]")}>
+                      dragOver === col && "shadow-[inset_0_0_0_2px_var(--accent)]")}>
                     <h2 className="m-0 flex flex-col gap-[2px] px-1 pt-1 pb-[6px]">
                       <span className="flex items-center gap-2 text-[13.5px] font-semibold">
                         <span aria-hidden="true" className={cx("w-2 h-2 rounded-[3px]", meta.dot)} />
@@ -363,7 +363,7 @@ export default function ApplicationsPage() {
             <div className="flex flex-col gap-[6px]">
               <label htmlFor="app-status" className={labelClass}>Status</label>
               <select id="app-status" value={open.status} onChange={(e) => move(open.id, e.target.value)}
-                className="h-10 px-[10px] border border-border-strong rounded-control bg-surface text-[14px] text-ink focus:outline-none focus:border-teal">
+                className="h-10 px-[10px] border border-border-strong rounded-control bg-surface text-[14px] text-ink focus:outline-none focus:border-accent">
                 {STATUS_CHOICES.map((s) => <option key={s} value={s}>{statusMeta(s).label}</option>)}
                 {!STATUS_CHOICES.includes(open.status) && <option value={open.status}>{statusMeta(open.status).label}</option>}
               </select>

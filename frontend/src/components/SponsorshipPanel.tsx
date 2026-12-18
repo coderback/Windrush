@@ -65,7 +65,7 @@ export const VERDICT_TONE: Record<SponsorshipVerdict, ChipTone> = {
 };
 
 function Reason({ kind, children }: { kind: "yes" | "no" | "unknown" | "warn"; children: React.ReactNode }) {
-  const icon = kind === "yes" ? <Icon name="check" size={15} strokeWidth={2.4} className="text-teal mt-[2px]" />
+  const icon = kind === "yes" ? <Icon name="check" size={15} strokeWidth={2.4} className="text-accent mt-[2px]" />
     : kind === "no" ? <Icon name="close" size={15} strokeWidth={2.4} className="text-red mt-[2px]" />
     : kind === "warn" ? <Icon name="alert" size={15} strokeWidth={2} className="text-amber-text mt-[2px]" />
     : <span aria-hidden="true" className="w-[15px] h-[15px] mt-[2px] flex items-center justify-center shrink-0"><span className="w-[9px] h-[2px] rounded bg-stone" /></span>;
@@ -79,7 +79,7 @@ export default function SponsorshipPanel({ view, onMark, saving }: {
   const button = (value: string, label: string) => (
     <button type="button" disabled={saving} aria-pressed={view.mark === value}
       onClick={() => onMark(view.mark === value ? null : value)}
-      className={cx(buttonClass("secondary", "xs", "font-normal"), view.mark === value && "border-teal-line bg-teal-soft text-teal-deep font-medium")}>
+      className={cx(buttonClass("secondary", "xs", "font-normal"), view.mark === value && "border-accent-line bg-accent-soft text-accent-deep font-medium")}>
       {view.mark === value && <Icon name="check" size={13} strokeWidth={2.4} />}
       {label}
     </button>

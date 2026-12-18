@@ -37,7 +37,7 @@ export default function ReportReading({ job, onClose }: { job: Job; onClose: () 
       <p role="status" className="basis-full m-0 text-[13px] text-ink-2">
         Reported, with what Windrush read for this job.{" "}
         <button type="button" onClick={onClose}
-          className="bg-transparent border-0 p-0 text-[13px] font-medium text-teal-deep underline underline-offset-2 cursor-pointer">
+          className="bg-transparent border-0 p-0 text-[13px] font-medium text-accent-deep underline underline-offset-2 cursor-pointer">
           Close
         </button>
       </p>
@@ -48,7 +48,7 @@ export default function ReportReading({ job, onClose }: { job: Job; onClose: () 
       <label htmlFor="report-note" className="text-[13.5px] font-medium">What did Windrush get wrong? (optional)</label>
       <textarea id="report-note" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)}
         placeholder="e.g. It's a Machine Learning Engineer job, not “Careers List”, and the ad's text is missing."
-        className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13.5px] leading-[1.5] text-ink outline-none focus:border-teal" />
+        className="w-full px-3 py-2 border border-border rounded-control bg-surface text-[13.5px] leading-[1.5] text-ink outline-none focus:border-accent" />
       {problem && <Callout>{problem}</Callout>}
       <span className="flex flex-wrap gap-2">
         <button type="submit" disabled={state === "sending"} className={buttonClass("primary", "sm")}>

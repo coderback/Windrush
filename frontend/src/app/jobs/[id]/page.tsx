@@ -678,12 +678,12 @@ export default function JobDetailPage() {
               <legend className="text-[13px] font-semibold px-1">CV to attach</legend>
               <label className={cx("flex gap-[10px] items-center text-[13.5px]", !cvDoc && "text-ink-3")}>
                 <input type="radio" name="cv" checked={cvChoice === "tailored" && !!cvDoc} disabled={!cvDoc}
-                  onChange={() => setCvChoice("tailored")} className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />
+                  onChange={() => setCvChoice("tailored")} className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />
                 Tailored CV for {job.company}{!cvDoc && " (not written yet)"}
               </label>
               <label className="flex gap-[10px] items-center text-[13.5px]">
                 <input type="radio" name="cv" checked={cvChoice === "original" || !cvDoc}
-                  onChange={() => setCvChoice("original")} className="w-4 h-4" style={{ accentColor: "var(--teal)" }} />
+                  onChange={() => setCvChoice("original")} className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />
                 Original uploaded CV
               </label>
               {cvChoice === "tailored" && cvDoc && !cvDocId && (
@@ -715,7 +715,7 @@ export default function JobDetailPage() {
   const review = started && step === 4 && (
     <ReviewLayout
       headingLevel={2}
-      tone={ended ? (ended.submitted ? "teal" : "neutral") : browserBlocked ? "amber" : "teal"}
+      tone={ended ? (ended.submitted ? "accent" : "neutral") : browserBlocked ? "amber" : "accent"}
       status={ended ? (ended.submitted ? "Submitted" : "Session ended") : browserBlocked ? "Paused before the final submit" : "The agent is filling the form"}
       title={`${job.title} · ${job.company}`}
       subtitle={ended
@@ -785,12 +785,12 @@ export default function JobDetailPage() {
               </a>
             )}
             <button type="button" onClick={iApplied} disabled={markingApplied || applied} aria-pressed={applied}
-              className={buttonClass("secondary", "top", applied ? "disabled:opacity-100 text-teal-deep" : undefined)}>
+              className={buttonClass("secondary", "top", applied ? "disabled:opacity-100 text-accent-deep" : undefined)}>
               {markingApplied ? <Spinner /> : applied ? <Icon name="check" size={14} strokeWidth={2.4} /> : null}
               {applied ? "Applied" : "I applied"}
             </button>
             <button type="button" onClick={save} disabled={saving || saved} aria-pressed={saved}
-              className={buttonClass("secondary", "top", saved ? "disabled:opacity-100 text-teal-deep" : undefined)}>
+              className={buttonClass("secondary", "top", saved ? "disabled:opacity-100 text-accent-deep" : undefined)}>
               {saving ? <Spinner /> : saved ? <Icon name="check" size={14} strokeWidth={2.4} /> : <Icon name="bookmark" size={14} />}
               {saved ? "Saved" : "Save"}
             </button>
@@ -860,7 +860,7 @@ export default function JobDetailPage() {
                 <div className="grid gap-[10px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))" }}>
                   <div className="px-[14px] py-3 rounded-inner bg-subtle border border-divider flex flex-col gap-1">
                     <span className="text-[12px] text-ink-3">Visa sponsor licence</span>
-                    <span className={cx("text-[14px] font-semibold", (sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) && "text-teal")}>
+                    <span className={cx("text-[14px] font-semibold", (sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) && "text-accent")}>
                       {(sponsorship.view?.licensed_sponsor ?? job.licensed_sponsor) ? "Yes, Skilled Worker" : "Not on the register"}
                     </span>
                   </div>

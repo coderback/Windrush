@@ -18,7 +18,7 @@ export interface DocReport {
 function Pill({ tone, children }: { tone: "ok" | "warn" | "neutral"; children: React.ReactNode }) {
   return (
     <span className={cx("inline-flex items-center gap-[6px] h-7 px-[10px] rounded-full text-[12.5px] font-medium whitespace-nowrap",
-      tone === "ok" ? "bg-teal-chip text-teal-deep" : tone === "warn" ? "bg-amber-soft text-amber-text" : "bg-muted text-ink-2")}>
+      tone === "ok" ? "bg-accent-chip text-accent-deep" : tone === "warn" ? "bg-amber-soft text-amber-text" : "bg-muted text-ink-2")}>
       {tone === "ok" ? <Icon name="check" size={12} strokeWidth={2.6} /> : tone === "warn" ? <Icon name="alert" size={12} strokeWidth={2.2} /> : null}
       {children}
     </span>
@@ -143,7 +143,7 @@ export default function DocChecks({ kind, doc, job, templateId = "classic", revi
               <ul className="m-0 p-0 list-none flex flex-col gap-2">
                 {reviewed.map((issue) => (
                   <li key={issue} className="flex gap-2 text-[13px] leading-[1.45] text-ink-2">
-                    <Icon name="check" size={14} strokeWidth={2.4} className="text-teal mt-[2px]" />
+                    <Icon name="check" size={14} strokeWidth={2.4} className="text-accent mt-[2px]" />
                     <span>{issue}</span>
                   </li>
                 ))}
@@ -173,7 +173,7 @@ export default function DocChecks({ kind, doc, job, templateId = "classic", revi
                 {report.ats.checks.map((c) => (
                   <li key={c.check} className="flex gap-2 text-[13px] leading-[1.45]">
                     <Icon name={c.ok ? "check" : "alert"} size={14} strokeWidth={c.ok ? 2.4 : 2}
-                      className={cx("mt-[2px]", c.ok ? "text-teal" : "text-amber-text")} />
+                      className={cx("mt-[2px]", c.ok ? "text-accent" : "text-amber-text")} />
                     <span>{c.check}<span className="text-ink-3"> · {c.detail}</span></span>
                   </li>
                 ))}
