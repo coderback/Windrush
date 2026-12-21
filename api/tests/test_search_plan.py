@@ -94,9 +94,9 @@ def test_a_failed_suggestion_is_tried_again_and_off_means_no_call(user, monkeypa
     assert discovery.collection_plan()[0] == ["ML Engineer"]
 
 
-def test_a_collection_searches_seventeen_titles_targets_first(user, monkeypatch):
+def test_a_collection_searches_nineteen_titles_targets_first(user, monkeypatch):
     monkeypatch.setenv("RELATED_TITLES", "1")
-    targets = [f"Target Role {n} Engineer" for n in range(14)]
+    targets = [f"Target Role {n} Engineer" for n in range(16)]
     related = ["Backend Developer", "Python Developer", "API Developer", "Platform Engineer"]
     tracker.update_user_persona(user, _persona(targets, ["Python"]))
 
@@ -105,7 +105,7 @@ def test_a_collection_searches_seventeen_titles_targets_first(user, monkeypatch)
     monkeypatch.setattr(agent, "_llm_json", model)
 
     assert asyncio.run(search_plan.refresh_related()) == 1
-    assert discovery.collection_plan()[0] == targets + related[:3]     # the 18th is left out
+    assert discovery.collection_plan()[0] == targets + related[:3]     # the 20th is left out
 
 
 @pytest.mark.parametrize("title", ["Graduate Java Engineer", "Java Developer"])
