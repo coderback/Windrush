@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS job_marks (
 """
 JOB_MARKS = ("offered", "not_offered")
 
+# Why the user wants a job, in their own words, for its cover letter (see agent's generate_cover_letter).
+_CREATE_LETTER_REASONS_TABLE = """
+CREATE TABLE IF NOT EXISTS letter_reasons (
+    user_id    TEXT NOT NULL,
+    job_id     TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, job_id)
+);
+"""
+LETTER_REASON_CHARS = 500
+
 # The answer bank: the user's own answers to application-form questions, reused on later forms (see
 # answers.py). question_key is the question as answers.question_key() normalises it, for exact matches;
 # company is set when the answer is about one employer, so only that employer's forms reuse it.
@@ -174,6 +186,7 @@ def init_db(db_path: str = "") -> None:
         con.execute("CREATE INDEX IF NOT EXISTS idx_answer_bank_user ON answer_bank(user_id)")
         con.execute(_CREATE_AUTOPILOT_SETTINGS_TABLE)
         con.execute(_CREATE_AUTOPILOT_RUNS_TABLE)
+        con.execute(_CREATE_LETTER_REASONS_TABLE)
         _gmail_tables(con)
         _suggestion_tables(con)
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_job ON autopilot_runs(user_id, job_id)")
@@ -961,6 +974,27 @@ def set_job_mark(user_id: str, job_id: str, sponsorship: str | None) -> None:
     con.close()
 
 
+def set_letter_reason(user_id: str, job_id: str, reason: str) -> str:
+    """Keep why the user wants this job, or clear it (""). Returns what was kept."""
+    reason = " ".join((reason or "").split())[:LETTER_REASON_CHARS]
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        if reason:
+            con.execute("INSERT OR REPLACE INTO letter_reasons (user_id, job_id, reason, updated_at) VALUES (?, ?, ?, ?)",
+                        (user_id, job_id, reason, _now()))
+        else:
+            con.execute("DELETE FROM letter_reasons WHERE user_id = ? AND job_id = ?", (user_id, job_id))
+    con.close()
+    return reason
+
+
+def letter_reason(user_id: str, job_id: str) -> str:
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute("SELECT reason FROM letter_reasons WHERE user_id = ? AND job_id = ?", (user_id, job_id)).fetchone()
+    con.close()
+    return row[0] if row else ""
+
+
 def get_job_marks(user_id: str) -> dict[str, str]:
     """{job id: 'offered' | 'not_offered'} for the jobs the user has marked."""
     con = sqlite3.connect(_DB_PATH)
@@ -1102,7 +1136,12 @@ def _autopilot_run(row: sqlite3.Row) -> dict:
     run["reasons"] = json.loads(run["reasons"] or "[]")
     run["questions"] = json.loads(run["questions"] or "[]")
     run["receipt"] = json.loads(run.get("receipt") or "[]")
-    run.pop("documents", None)   # the documents' content: autopilot_documents reads it
+    # The documents' content stays out (autopilot_documents reads it), but for what the ad requires and the profile
+    # doesn't show, which is for the user to see.
+    try:
+        run["gaps"] = json.loads(run.pop("documents", None) or "{}").get("gaps") or []
+    except (ValueError, AttributeError):
+        run["gaps"] = []
     return run
 
 

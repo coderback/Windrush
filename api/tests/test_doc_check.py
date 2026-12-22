@@ -274,23 +274,83 @@ def test_the_letter_opens_on_the_best_project_the_candidate_allows_there(replies
     replies.queue = [json.dumps({"paragraphs": ["Pantry Planner was hard.", "Windrush used FastAPI."]})]
     letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": _with_barred_project()}))["letter"]
     assert letter["paragraphs"][0] == "Pantry Planner was hard."
-    assert "PROJECT FOR THE HOOK: Pantry Planner" in replies.prompts[0]
-    assert "PROJECTS FOR THE EVIDENCE, in priority order: Windrush: Career Advisor" in replies.prompts[0]
+    assert "is clearly closer): Pantry Planner" in replies.prompts[0]
+    assert "OTHER PROJECTS CLOSE TO THE AD, for the second proof: Windrush: Career Advisor" in replies.prompts[0]
     assert "Do NOT name Windrush in the first paragraph." in replies.prompts[0]
     assert len(replies.prompts) == 1                         # naming it as evidence isn't an issue, so no revision
 
 
-def test_the_letter_gives_a_gap_only_for_an_essential_requirement(replies):
-    # A gap paragraph in every letter spent a quarter of it on a weakness; it's now evidence unless the ad requires
-    # something the candidate doesn't have.
-    replies.queue = [json.dumps({"paragraphs": ["Pantry Planner was hard.", "Two projects."]})]
-    asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
-    prompt = replies.prompts[0]
-    assert "normally a third piece of evidence" in prompt
-    assert "ONLY when the ad states a requirement as essential" in prompt
-    assert "Never write a gap about something the ad calls a plus" in prompt
-    assert "HONEST GAP ~90 words" not in prompt
-    assert "nice-to-have" in agent._LETTER_RUBRIC and "HONEST GAP:" not in agent._LETTER_RUBRIC
+def test_a_gap_is_told_to_the_candidate_not_the_employer(replies):
+    replies.queue = [json.dumps({"paragraphs": ["I use FastAPI at work.", "I haven't used Kubernetes yet."],
+                                 "gaps": ["Kubernetes", "FastAPI", "", 7]}),
+                     json.dumps({"paragraphs": ["I use FastAPI at work.", "I deploy with Docker."]})]
+    result = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
+    assert result["gaps"] == ["Kubernetes"]                       # FastAPI is in the profile: the model missed it
+    assert "Kubernetes" not in json.dumps(result["letter"]["paragraphs"])
+    assert "say nothing in the letter about what the candidate hasn't done" in replies.prompts[0]
+    assert "points out something you lack" in replies.prompts[1]
+
+
+@pytest.mark.parametrize("text, found", [
+    ("I haven't used dbt yet.", ["I haven't"]),
+    ("I haven\u2019t worked with Elixir.", ["I haven\u2019t"]),
+    ("I'd be new to Go, and I have no experience of Rust.", ["I'd be new to", "no experience"]),
+    ("I tested it on matches it hadn't seen, and the scores haven't moved.", []),
+    ("I've built APIs in Python and I'd learn Ruby on the job.", []),
+])
+def test_talk_of_what_the_candidate_lacks_is_found(text, found):
+    assert [f["value"] for f in doc_check.check_gap_talk({"paragraphs": [text]})] == found
+
+
+def test_the_letter_is_built_on_the_candidates_own_reason(replies):
+    reason = "I went to your  talk on 640 ferry routes"
+    replies.queue = [json.dumps({"paragraphs": ["I went to your talk on 640 ferry routes.", "I use FastAPI."]})]
+    letter = asyncio.run(agent.execute_tool("generate_cover_letter",
+                                            {"job": AD, "persona": GRADUATE, "reason": reason}))["letter"]
+    assert "WANTING THIS JOB: I went to your talk on 640 ferry routes" in replies.prompts[0]
+    assert "their OWN REASON" in replies.prompts[0]
+    assert not any(opening in replies.prompts[0] for opening in agent._LETTER_OPENINGS.values())
+    # The number is theirs, so no check asks for it to come out, here or on the page.
+    assert len(replies.prompts) == 1 and doc_check.check_facts("cover_letter", letter, GRADUATE, AD) == []
+
+
+@pytest.mark.parametrize("text, found", [
+    ("The hardest part wasn't training the model.", ["The hardest part"]),
+    ("The most difficult challenge was timing.", ["The most difficult challenge"]),
+    ("Two projects demonstrate the care I'd bring.", ["Two projects demonstrate", "care I'd bring"]),
+    ("Both projects show the same discipline.", ["Both projects show", "same discipline"]),
+    ("That\u2019s the approach I\u2019d bring to your team.", ["approach I\u2019d bring"]),
+    ("That is what draws me to Northwind.", ["draws me to"]),
+    ("I'd like to do that same work at Northwind.", ["do that same work"]),
+    ("I worked hard on part of the API, and two projects use it at the same time.", []),
+    ("The same approach failed twice, so I went with Ridge.", ["same approach"]),
+    ("I looked into it, and none of the features matched.", []),
+])
+def test_stock_phrases_in_a_letter_are_found(text, found):
+    assert [f["value"] for f in doc_check.check_stock({"paragraphs": [text]})] == found
+
+
+def test_a_letter_with_a_stock_phrase_is_revised(replies):
+    replies.queue = [json.dumps({"paragraphs": ["The hardest part of Pantry Planner was timing.", "I use FastAPI."]}),
+                     json.dumps({"paragraphs": ["Pantry Planner kept timing out, so I cached it.", "I use FastAPI."]})]
+    letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))["letter"]
+    assert letter["paragraphs"][0] == "Pantry Planner kept timing out, so I cached it."
+    assert "is a stock phrase" in replies.prompts[1]
+
+
+def test_a_critique_that_brings_a_stock_phrase_in_is_dropped():
+    before = {"paragraphs": ["I cached the results, so the page loads in time."]}
+    after = {"paragraphs": ["I cached the results. The hardest part was timing."]}
+    assert agent._critique_holds("cover_letter", before, before, GRADUATE, AD)
+    assert not agent._critique_holds("cover_letter", before, after, GRADUATE, AD)
+
+
+def test_letters_open_in_different_ways_but_a_job_keeps_its_own():
+    jobs = [{"title": "Graduate Developer", "company": f"Company {n}"} for n in range(40)]
+    openings = [agent._letter_opening(j) for j in jobs]
+    assert set(openings) == set(agent._LETTER_OPENINGS)
+    assert openings == [agent._letter_opening(j) for j in jobs]
+    assert len({(agent._letter_opening(j), agent._letter_close(j)) for j in jobs}) == 9     # any opening, any close
 
 
 def test_a_letter_opening_on_a_barred_project_is_revised(replies):

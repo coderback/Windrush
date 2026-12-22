@@ -226,6 +226,8 @@ def check_facts(doc_type: str, doc: dict, persona: dict, job: dict, extra_source
     """Claims the candidate's data doesn't support. Each finding names the field and the text.
     `extra_source` is other material the document may quote, such as research on the company."""
     source = persona_text(persona)
+    if doc_type == "cover_letter":
+        source += f"\n{doc.get('reason') or ''}"     # why they want this job, in the candidate's own words
     source_numbers = [v for _, v in numbers_in(source)]
     # A letter may also quote the ad (its team size, its founding year…); a CV shouldn't need to.
     if doc_type == "cover_letter":
@@ -395,6 +397,37 @@ def check_style(doc_type: str, doc: dict) -> list[dict]:
             out.append({"kind": "word", "field": field, "label": label, "value": m.group(0),
                         "message": f"“{m.group(0)}” reads as machine-written"})
     return out
+
+
+# Phrases that turned up in letter after letter, so that they all read alike.
+_HARD = r"(?:hard|tough|trick|difficult|challeng)(?:er|est|ier|iest|y|ing)?"
+_STOCK_RE = re.compile(
+    rf"\b(?:the|my)\s+(?:most\s+)?{_HARD}\s+(?:part|bit|thing|problem|challenge|step|question)\b|"
+    r"\b(?:two|both)(?: of these)? projects (?:demonstrate|show|reflect|taught)\w*|"
+    r"\bsame (?:habit|discipline|instinct|approach|rigou?r|care|mindset)\b|"
+    r"\b(?:habit|discipline|instinct|approach|rigou?r|care|mindset|checks)\s+I(?:['’]d| would| want to)\s+bring\b|"
+    r"\b(?:do|doing) (?:that|the) same (?:kind of )?work\b|\bmade me want to\b|\bthe closest (?:thing|work|project)\b|\bwelcome (?:a|the) (?:conversation|opportunity)\b|\bdraws me to\b|\bdrawn to\b", re.I)
+
+
+# A lack said out loud. Careers services advise against it, and a letter gives no chance to follow it up.
+_GAP_TALK_RE = re.compile(
+    r"\bI (?:haven['’]t|have not|have never|don['’]t have|do not have|lack)\b|\bI['’]ve (?:never|not)\b|"
+    r"\bI(?:['’]m| am|['’]d be| would be) new to\b|\balthough I (?:lack|have no)\b|"
+    r"\bno (?:direct |prior |previous |professional )?experience\b", re.I)
+
+
+def check_gap_talk(letter: dict) -> list[dict]:
+    """Where a cover letter tells the employer what the candidate lacks."""
+    return [{"kind": "gap", "field": field, "label": label, "value": m.group(0),
+             "message": f"“{m.group(0)}” points out something you lack"}
+            for field, label, text in _letter_fields(letter) for m in _GAP_TALK_RE.finditer(text)]
+
+
+def check_stock(letter: dict) -> list[dict]:
+    """Stock phrases in a cover letter. Letters only: "the hardest part" is a fair answer to a form that asks for it."""
+    return [{"kind": "stock", "field": field, "label": label, "value": m.group(0),
+             "message": f"“{m.group(0)}” is a stock phrase"}
+            for field, label, text in _letter_fields(letter) for m in _STOCK_RE.finditer(text)]
 
 
 # ── ATS read-back ─────────────────────────────────────────────────────────────────────────────

@@ -320,6 +320,16 @@ def _letter_contact_lines(contact: dict) -> list[dict]:
     return lines
 
 
+def letter_subject(title: str, location: str = "") -> str:
+    """The letter's subject line: the job's title without the town or work setting a board adds to its end
+    ("Graduate Researcher  - London" -> "Application for Graduate Researcher")."""
+    title = " ".join((title or "").split())
+    town = _letter_town(location)
+    ends = "|".join([*([re.escape(town)] if town else []), "london", "uk", "united kingdom", "remote", "hybrid"])
+    title = re.sub(rf"(?:\s*(?:[-–—|,]\s*|\()(?:{ends})\)?)+$", "", title, flags=re.I).strip(" -–—|,")
+    return f"Application for {title}" if title else ""
+
+
 def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
     """Render-ready letter data. `fit` is a step from _LETTER_FIT_STEPS: layout classes only."""
     letter = letter or {}
@@ -346,6 +356,7 @@ def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
         "recipient_lines": _letter_recipient_lines(company, company_location),
         # A heading in the letter, so no trailing comma ("Dear Hiring Manager").
         "salutation": (letter.get("salutation") or "Dear Hiring Manager").strip().rstrip(","),
+        "subject": (letter.get("subject") or "").strip(),
         "paragraphs": paragraphs,
         "signoff": (letter.get("signoff") or "Kind Regards,").strip(),
     }
@@ -454,7 +465,7 @@ def _fallback_pdf(doc_type: str, doc: dict) -> str:
         # fpdf2 prints the name as the heading; who it's to opens the text, as in the letter's left column.
         head = ([data["headline"]] if data["headline"] else []) + [c["text"] for c in data["contact_lines"]]
         body = ["\n".join(data["recipient_lines"])] if data["recipient_lines"] else []
-        body += [data["salutation"], *data["paragraphs"], data["signoff"], data["candidate_name"] + "."]
+        body += [data["salutation"], *([data["subject"]] if data["subject"] else []), *data["paragraphs"], data["signoff"], data["candidate_name"] + "."]
         text = "\n".join(head) + "\n\n" + "\n\n".join(body)
         return pdf_generator.generate_pdf("cover_letter", text, {"name": data["candidate_name"]})
     data = build_cv_template_data(doc)

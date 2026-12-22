@@ -281,6 +281,7 @@ test("a job whose ad can't be read isn't scored, and the reading can be reported
   let reported: { job: { title: string; url: string }; note: string } | null = null;
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/77/letter-reason": { reason: "" },
     "GET /api/jobs/77/sponsorship": { sponsorship: "not_stated", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "no_text", message: "Windrush couldn't read this ad's text, so it can't judge the fit." },
                                       { type: "done" }] },
@@ -476,6 +477,7 @@ test("the job workspace tailors a CV and checks it against the persona", async (
   const checked: unknown[] = [];
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: ["Kubernetes"], reasoning: "Strong backend overlap." }] }] },
@@ -618,6 +620,7 @@ test("an answer given in the live review is put on the form by the agent", async
   const saved: unknown[] = [];
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
@@ -672,6 +675,46 @@ test("an answer given in the live review is put on the form by the agent", async
   }, blank);
   await expect(panel).toContainText("Your answer in this review");
   await expect(panel.getByRole("button", { name: /Fill it in on the form/ })).toHaveCount(0);
+  api.expectAllMocked();
+});
+
+test("your reason for wanting a job is kept and used in its letter, and gaps are shown to you only", async ({ page }) => {
+  await signIn(page);
+  const job = { ...JOBS[0], description: "Python and Kafka services." };
+  await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
+  const cv = { name: "Sam Okafor", contact: {}, summary: "Graduate.", skills: [], experience: [], education: [],
+               projects: [], certifications: [] };
+  const letter = { candidate_name: "Sam Okafor", salutation: "Dear Hiring Manager", subject: "Application for Engineer",
+                   paragraphs: ["I build services."], signoff: "Kind Regards," };
+  const kept: unknown[] = [];
+  const asked: { reason?: string }[] = [];
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "I saw your talk" },
+    "PUT /api/jobs/1/letter-reason": (request) => { kept.push(request.postDataJSON()); return request.postDataJSON(); },
+    "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
+      matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
+    "POST /api/jobs/tailored-cv": { sse: [{ type: "tailored_cv", cv }] },
+    "POST /api/jobs/cover-letter": (request) => {
+      asked.push(request.postDataJSON());
+      return { sse: [{ type: "cover_letter", letter, gaps: ["Kafka"] }] };
+    },
+    "POST /api/documents/preview": { html: "<html><body>Doc</body></html>" },
+    "POST /api/documents/check": { keywords: { matched: [], missing_have: [], gaps: [], in_ad: 0, score: null }, facts: [], style: [], ats: null },
+  });
+  await page.goto("/jobs/1");
+  await page.getByRole("button", { name: "Continue to tailored CV" }).click();
+  const box = page.getByLabel("Why do you want this job?");
+  await expect(box).toHaveValue("I saw your talk");
+  await box.fill("I use your app every week");
+  await page.getByRole("button", { name: /write the cover letter/ }).click();
+
+  await expect(page.getByLabel("Subject line")).toHaveValue("Application for Engineer");
+  await expect(page.getByText(/The ad requires Kafka, which your persona doesn't show/)).toBeVisible();
+  expect(kept).toEqual([{ reason: "I use your app every week" }]);
+  expect(asked[0].reason).toBe("I use your app every week");
+  await expect(box).toHaveValue("I use your app every week");
   api.expectAllMocked();
 });
 
@@ -1187,6 +1230,7 @@ test("a job page never shows the old placeholder score", async ({ page }) => {
   await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
@@ -1208,6 +1252,7 @@ test("coming back from a job's posting asks whether you applied, and yes tracks 
   let opened = 0;
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: ["Go"], reasoning: "Strong backend overlap." }] }] },

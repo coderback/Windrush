@@ -163,6 +163,7 @@ class World:
         self.decided: dict[str, bool] = {}
         self.cv_paths: list[str] = []
         self.written: list[str] = []     # the documents written, as "cv" / "letter"
+        self.reasons: list[str] = []     # the reason each letter was written with
         self.asks_for_codes: dict[str, bool] = {}   # company → whether the run could wait for an emailed code
         self.previews: dict[str, form_preview.Preview] = {}    # company → its form as its tracker gives it
         self.previewed: list[str] = []
@@ -186,8 +187,9 @@ def world(db, ollama, monkeypatch):
             return {"cv": {"summary": f"Engineer, draft {len(w.written)}"}, "template_id": "classic"}
         if name == "generate_cover_letter":
             w.written.append("letter")
+            w.reasons.append(tool_input["reason"])
             return {"letter": {"salutation": "Dear Hiring Manager,", "paragraphs": ["I'd like to join."],
-                               "signoff": "Yours faithfully,", "candidate_name": "Ada Lovelace"}, "research": ""}
+                               "signoff": "Yours faithfully,", "candidate_name": "Ada Lovelace"}, "research": "", "gaps": ["Kafka"]}
         raise AssertionError(name)
 
     async def render_pdf(doc_type, doc, template_id=None):
@@ -546,6 +548,26 @@ def test_the_code_endpoint_hands_a_typed_code_to_the_waiting_form(ada, world, cl
     assert gone.status_code == 409 and "isn't waiting" in gone.json()["detail"]
     tracker.update_autopilot_run(run_id, user_id=ada, outcome="needs_you")
     assert client.post(f"/autopilot/runs/{run_id}/code", json={"code": "AB12CD34"}).status_code == 409
+
+
+def test_the_letter_uses_the_reason_kept_for_the_job_and_gaps_are_shown_to_the_user(ada, world, client_for):
+    client = client_for(ada)
+    asyncio.run(autopilot.run(ada))
+    run = _runs(ada)["alpha"]
+    assert run["gaps"] == ["Kafka"] and "documents" not in run and set(world.reasons) == {""}
+
+    url = f"/jobs/{run['job_id']}/letter-reason"
+    assert client.get(url).json() == {"reason": ""}
+    assert client.put(url, json={"reason": "  I use\nalpha every day "}).json() == {"reason": "I use alpha every day"}
+    asyncio.run(autopilot.run(ada, run["job_id"]))
+    assert world.reasons[-1] == "I use alpha every day"
+    assert client.put(url, json={"reason": ""}).json() == {"reason": ""} == client.get(url).json()
+    assert len(client.put(url, json={"reason": "x" * 900}).json()["reason"]) == tracker.LETTER_REASON_CHARS
+
+
+def test_a_letter_reason_is_only_its_own_users(ada, client_for, make_user):
+    client_for(ada).put("/jobs/j1/letter-reason", json={"reason": "Mine"})
+    assert tracker.letter_reason(make_user("bob@example.com"), "j1") == "" and tracker.letter_reason(ada, "j1") == "Mine"
 
 
 def test_a_handover_pack_needs_the_runs_documents(ada, world, client_for):
