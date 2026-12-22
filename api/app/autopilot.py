@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from . import (agent, answers, browser_agent, doc_check, doc_render, form_preview, jobs_db, pdf_generator, semantic,
+from . import (agent, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, semantic,
                standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
@@ -372,7 +372,8 @@ async def _feed(user_id: str, persona: dict, rows: list[dict], again: set[str]) 
         jobs_db.get_jobs, location=_distinct(prefs.get("preferred_locations")), persona_vector=vector,
         limit=_FEED_DEPTH, exclude=tracked, sponsorship="possible" if needs_sponsorship else "any",
         marks=tracker.get_job_marks(user_id), career_stage=agent.career_stage(persona),
-        needs_sponsorship=needs_sponsorship)
+        needs_sponsorship=needs_sponsorship,
+        graduation=eligibility.graduation(persona))
     key = profile_key(persona)
     old_skips = {r["job_id"] for r in rows if r["outcome"] == "skipped" and r.get("profile_key") != key}
     dealt_with = {r["job_id"] for r in rows} - old_skips | again

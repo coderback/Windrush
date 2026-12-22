@@ -8,6 +8,10 @@ import type { Job } from "@/lib/types";
 /** The chips under a job: sponsorship and clearance first, then level, experience and degree. */
 export function jobChips(job: Job): Badge[] {
   const chips = sponsorshipBadges(job).slice(0, 3);
+  if (job.open_to_you === false) {
+    chips.unshift({ label: job.students_only ? "Current students only" : "Other graduation years only", tone: "danger",
+                    title: job.study_evidence ? `From the ad: "${job.study_evidence}"` : undefined });
+  }
   const level = levelLabel(job.level);
   if (level) chips.push({ label: level, tone: "neutral" });
   if (job.years_min != null) {

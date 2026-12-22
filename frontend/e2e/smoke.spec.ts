@@ -172,6 +172,29 @@ test("the feed says how many match, what the filters hide and when it was refres
   api.expectAllMocked();
 });
 
+test("roles for students or other graduation years are hidden until asked for, then say why", async ({ page }) => {
+  await signIn(page);
+  const closed = { ...JOBS[0], id: "closed", job_id: "closed", title: "Data Intern", open_to_you: false, students_only: 1,
+                   study_evidence: "You must be a penultimate-year student" };
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs": (request) => {
+      const all = new URL(request.url()).searchParams.get("all_graduation_years") === "true";
+      return { jobs: all ? [closed, ...JOBS] : JOBS, has_more: false, discovering: false, sponsorship: "any",
+               total: all ? 3 : 2, hidden: { sponsorship: 0, dealt_with: 0, graduation: all ? 0 : 1 }, collection: null };
+    },
+  });
+  await page.goto("/jobs");
+  await expect(page.getByText(/1 role is hidden because the ad is only for current\s+students/)).toBeVisible();
+  await expect(page.getByText("Current students only")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Show this role" }).click();
+  await expect(page.getByText("Current students only")).toBeVisible();
+  await expect(page.getByTitle(/You must be a penultimate-year student/)).toBeVisible();
+  await expect(page.getByText(/hidden because the ad is only/)).toHaveCount(0);
+  api.expectAllMocked();
+});
+
 test("an expired session sends you back to the login page", async ({ page }) => {
   const expired = { status: 401, json: { detail: "Could not validate credentials" } };
   const api = await mockApi(page, {

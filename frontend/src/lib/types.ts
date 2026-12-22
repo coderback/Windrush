@@ -30,6 +30,9 @@ export interface Job {
   sponsorship_mark?: string;       // the user's own call, which wins
   years_min?: number | null;       // minimum years of experience the ad asks for (LLM-read)
   degree?: string;                 // "required" | "preferred" | "not_mentioned" | ""
+  students_only?: number | null;   // 1 when only current students may apply (LLM-read)
+  study_evidence?: string;         // the ad's words that limit who may apply by when they study or graduate
+  open_to_you?: boolean;           // false when those limits leave this user out
 }
 
 export interface StatusStep {
@@ -585,6 +588,6 @@ export interface FeedCollection {
 /** What GET /jobs adds on page 1: how many match, what the filters hide, and when the feed was refreshed. */
 export interface FeedSummary {
   total: number;
-  hidden: { sponsorship: number; dealt_with: number };
+  hidden: { sponsorship: number; dealt_with: number; graduation?: number };
   collection: FeedCollection | null;
 }

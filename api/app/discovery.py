@@ -36,7 +36,7 @@ _WEB_SEARCH_EVERY_S = 24 * 3600
 _COLLECT_EVERY_S = float(os.environ.get("JOB_COLLECT_HOURS", "6") or 0) * 3600
 _COLLECT_TICK_S = 10 * 60
 _COLLECT_FIRST_DELAY_S = 2 * 60   # let the app settle after a restart
-_MAX_COLLECT_TITLES = 19        # each title is one aggregator call per location
+_MAX_COLLECT_TITLES = 21        # each title is one aggregator call per location
 _MAX_COLLECT_LOCATIONS = 4        # each location is one aggregator call per title
 # A job no source has listed for this long has closed (or nothing searches for it any more). A
 # collection re-lists open jobs every few hours; sources that sample (web search, the aggregator) can

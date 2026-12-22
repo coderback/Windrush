@@ -10,6 +10,8 @@ export interface FeedFilterState {
   level: string;
   noDegree: boolean;
   noClearance: boolean;
+  /** Also show ads open only to current students or to other graduation years. */
+  allGraduationYears: boolean;
 }
 
 function Check({ label, checked, onChange, title }: { label: string; checked: boolean; onChange: (v: boolean) => void; title?: string }) {
@@ -85,6 +87,8 @@ export default function FeedFilters({ value, onChange, onClear, className }: {
           title="Hides jobs whose ad requires a degree; ads that only prefer one, or don't say, are kept." />
         <Check label="No security clearance" checked={value.noClearance} onChange={(on) => onChange({ noClearance: on })}
           title="Hides jobs that ask for security clearance or vetting." />
+        <Check label="Open to my graduation year" checked={!value.allGraduationYears} onChange={(on) => onChange({ allGraduationYears: !on })}
+          title="Hides jobs only for current students, or for people who graduated at another time than you." />
       </Group>
     </aside>
   );
