@@ -268,6 +268,18 @@ def test_page_one_says_how_many_match_and_what_is_hidden(sponsored_user, ollama)
     assert "total" not in _call("get", "/jobs", params={"page": 2}).json()
 
 
+def test_a_job_that_may_be_applied_to_already_is_shown_and_says_so(sponsored_user, ollama):
+    jobs_db.add_jobs([make_job(1, "Data Engineer", "Open Co", "London, UK", "pipelines"),
+                      make_job(2, "Data Engineer", "Close Co", "London, UK", "pipelines"),
+                      make_job(3, "Data Engineer", "Passed Co", "London, UK", "pipelines")])
+    for company, status in (("Close Co", "Applied"), ("Passed Co", "Discarded")):
+        tracker.add_application(sponsored_user, {"job_id": company, "title": "Junior Data Engineer", "company": company},
+                                {}, "", {}, status=status, at="2026-12-13")
+    jobs = {j["company"]: j["maybe_applied"] for j in _call("get", "/jobs").json()["jobs"]}
+    assert jobs["Open Co"] is None and jobs["Passed Co"] is None        # discarding one isn't applying to it
+    assert (jobs["Close Co"]["title"], jobs["Close Co"]["status"]) == ("Junior Data Engineer", "Applied")
+
+
 def test_the_feed_leaves_out_ads_for_other_graduation_years_until_asked(sponsored_user, ollama):
     jobs_db.add_jobs([make_job(1, "Data Engineer", "Open Co", "London, UK", "pipelines"),
                       make_job(2, "Data Intern", "Student Co", "London, UK", "pipelines")])

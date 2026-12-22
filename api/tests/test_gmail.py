@@ -365,6 +365,74 @@ def test_an_email_about_an_untracked_application_can_be_added(inbox, user, clien
     assert other.post(f"/gmail/events/{event['id']}/track", json={"company": "Globex", "role": "x"}).status_code == 404
 
 
+def _targets(user, *titles):
+    persona = tracker.get_user_persona(user) or {}
+    persona.setdefault("preferences", {})["target_titles"] = list(titles)
+    tracker.update_user_persona(user, persona)
+
+
+def _received(company, role, confidence="high"):
+    return {**_reading("received", None, confidence, company=company), "role": role}
+
+
+def test_a_clear_confirmation_records_the_application_by_itself(inbox, user, client):
+    apps, mail = inbox
+    _targets(user, "Machine Learning Engineer")
+    saved = _app(user, "Initech", "Graduate Developer", "Saved")
+    mail("c1", "Globex <careers@globex.com>", "Thanks for applying to Globex", "We've received your application.",
+         _received("Globex - Early Careers", "Data Engineer"), minutes_ago=300)
+    mail("c2", "Globex <careers@globex.com>", "Your Globex application is in", "We've received your application.",
+         _received("Globex", "Data Engineer"), minutes_ago=200)                # a second one for the same job
+    mail("c3", "Initech <jobs@initech.com>", "Your application to Initech", "Received, thanks.",
+         _received("Initech", "Graduate Developer"), minutes_ago=100)           # one they'd saved
+    asyncio.run(gmail.sync(user))
+
+    events = {e["gmail_id"]: e for e in client.get("/gmail/events").json()}
+    assert {k: e["decision"] for k, e in events.items()} == {"c1": "applied", "c2": "noted", "c3": "applied"}
+    assert events["c1"]["application_id"] == events["c2"]["application_id"]
+    assert _status(user, events["c1"]["application_id"]) == "Applied"
+    assert events["c3"]["application_id"] == saved and _status(user, saved) == "Applied"
+    # So its job is one they've dealt with.
+    applied = tracker.application_index(user, {"Applied"})
+    assert applied.find({"title": "Data Engineer", "company": "Globex Ltd"}, certain_only=True)
+
+
+@pytest.mark.parametrize("sender, body, reading", [
+    ("Globex <careers@globex.com>", "Received.", _received("Globex", "Data Engineer", "medium")),    # unsure
+    ("Globex <careers@globex.com>", "Received.", _received("Globex", "")),                           # no role
+    ("Globex <careers@globex.com>", "Received.", _received("Globex", "Not specified")),
+    ("Adzuna <no-reply@adzuna.co.uk>", "Copy of your application.", _received("", "Data Engineer")),  # no employer
+    ("Adzuna <no-reply@adzuna.co.uk>", "Copy of your application.", _received("Adzuna", "Data Engineer")),
+    ("Adzuna <no-reply@adzuna.co.uk>", "Copy of your application.", _received("Hooli", "Data Engineer")),  # not in the email
+    ("Globex <careers@globex.com>", "Received.", _received("Globex", "Kitchen Assistant")),          # not their field
+])
+def test_a_confirmation_that_isnt_clear_waits_for_the_user(inbox, user, client, sender, body, reading):
+    apps, mail = inbox
+    _targets(user, "Machine Learning Engineer")
+    before = len(tracker.list_applications(user))
+    mail("w1", sender, "Your application", body, reading)
+    asyncio.run(gmail.sync(user))
+    assert client.get("/gmail/events").json()[0]["decision"] == "unmatched"
+    assert len(tracker.list_applications(user)) == before
+
+
+def test_undoing_an_application_an_email_added_takes_it_out_again(inbox, user, client):
+    apps, mail = inbox
+    _targets(user, "Machine Learning Engineer")
+    mail("c1", "Globex <careers@globex.com>", "Thanks for applying to Globex", "Received.", _received("Globex", "Data Engineer"))
+    mail("c2", "Hooli <hr@hooli.com>", "Thanks for applying to Hooli", "Received.", _received("Hooli", "Data Engineer"))
+    asyncio.run(gmail.sync(user))
+    events = {e["gmail_id"]: e for e in client.get("/gmail/events").json()}
+
+    undone = client.post(f"/gmail/events/{events['c1']['id']}/undo").json()
+    assert (undone["decision"], undone["application_id"]) == ("unmatched", None)      # theirs to say, or dismiss
+    assert tracker.get_application(user, events["c1"]["application_id"]) is None
+    # One that has moved on since stays.
+    tracker.update_status(events["c2"]["application_id"], "Interview", user_id=user)
+    assert client.post(f"/gmail/events/{events['c2']['id']}/undo").status_code == 400
+    assert _status(user, events["c2"]["application_id"]) == "Interview"
+
+
 def test_googles_one_time_code_stays_out_of_the_access_log():
     import logging
     from app import main
@@ -405,7 +473,8 @@ def test_add_all_makes_one_application_per_company_and_role_at_its_latest_status
     asyncio.run(gmail.sync(user))
 
     result = client.post("/gmail/events/track-all").json()
-    assert result == {"added": 2, "linked": 1, "emails": 5, "left": 1}
+    # (a6 confirmed one that's tracked already, so it was linked as it arrived.)
+    assert result == {"added": 2, "linked": 0, "emails": 4, "left": 1}
     tracked = {(a["company"], a["job_title"]): a["status"] for a in tracker.list_applications(user)}
     assert tracked[("Globex", "Data Engineer")] == "Rejected"
     assert tracked[("Initech", "Graduate Developer")] == "Responded"      # named as its newest email names it

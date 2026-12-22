@@ -658,6 +658,16 @@ _FEED_EMBED_TIMEOUT_S = 20.0
 _HIDE_STATUSES = job_fit.HIDDEN_STATUSES
 
 
+def _maybe_applied(applications, job: dict) -> dict | None:
+    """The application this feed job may already be: a similar title at the same employer, or the same one long ago.
+    It isn't certain (those are left out of the feed), so the job is shown and labelled."""
+    match = next((m for m in applications.matches(job) if m.application["status"] != "Discarded"), None)
+    if not match:
+        return None
+    app = match.application
+    return {"title": app["job_title"], "status": app["status"], "date": app.get("date_applied") or app.get("created_at")}
+
+
 def _distinct(items) -> list[str]:
     """Stripped, non-empty items without case/whitespace duplicates (first spelling kept). The
     profile stores raw comma-split text, e.g. "London, london , LONDON"."""
@@ -740,6 +750,7 @@ async def get_jobs(
         match = tracked.find(job, certain_only=True)
         if match:
             job["tracker_status"] = match.application["status"]
+        job["maybe_applied"] = _maybe_applied(dealt_with, job)
         job["sponsorship_mark"] = marks.get(job["id"], "")
 
     # Page 1 also says how many match, what the sponsorship filter and the jobs already dealt with hide,

@@ -112,3 +112,19 @@ def test_a_collection_searches_twenty_one_titles_targets_first(user, monkeypatch
 def test_a_java_role_is_collected_for_a_profile_with_java(title):
     skip = search_plan.skip_words([_persona(["Software Engineer"], ["Java"])])
     assert _keeps(skip, title, "Software Engineer")
+
+
+@pytest.mark.parametrize("role, theirs", [
+    ("Software Engineering Graduate Programme - Glasgow", True), ("Jr AI Engineer", True), ("Data Science Graduate", True),
+    ("Kitchen Assistant", False), ("Chef de Partie", False), ("Retail Associate", False), ("Graduate Trainee", False)])
+def test_a_role_is_in_their_field_when_it_shares_the_kind_of_work(monkeypatch, role, theirs):
+    monkeypatch.setattr(tracker, "get_user_persona", lambda u: {"preferences": {
+        "target_titles": ["Graduate Software Engineer", "AI Engineer", "KTP Associate", "Data Scientist"]}})
+    monkeypatch.setattr(tracker, "search_titles", lambda u: None)
+    assert search_plan.in_their_field("u", role) is theirs
+
+
+def test_no_role_is_in_the_field_of_a_profile_without_titles(monkeypatch):
+    monkeypatch.setattr(tracker, "get_user_persona", lambda u: {})
+    monkeypatch.setattr(tracker, "search_titles", lambda u: None)
+    assert search_plan.in_their_field("u", "Software Engineer") is False

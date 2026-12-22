@@ -195,6 +195,20 @@ test("roles for students or other graduation years are hidden until asked for, t
   api.expectAllMocked();
 });
 
+test("a role you may have applied for already says which application", async ({ page }) => {
+  await signIn(page);
+  const maybe = { ...JOBS[0], maybe_applied: { title: "Software Engineer, Early Careers", status: "Applied", date: "2026-12-13" } };
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs": { jobs: [maybe, JOBS[1]], has_more: false, discovering: false, sponsorship: "any", total: 2,
+                       hidden: { sponsorship: 0, dealt_with: 0, graduation: 0 }, collection: null },
+  });
+  await page.goto("/jobs");
+  await expect(page.getByText("You may have applied for this")).toHaveCount(1);
+  await expect(page.getByTitle(/You applied for "Software Engineer, Early Careers" at this employer on 13 Dec/)).toBeVisible();
+  api.expectAllMocked();
+});
+
 test("an expired session sends you back to the login page", async ({ page }) => {
   const expired = { status: 401, json: { detail: "Could not validate credentials" } };
   const api = await mockApi(page, {
@@ -894,6 +908,7 @@ test("inbox: setup steps when not configured, then email updates you can confirm
       event("2", "unmatched", { application_id: null, app_title: null, app_company: null, app_status: null,
                                 kind: "rejected", proposed: "Rejected", company: "Globex" }),
       event("3", "applied", { proposed: "Interview" }),
+      event("4", "applied", { proposed: "Applied", status_before: null, kind: "received" }),
     ],
     "POST /api/gmail/events/1/confirm": record("confirm 1"),
     "POST /api/gmail/events/2/confirm": record("confirm 2"),
@@ -932,7 +947,8 @@ test("inbox: setup steps when not configured, then email updates you can confirm
   await expect(panel.getByText("Added 1 application from 1 emails.")).toBeVisible();
 
   await page.getByRole("tab", { name: /Updated/ }).click();
-  await page.getByRole("tabpanel").getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("Added to your applications as")).toBeVisible();      // the one an email added
+  await page.getByRole("tabpanel").getByRole("button", { name: "Undo" }).first().click();
   await expect.poll(() => posts.at(-1)?.path).toBe("undo 3");
   api.expectAllMocked();
 });

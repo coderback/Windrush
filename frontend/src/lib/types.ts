@@ -23,6 +23,8 @@ export interface Job {
   posted_at?: string;
   created_at?: string;
   tracker_status?: string;
+  /** An application this may be: a similar title at the same employer, or the same one long ago. */
+  maybe_applied?: { title: string; status: string; date?: string | null } | null;
   sponsorship?: string;            // "offered" | "not_offered" | "" (the ad doesn't say)
   sponsorship_evidence?: string;
   clearance?: string;              // "DV" | "SC" | "NPPV" | "unspecified" | ""
