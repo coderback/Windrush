@@ -96,6 +96,15 @@ def test_a_greenhouse_form_reads_back_as_it_was_filled_and_a_changed_field_shows
     _on_form(ba, site, check)
 
 
+def test_a_city_listed_twice_word_for_word_is_picked(ba, site):
+    # Greenhouse's city search lists "Croydon, England, United Kingdom" twice; the box was left empty on live forms.
+    async def check(fill, read, held):
+        assert await fill("candidate-location", "Croydon, United Kingdom") == (True, "Croydon, England, United Kingdom")
+        assert await held("candidate-location") == ["Croydon, England, United Kingdom"]
+        assert not (await fill("candidate-location", "Croydon"))[0]     # two places it could be
+    _on_form(ba, site, check)
+
+
 def test_an_option_far_down_a_long_list_is_found_by_typing_it(ba, site):
     # Cambridge Consultants lists the University of the West of England 320th of 350, as "Bristol, UWE": typed,
     # not reached by 320 arrow presses (29.5s on the live form).
