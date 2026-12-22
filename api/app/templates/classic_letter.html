@@ -27,6 +27,7 @@
       </td>
       <td class="main">
         <h2>{{ letter.salutation }}</h2>
+        {% if letter.subject %}<p class="subject">{{ letter.subject | unbroken }}</p>{% endif %}
         {% for para in letter.paragraphs %}
           <p class="para">{{ para | unbroken }}</p>
         {% endfor %}

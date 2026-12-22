@@ -50,6 +50,8 @@ table.columns td.main { border-left: 0.7mm solid #648276; padding: 6.8mm 0 11mm 
 .side p { font-size: 11pt; line-height: 1.39; }
 .side .to { margin-top: 10.3mm; }
 
+.main .subject { font-weight: 700; margin: 0 0 3.2mm; }
+.main .subject { font-weight: 700; margin: 0 0 3.2mm; }
 .main .para { margin: 0 0 4.7mm; }
 .main .signoff { color: #648276; }
 

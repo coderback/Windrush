@@ -576,6 +576,7 @@ def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
 @pytest.mark.parametrize("close", [
     "I'd welcome the chance to talk. Thank you for your consideration.",
     "I'd welcome the chance to talk. Thank you for your time. I look forward to hearing from you.",
+    "I'd welcome the chance to talk. Thanks for reading.",
     "I'd welcome the chance to talk.",
     "I'd welcome the chance to talk. Thank you for your time and consideration and I hope to hear from you soon.",
 ])
@@ -586,12 +587,39 @@ def test_the_letter_ends_on_the_candidates_closing_line(llm, close):
         "I'd welcome the chance to talk. Thank you for your time and consideration and I hope to hear from you soon.")
 
 
-def test_the_hook_says_why_the_employer_draws_the_candidate(llm):
+@pytest.mark.parametrize("title, location, subject", [
+    ("Graduate Researcher  - London", "London, UK", "Application for Graduate Researcher"),
+    ("Engineer (Hybrid)", "Leeds", "Application for Engineer"),
+    ("Developer - Leeds", "Leeds", "Application for Developer"),
+    ("Graduate DSP Engineer (2027 start)", "Cambridge", "Application for Graduate DSP Engineer (2027 start)"),
+    ("Full Stack Engineer - London - Theodo UK", "London", "Application for Full Stack Engineer - London - Theodo UK"),
+    ("", "London", ""),
+])
+def test_the_subject_line_names_the_job(title, location, subject):
+    assert doc_render.letter_subject(title, location) == subject
+
+
+def test_the_subject_line_is_printed_under_the_greeting(llm):
+    llm.reply = json.dumps({"headline": "Computer Science Graduate", "salutation": "Dear Hiring Manager",
+                            "paragraphs": _letter_paragraphs(), "signoff": "Kind Regards,"})
+    letter = _cover_letter()
+    html = doc_render.render_letter_html(letter)
+    assert letter["subject"].startswith("Application for ")
+    line = f'<p class="subject">{letter["subject"]}</p>'
+    assert html.index("<h2>Dear Hiring Manager</h2>") < html.index(line) < html.index('<p class="para">')
+    assert 'class="subject"' not in doc_render.render_letter_html({**letter, "subject": ""})   # an earlier letter
+
+
+def test_the_letter_is_written_in_the_candidates_plain_voice(llm):
     llm.reply = json.dumps({"headline": "Computer Science Graduate", "salutation": "Dear Hiring Manager",
                             "paragraphs": _letter_paragraphs(), "signoff": "Kind Regards,"})
     _cover_letter()
-    assert "why that fact draws THIS candidate" in llm.prompts[0]
-    assert "the hook's project is a different one from the two in EVIDENCE" in llm.prompts[0]
+    prompt = llm.prompts[0]
+    assert "what happened, and what they did about it" in prompt and "Tell the fact and stop" in prompt
+    assert "WHY THIS JOB" in prompt and "about the job and not a project's story" in prompt
+    # The old instructions gave these phrases, so every letter had them.
+    for stock in ("the hardest challenge wasn't", "Two projects demonstrate", "naming the discipline"):
+        assert stock not in prompt
 
 
 def test_c_plus_plus_stays_on_one_line():

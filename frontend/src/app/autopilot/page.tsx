@@ -485,7 +485,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
       {run.outcome === "awaiting_code" && <CodeForm runId={run.id} />}
 
       <div className="flex flex-wrap gap-2">
-        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes) && (
+        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes || !!run.gaps?.length) && (
           <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={buttonClass("secondary", "xs")}>
             <Icon name={open ? "chevronUp" : "chevronDown"} size={13} />{open ? "Hide details" : "Details"}
           </button>
@@ -537,6 +537,11 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           {run.questions.length > 0 && (
             <FormQuestions questions={run.questions} company={run.company}
               savedNote={`Saved. Press ${unopened ? "Fill it in now" : "Try again"} and autopilot fills it in, here and on later forms.`} />
+          )}
+          {!!run.gaps?.length && (
+            <p className="m-0 text-[13px] leading-[1.5] text-ink-2">
+              The ad requires {run.gaps.join(", ")}, which your persona doesn&apos;t show. The letter doesn&apos;t point that out.
+            </p>
           )}
           {run.notes && (
             <details className="text-[12.5px] text-ink-2">

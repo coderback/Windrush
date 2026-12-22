@@ -849,6 +849,18 @@ async def mark_job_sponsorship(
     return _sponsorship_view(job, mark or "")
 
 
+@app.get("/jobs/{job_db_id}/letter-reason")
+async def get_letter_reason(job_db_id: str, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Why the user wants this job, in their own words: its cover letter is built on it, here and in autopilot."""
+    return {"reason": tracker.letter_reason(current_user.id, job_db_id)}
+
+
+@app.put("/jobs/{job_db_id}/letter-reason")
+async def put_letter_reason(job_db_id: str, body: dict,
+                            current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    return {"reason": tracker.set_letter_reason(current_user.id, job_db_id, str(body.get("reason") or ""))}
+
+
 # ── Per-job agent endpoints (SSE) ─────────────────────────────────────────────
 
 def _sse_json(event_type: str, data: dict) -> str:
@@ -997,7 +1009,8 @@ async def generate_cover_letter_endpoint(
 
     async def gen():
         yield _sse_json("start", {"message": "Writing cover letter…"})
-        result = await execute_tool("generate_cover_letter", {"job": job, "persona": persona, "tone": tone})
+        result = await execute_tool("generate_cover_letter", {"job": job, "persona": persona, "tone": tone,
+                                                                "reason": str(body.get("reason") or "")})
         yield _sse_json("cover_letter", result)
         yield _sse_json("done", {"message": "Cover letter ready"})
 

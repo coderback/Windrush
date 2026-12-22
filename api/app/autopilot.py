@@ -235,7 +235,7 @@ def document_problems(cv: dict, letter: dict, persona: dict, job: dict, research
 
 def letter_text(letter: dict) -> str:
     """The letter as the form's text box takes it (as DocEditor.tsx letterToText does)."""
-    parts = [letter.get("salutation"), *(letter.get("paragraphs") or []), letter.get("signoff"),
+    parts = [letter.get("salutation"), letter.get("subject"), *(letter.get("paragraphs") or []), letter.get("signoff"),
              letter.get("candidate_name")]
     return "\n\n".join(str(p) for p in parts if p)
 
@@ -623,20 +623,21 @@ def _earlier_documents(user_id: str, job: dict, persona: dict) -> dict | None:
     return docs
 
 
-async def _write_documents(state: _Run, job: dict, persona: dict) -> dict:
-    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, cv_doc_id,
-    letter_doc_id}."""
+async def _write_documents(state: _Run, job: dict, persona: dict, reason: str = "") -> dict:
+    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, gaps,
+    cv_doc_id, letter_doc_id}. `reason` is why the user wants the job, in their own words."""
     state.step = "Writing the tailored CV"
     cv_result = await agent.execute_tool("generate_tailored_cv", {"job": job, "persona": persona})
     cv, template_id = cv_result.get("cv"), cv_result.get("template_id")
     if not cv:
         raise _Stop("Couldn't write the tailored CV.")
     state.step = "Writing the cover letter"
-    letter_result = await agent.execute_tool("generate_cover_letter", {"job": job, "persona": persona})
+    letter_result = await agent.execute_tool("generate_cover_letter", {"job": job, "persona": persona, "reason": reason})
     letter = letter_result.get("letter") or {}
     if not letter.get("paragraphs"):
         raise _Stop("Couldn't write the cover letter.")
     return {"cv": cv, "template_id": template_id, "letter": letter, "research": letter_result.get("research") or "",
+            "gaps": letter_result.get("gaps") or [],
             "cv_doc_id": await doc_render.render_pdf("cv", cv, template_id),
             "letter_doc_id": await doc_render.render_pdf("cover_letter", letter, template_id)}
 
@@ -678,7 +679,7 @@ def handover_pack(user_id: str, run: dict, persona: dict) -> tuple[str, bytes]:
 def _keep_documents(run_id: str, user_id: str, docs: dict) -> None:
     tracker.update_autopilot_run(run_id, user_id=user_id, cv_doc_id=docs["cv_doc_id"],
                                  letter_doc_id=docs["letter_doc_id"],
-                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research")})
+                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research", "gaps")})
 
 
 def _park(user_id: str, job: dict, verdict: dict, live: bool, persona: dict, questions: list[dict],
@@ -748,7 +749,8 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             state.step = "Using the CV and cover letter from the last run"
             docs = earlier
         else:
-            docs = await asyncio.wait_for(_write_documents(state, job, persona), _DOCUMENTS_S)
+            reason = tracker.letter_reason(user_id, str(job.get("id", "")))
+            docs = await asyncio.wait_for(_write_documents(state, job, persona, reason), _DOCUMENTS_S)
             _keep_documents(run_id, user_id, docs)
         cv, letter = docs["cv"], docs["letter"]
         cv_doc_id, letter_doc_id = docs["cv_doc_id"], docs["letter_doc_id"]

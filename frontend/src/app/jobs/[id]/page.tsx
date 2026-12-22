@@ -11,6 +11,7 @@ import ReviewLayout, { AgentNotes, type LogLine } from "@/components/ReviewLayou
 import JobDescription from "@/components/JobDescription";
 import ReportReading from "@/components/ReportReading";
 import DocChecks from "@/components/DocChecks";
+import LetterReason from "@/components/LetterReason";
 import FormQuestions from "@/components/FormQuestions";
 import Icon from "@/components/ui/Icon";
 import TopBar, { Page } from "@/components/ui/TopBar";
@@ -92,6 +93,14 @@ export default function JobDetailPage() {
   const [cvChoice, setCvChoice] = useState<CvChoice>("tailored");
   // What the critique-and-revise pass found and fixed, when its rewrite was kept.
   const [reviewed, setReviewed] = useState<{ cv: string[]; letter: string[] }>({ cv: [], letter: [] });
+
+  // Why the user wants this job, in their own words: kept with the job, so autopilot's letter uses it too.
+  const [reason, setReason] = useState("");
+  const keptReason = useRef("");
+  const reasonTouched = useRef(false);
+  const [reasonFailed, setReasonFailed] = useState(false);
+  // What the ad requires that the persona doesn't show: for the user only, the letter leaves it out.
+  const [letterGaps, setLetterGaps] = useState<string[]>([]);
 
   // PDF state
   const [cvDocId, setCvDocId] = useState<string | null>(null);
@@ -227,6 +236,38 @@ export default function JobDetailPage() {
   }, [applying]);
   useEffect(() => () => { applyReaderRef.current?.cancel().catch(() => {}); }, []);
 
+  const reasonUrl = job?.id ? `/api/jobs/${encodeURIComponent(job.id)}/letter-reason` : null;
+  useEffect(() => {
+    if (!reasonUrl) return;
+    let live = true;
+    authFetch(reasonUrl).then((r) => (r.ok ? r.json() : null)).then((d: { reason?: string } | null) => {
+      if (!live || !d?.reason || reasonTouched.current) return;
+      keptReason.current = d.reason;
+      setReason(d.reason);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [reasonUrl]);
+
+  const saveReason = async () => {
+    const text = reason.trim();
+    if (!reasonUrl || text === keptReason.current) return;
+    try {
+      const res = await authFetch(reasonUrl, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: text }),
+      });
+      if (!res.ok) throw new Error();
+      keptReason.current = text;
+      setReasonFailed(false);
+    } catch {
+      setReasonFailed(true);
+    }
+  };
+
+  const reasonBox = (hint: string) => (
+    <LetterReason value={reason} failed={reasonFailed} hint={hint} onSave={saveReason}
+      onChange={(v) => { reasonTouched.current = true; setReason(v); }} />
+  );
+
   const goTo = (i: number) => {
     setStep(i);
     setReached((r) => Math.max(r, i));
@@ -262,9 +303,10 @@ export default function JobDetailPage() {
     setLetterDocId(null);
     let got = false;
     try {
-      await postStream("/api/jobs/cover-letter", { job }, (ev) => {
+      await postStream("/api/jobs/cover-letter", { job, reason: reason.trim() }, (ev) => {
         if (ev.type === "cover_letter" && ev.letter) {
           setLetterDoc(ev.letter as LetterDoc);
+          setLetterGaps(Array.isArray(ev.gaps) ? ev.gaps as string[] : []);
           setReviewed((r) => ({ ...r, letter: keptIssues(ev.review) }));
           got = true;
         }
@@ -629,6 +671,9 @@ export default function JobDetailPage() {
                 }>{cvError ?? "Generate one for this role."}</Callout>
               </div>
             )}
+            <div className="border-t border-track -mb-px">
+              {reasonBox("The cover letter opens on your reason. Leave it empty and the letter keeps to facts about the role.")}
+            </div>
             <div className="flex flex-wrap justify-between items-center gap-[10px] px-5 py-[14px] border-t border-track bg-subtle">
               <span className="text-[13px] text-ink-2">Edits stay with this application. Download the PDF to keep a copy.</span>
               <button type="button" onClick={goLetter} disabled={!cvDoc || streamingCv} className={buttonClass("primary", "md")}>
@@ -647,6 +692,16 @@ export default function JobDetailPage() {
               </div>
               {docToolbar("cover_letter")}
             </div>
+            {reasonBox("Press Regenerate to write the letter again with your reason. Autopilot uses it for this job too.")}
+            {letterDoc && !streamingLetter && letterGaps.length > 0 && (
+              <div className="px-5 py-[14px] border-b border-track">
+                <Callout tone="info" title="Only you see this">
+                  The ad requires {letterGaps.join(", ")}, which your persona doesn&apos;t show. The letter doesn&apos;t point
+                  that out. If you have used {letterGaps.length === 1 ? "it" : "any of them"}, add {letterGaps.length === 1 ? "it" : "them"} to
+                  your persona and regenerate.
+                </Callout>
+              </div>
+            )}
             {letterDoc && !streamingLetter && <DocChecks kind="cover_letter" doc={letterDoc} job={job} templateId={templateId} reviewed={reviewed.letter} />}
             {streamingLetter ? docSkeleton("Writing your cover letter…") : letterDoc ? (
               <DocEditor kind="cover_letter" templateId={templateId} letter={letterDoc}

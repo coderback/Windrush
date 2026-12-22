@@ -420,6 +420,8 @@ export interface AutopilotRun {
   cv_doc_id: string | null;
   letter_doc_id: string | null;
   application_id: string | null;
+  /** What the ad requires that the persona doesn't show, for the user only: the letter leaves it out. */
+  gaps?: string[];
   /** Kept screenshots: "form" (filled, before sending) and "confirm" (after). */
   screenshots: ("form" | "confirm")[];
   /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */
