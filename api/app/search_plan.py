@@ -13,7 +13,7 @@ import logging
 import os
 import re
 
-from . import job_searcher, tracker
+from . import job_searcher, same_job, tracker
 
 logger = logging.getLogger("windrush.search_plan")
 
@@ -60,6 +60,21 @@ def skip_words(personas: list[dict]) -> list[str]:
         skip += job_searcher._INTERN_KW
     skip += [w for w, asks in job_searcher._TECH_KW.items() if not any(_names(t, a) for t in asked for a in asks)]
     return skip
+
+
+# Say how senior or what kind of post it is, not what the work is.
+_ANY_FIELD = {"graduate", "junior", "senior", "associate", "assistant", "intern", "internship", "trainee", "apprentice",
+              "apprenticeship", "lead", "early", "career", "entrylevel", "part", "time", "team", "member", "staff"}
+
+
+def in_their_field(user_id: str, role: str) -> bool:
+    """Whether a role is the kind of work the user's profile looks for: it shares a word that says what the work is
+    with a target or related title ("Software Engineering Programme" with "Backend Software Engineer", "Kitchen
+    Assistant" with none). False when the profile names no titles."""
+    persona = tracker.get_user_persona(user_id) or {}
+    titles = _titles(persona) + ((tracker.search_titles(user_id) or {}).get("titles") or [])
+    wanted = {w for t in titles for w in same_job.title_parts(t).words} - _ANY_FIELD
+    return bool(wanted & same_job.title_parts(role).words)
 
 
 # ── Related titles ────────────────────────────────────────────────────────────

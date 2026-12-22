@@ -744,6 +744,25 @@ def same_application(user_id: str, job: dict, *, certain_only: bool = True) -> s
     return application_index(user_id).find(job, certain_only=certain_only)
 
 
+def remove_email_application(user_id: str, app_id: str, gmail_id: str) -> bool:
+    """Take out an application this email added by itself. False, and nothing removed, once anything else has
+    happened to it: another status, another email, documents, an ad or answers."""
+    con = sqlite3.connect(_DB_PATH)
+    try:
+        with con:
+            gone = con.execute(
+                "DELETE FROM applications WHERE id=? AND user_id=? AND job_id=? AND status='Applied' "
+                "AND coalesce(tailored_cv, '')='' AND coalesce(cover_letter, '')='' AND coalesce(ad_link, '')='' "
+                "AND coalesce(questions, '') IN ('', '[]') AND NOT EXISTS (SELECT 1 FROM email_events e "
+                "WHERE e.user_id=? AND e.application_id=applications.id AND e.gmail_id != ?)",
+                (app_id, user_id, f"email:{gmail_id}", user_id, gmail_id)).rowcount == 1
+            if gone:
+                con.execute("DELETE FROM status_history WHERE user_id=? AND application_id=?", (user_id, app_id))
+    finally:
+        con.close()
+    return gone
+
+
 # ── Duplicate applications ────────────────────────────────────────────────────
 # Applications made before Windrush compared jobs this way (or tracked from emails naming the role differently) can
 # be one job twice. The user sees them grouped, picks the one to keep, and the others are merged into it.
