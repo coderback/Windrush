@@ -30,7 +30,7 @@ class ReadError extends Error {
 
 const NO_AD = { title: "", company: "", location: "", description: "", url: "" };
 
-const NO_FILTERS: FeedFilterState = { sponsorship: "", remote: false, hybrid: false, level: "", noDegree: false, noClearance: false };
+const NO_FILTERS: FeedFilterState = { sponsorship: "", remote: false, hybrid: false, level: "", noDegree: false, noClearance: false, allGraduationYears: false };
 
 /** Paste any job link: POST /jobs/from-url, then open that job. Lives in the top bar. When the link can't be read
     (some sites refuse Windrush), the ad's text can be pasted instead: POST /jobs/from-text, with the link kept. */
@@ -221,6 +221,7 @@ function FeedPage() {
         if (filters.sponsorship) q.set("sponsorship", filters.sponsorship);
         if (maxYears) q.set("max_years", maxYears);
         if (filters.noDegree) q.set("no_degree", "true");
+        if (filters.allGraduationYears) q.set("all_graduation_years", "true");
         q.set("page", String(pageNum));
         q.set("limit", String(PAGE_SIZE));
 
@@ -244,7 +245,7 @@ function FeedPage() {
         setLoadingMore(false);
       }
     },
-    [tags, location, filters.level, remoteParam, filters.sponsorship, maxYears, filters.noDegree],
+    [tags, location, filters.level, remoteParam, filters.sponsorship, maxYears, filters.noDegree, filters.allGraduationYears],
   );
 
   // Fetch when the search or a server-side filter changes.
@@ -352,13 +353,16 @@ function FeedPage() {
   const shownCount = summary && !pageFiltered ? `${summary.total}` : `${visible.length}${hasMore ? "+" : ""}`;
   const hiddenBySponsorship = summary?.hidden.sponsorship ?? 0;
   const dealtWith = summary?.hidden.dealt_with ?? 0;
+  const hiddenByGraduation = summary?.hidden.graduation ?? 0;
   const lastRun = summary?.collection;
   const updated = lastRun?.finished_at ? longAgo(lastRun.finished_at) : null;
   const showSponsored = () => setFilters((f) => ({ ...f, sponsorship: "any" }));
+  const showAllYears = () => setFilters((f) => ({ ...f, allGraduationYears: true }));
 
   const filterState = { ...filters, sponsorship: filters.sponsorship || sponsorshipApplied };
   const activeCount = [tags.length > 0, !!location, !!maxYears, salary[0] > SALARY_MIN || salary[1] < SALARY_MAX,
-    !!filters.sponsorship, filters.remote, filters.hybrid, !!filters.level, filters.noDegree, filters.noClearance].filter(Boolean).length;
+    !!filters.sponsorship, filters.remote, filters.hybrid, !!filters.level, filters.noDegree, filters.noClearance,
+    filters.allGraduationYears].filter(Boolean).length;
 
   const select = (job: Job) => {
     const id = jobKey(job);
@@ -419,7 +423,7 @@ function FeedPage() {
           </div>
         </div>
 
-        {!loading && (hiddenBySponsorship > 0 || dealtWith > 0 || refreshNote) && (
+        {!loading && (hiddenBySponsorship > 0 || hiddenByGraduation > 0 || dealtWith > 0 || refreshNote) && (
           <div className="flex flex-col gap-1 text-[13px] text-ink-2">
             {refreshNote && <p role="status" className="m-0">{refreshNote}</p>}
             {hiddenBySponsorship > 0 && (
@@ -428,6 +432,15 @@ function FeedPage() {
                 filter: the ad rules out sponsoring a visa or needs security clearance.{" "}
                 <button type="button" onClick={showSponsored} className="text-accent underline underline-offset-2 hover:text-ink">
                   Show {hiddenBySponsorship === 1 ? "it" : "them"}
+                </button>
+              </p>
+            )}
+            {hiddenByGraduation > 0 && (
+              <p className="m-0">
+                {hiddenByGraduation} {hiddenByGraduation === 1 ? "role is" : "roles are"} hidden because the ad is only for current
+                students or for other graduation years.{" "}
+                <button type="button" onClick={showAllYears} className="text-accent underline underline-offset-2 hover:text-ink">
+                  Show {hiddenByGraduation === 1 ? "this role" : "these roles"}
                 </button>
               </p>
             )}
@@ -452,7 +465,11 @@ function FeedPage() {
             {loading ? (
               Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[150px] rounded-[14px]" />)
             ) : visible.length === 0 && !discovering ? (
-              <EmptyState action={hiddenBySponsorship > 0 ? (
+              <EmptyState action={hiddenByGraduation > 0 && hiddenBySponsorship === 0 ? (
+                <button type="button" onClick={showAllYears} className={buttonClass("secondary", "sm")}>
+                  Show the {hiddenByGraduation} hidden
+                </button>
+              ) : hiddenBySponsorship > 0 ? (
                 <button type="button" onClick={showSponsored} className={buttonClass("secondary", "sm")}>
                   Show the {hiddenBySponsorship} hidden
                 </button>
@@ -463,6 +480,7 @@ function FeedPage() {
               ) : undefined}>
                 {hiddenBySponsorship > 0
                   ? `No roles here that could sponsor a visa. ${hiddenBySponsorship} ${hiddenBySponsorship === 1 ? "is" : "are"} hidden because the ad rules it out or needs security clearance.`
+                  : hiddenByGraduation > 0 ? "No roles here that are open to your graduation year."
                   : activeCount > 0 ? "No roles match these filters."
                   : hasTitles ? "No roles here yet. The feed refreshes every few hours, or press Refresh."
                   : "No roles yet. Add target job titles to your persona so discovery knows what to look for."}

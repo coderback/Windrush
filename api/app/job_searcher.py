@@ -77,9 +77,13 @@ def _query_keywords(query: str) -> list[str]:
     return [w for w in words if w not in stop and len(w) > 2]
 
 
+_INTERN = re.compile(r"\binterns?(?:hips?)?\b")
+
+
 def _title_matches_query(title: str, keywords: list[str]) -> bool:
     title_lower = title.lower()
-    return any(kw in title_lower for kw in keywords)
+    # An internship by either name, but not "Internal" or "International".
+    return any(_INTERN.search(title_lower) if _INTERN.fullmatch(kw) else kw in title_lower for kw in keywords)
 
 
 # ── Full job-description fetcher (on-demand) ───────────────────────────────────

@@ -157,6 +157,9 @@ def init_db(db_path: str = "") -> None:
         for column in ("sponsorship TEXT", "sponsorship_evidence TEXT", "clearance TEXT", "sponsor_key TEXT",
                        "years_min INTEGER", "degree TEXT", "attributes_version INTEGER", "attributes_tries INTEGER",
                        "skills TEXT", "skills_version INTEGER", "skills_tries INTEGER",
+                       # Who may apply by when they study or graduate (see eligibility.py)
+                       "students_only INTEGER", "grad_from TEXT", "grad_to TEXT", "grad_within INTEGER",
+                       "study_evidence TEXT", "study_version INTEGER", "study_tries INTEGER",
                        # Another row of the same job (see mark_duplicates): kept, but out of the feed.
                        "duplicate_of TEXT"):
             try: con.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
@@ -277,6 +280,7 @@ def _extract_tags(job: dict) -> str:
     return json.dumps(list(tags))
 
 from . import semantic
+from . import eligibility
 from . import seniority
 from . import sponsorship as signals
 from .company_names import normalise_company_name
@@ -872,6 +876,7 @@ def get_jobs(
     career_stage: str = "",
     needs_sponsorship: bool = False,
     fits: dict[str, dict] | None = None,
+    graduation: "eligibility.Graduation | None" = None,
 ) -> tuple[list[dict], bool]:
     """
     Filter in SQL, then rank and paginate: by `rank_score` (similarity to `persona_vector`, nudged
@@ -887,13 +892,14 @@ def get_jobs(
     jobs asking for more years of experience and `no_degree` jobs requiring a degree; a job whose ad
     doesn't say (or hasn't been read yet, see job_attributes.py) is kept. `fits` ({job id: the user's stored fit,
     see job_fit}) rank a scored job by the model's fit score instead of the similarity, and are put on the job
-    (fit_score, fit_level, fit_reason).
+    (fit_score, fit_level, fit_reason). `graduation` (the user's, see eligibility) hides jobs open only to current
+    students or to other graduation dates.
     Returns (jobs, has_more). Blocking: call via asyncio.to_thread() from async code.
     """
     candidates, groups = _matching(
         "*" if persona_vector else _ROW_COLUMNS, query=query, location=location, level=level, category=category,
         remote=remote, tags=tags, exclude=exclude, sponsorship=sponsorship, marks=marks, max_years=max_years,
-        no_degree=no_degree)
+        no_degree=no_degree, graduation=graduation)
 
     if persona_vector:
         _rank_semantically(candidates, persona_vector)
@@ -1062,23 +1068,23 @@ def _boost(job: dict, ctx: _RankContext) -> float:
 _ROW_COLUMNS = (
     "id, job_id, title, company, normalized_company, location, description, url, salary_min, salary_max, "
     "exposure_score, level, source, tags, created_at, updated_at, expires_at, sponsorship, sponsorship_evidence, "
-    "clearance, sponsor_key, years_min, degree")
+    "clearance, sponsor_key, years_min, degree, students_only, grad_from, grad_to, grad_within, study_evidence")
 _COUNT_COLUMNS = "id, title, company, location"  # what the checks after SQL read
 
 
 def count_jobs(query: str = "", location: str | list[str] = "", level: str = "", category: str = "",
                remote: bool = False, tags: list[str] = None, exclude: "Exclude" = None,
                sponsorship: str = "", marks: dict[str, str] | None = None, max_years: int | None = None,
-               no_degree: bool = False) -> int:
+               no_degree: bool = False, graduation: "eligibility.Graduation | None" = None) -> int:
     """How many jobs get_jobs would find with these filters (up to its candidate pool), without
     loading or ranking them. Blocking: call via asyncio.to_thread() from async code."""
     return len(_matching(_COUNT_COLUMNS, query=query, location=location, level=level, category=category,
                          remote=remote, tags=tags, exclude=exclude, sponsorship=sponsorship, marks=marks,
-                         max_years=max_years, no_degree=no_degree)[0])
+                         max_years=max_years, no_degree=no_degree, graduation=graduation)[0])
 
 
 def _matching(columns: str, *, query, location, level, category, remote, tags, exclude, sponsorship, marks,
-              max_years, no_degree) -> tuple[list[dict], list[tuple[str, ...]]]:
+              max_years, no_degree, graduation=None) -> tuple[list[dict], list[tuple[str, ...]]]:
     """(the jobs passing every filter, newest first, up to _CANDIDATE_POOL; the searched word groups)."""
     if not _DB_PATH:
         init_db()
@@ -1111,6 +1117,8 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
         params.append(max_years)
     if no_degree:
         where.append("coalesce(degree, '') != 'required'")
+    if graduation:
+        where.append("open_to(students_only, grad_from, grad_to, grad_within)")
     if sponsorship in SPONSORSHIP_FILTERS and sponsorship != "any":
         sql, sql_params = _sponsorship_filter(sponsorship, marks or {})
         where.append(sql)
@@ -1127,6 +1135,8 @@ def _matching(columns: str, *, query, location, level, category, remote, tags, e
     con = sqlite3.connect(_DB_PATH)
     con.row_factory = sqlite3.Row
     con.create_function("words_match", 2, _words_match, deterministic=True)
+    if graduation:
+        con.create_function("open_to", 4, functools.partial(eligibility.open_to, graduation))
     rows = [dict(r) for r in con.execute(sql, params).fetchall()]
     con.close()
     for job in rows:
@@ -1259,7 +1269,7 @@ def update_description(job_db_id: str, description: str) -> None:
         con.execute(
             "UPDATE jobs SET description = ?, level = ?, years_min = ?, updated_at = ?, sponsorship = ?, "
             "sponsorship_evidence = ?, clearance = ?, sponsor_key = ?, attributes_version = NULL, attributes_tries = 0, "
-            "skills_version = NULL, skills_tries = 0 WHERE id = ?",
+            "skills_version = NULL, skills_tries = 0, study_version = NULL, study_tries = 0 WHERE id = ?",
             (description, seniority.infer_level(title, description), seniority.years_asked(title, description),
              _now(), status, evidence, clearance, sponsor_key, job_db_id),
         )
@@ -1325,6 +1335,49 @@ def store_attributes(job_db_id: str, attributes: dict | None) -> None:
                 (attributes["level"], attributes["sponsorship"], attributes["sponsorship_evidence"],
                  attributes["clearance"], attributes["years_min"], attributes["degree"], ATTRIBUTES_VERSION,
                  job_db_id))
+    con.close()
+
+
+# ── Who an ad is open to (see eligibility.py) ─────────────────────────────────
+
+_MAX_STUDY_TRIES = 3
+
+
+def jobs_needing_study(limit: int, locations: list[str] | None = None) -> list[dict]:
+    """Newest ads eligibility.py hasn't been through, skipping ones it has given up on. `locations` narrows them to
+    what some feed shows, as for jobs_needing_attributes."""
+    if not _DB_PATH:
+        init_db()
+    where = "coalesce(study_version, 0) < ? AND coalesce(study_tries, 0) < ? AND duplicate_of IS NULL"
+    params: list = [eligibility.STUDY_VERSION, _MAX_STUDY_TRIES]
+    if locations is not None:
+        loc_sql, loc_params, _, _ = _locations_clause(locations)
+        if loc_sql:
+            where += f" AND {loc_sql}"
+            params += loc_params
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute(f"SELECT id, title, company, description FROM jobs WHERE {where} "
+                       "ORDER BY created_at DESC LIMIT ?", (*params, limit)).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
+
+
+def store_study(readings: list[tuple[str, dict | None]]) -> None:
+    """Save who each ad is open to (eligibility.parse), or, for None, count a failed read."""
+    if not readings:
+        return
+    if not _DB_PATH:
+        init_db()
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.executemany("UPDATE jobs SET study_tries = coalesce(study_tries, 0) + 1 WHERE id = ?",
+                        [(i,) for i, limits in readings if limits is None])
+        con.executemany(
+            "UPDATE jobs SET students_only = ?, grad_from = ?, grad_to = ?, grad_within = ?, study_evidence = ?, "
+            "study_version = ? WHERE id = ?",
+            [(v["students_only"], v["grad_from"], v["grad_to"], v["grad_within"], v["study_evidence"],
+              eligibility.STUDY_VERSION, i) for i, v in readings if v is not None])
     con.close()
 
 

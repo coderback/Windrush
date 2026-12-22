@@ -34,6 +34,7 @@ from . import seniority
 from . import sponsor_register
 from . import job_attributes
 from . import job_skills
+from . import eligibility
 from . import ad_match
 from . import market
 from .models import Persona
@@ -75,6 +76,7 @@ async def lifespan(app: FastAPI):
     background = [asyncio.create_task(sponsor_register.keep_fresh()),
                   asyncio.create_task(job_attributes.keep_extracting()),
                   asyncio.create_task(job_skills.keep_reading()),
+                  asyncio.create_task(eligibility.keep_reading()),
                   asyncio.create_task(ad_match.keep_linking()),
                   asyncio.create_task(discovery.keep_collecting()),
                   asyncio.create_task(autopilot.keep_running()),
@@ -680,6 +682,7 @@ async def get_jobs(
     sponsorship: str = Query(default=""),
     max_years: Optional[int] = Query(default=None, ge=0, le=40),
     no_degree: bool = Query(default=False),
+    all_graduation_years: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     current_user: Annotated[auth.User, Depends(auth.get_current_user)] = None,
@@ -687,7 +690,8 @@ async def get_jobs(
     """
     Job feed. Explicit filters (query, tags, category, level, location, remote, sponsorship,
     max_years, no_degree) are applied in SQL; the persona only *ranks* (semantic similarity) and
-    supplies a default location and sponsorship filter. If page 1 comes back thin, live discovery
+    supplies a default location and sponsorship filter, and hides jobs open only to current students or other
+    graduation dates than the user's (all_graduation_years shows them). If page 1 comes back thin, live discovery
     starts in the background and `discovering` tells the client to re-poll — the request itself
     never waits on scraping or embedding.
     """
@@ -718,6 +722,7 @@ async def get_jobs(
     if sponsorship not in jobs_db.SPONSORSHIP_FILTERS:
         sponsorship = "possible" if needs_sponsorship else "any"
     marks = tracker.get_job_marks(current_user.id)
+    graduation = eligibility.graduation(persona_data)
     # The model's fit with each job, where it's been read (see job_fit): it ranks a scored job.
     fits = await asyncio.to_thread(tracker.job_fits, current_user.id)
 
@@ -727,8 +732,11 @@ async def get_jobs(
         tags=tag_list, persona_vector=persona_vector, limit=limit, offset=(page - 1) * limit,
         exclude=hidden, sponsorship=sponsorship, marks=marks, max_years=max_years, no_degree=no_degree,
         career_stage=career_stage(persona_data), needs_sponsorship=needs_sponsorship, fits=fits,
+        graduation=None if all_graduation_years else graduation,
     )
     for job in jobs:
+        job["open_to_you"] = graduation is None or eligibility.open_to(
+            graduation, job["students_only"], job["grad_from"], job["grad_to"], job["grad_within"])
         match = tracked.find(job, certain_only=True)
         if match:
             job["tracker_status"] = match.application["status"]
@@ -740,13 +748,17 @@ async def get_jobs(
     if page == 1:
         filters = dict(query=query, location=effective_location, level=level, category=category, remote=remote,
                        tags=tag_list, marks=marks, max_years=max_years, no_degree=no_degree)
+        everyone = (await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship=sponsorship, **filters)
+                    if graduation and not all_graduation_years else None)
+        filters["graduation"] = None if all_graduation_years else graduation
         total = await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship=sponsorship, **filters)
         by_sponsorship = (await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship="any", **filters)
                           if sponsorship != "any" else total)
         with_dealt = await asyncio.to_thread(jobs_db.count_jobs, exclude=None, sponsorship=sponsorship, **filters)
         summary = {
             "total": total,
-            "hidden": {"sponsorship": by_sponsorship - total, "dealt_with": with_dealt - total},
+            "hidden": {"sponsorship": by_sponsorship - total, "dealt_with": with_dealt - total,
+                       "graduation": everyone - total if everyone is not None else 0},
             "collection": await asyncio.to_thread(discovery.collection_status),
         }
 
