@@ -343,8 +343,80 @@ def test_length_limits_hold_whatever_the_model_returns():
     assert max(len(r["bullets"]) for r in data["experience"]) == 4
     assert len(data["projects"]) == 4 and len(data["education"]) == 4 and len(data["certifications"]) == 6
     assert len(data["skills"][0]["items"]) == 15                                    # skills are never cut
-    assert len(data["summary"]) <= 420 and data["summary"].endswith(".")          # ends on a whole sentence
+    assert len(data["summary"]) <= 700 and data["summary"].endswith(".")          # ends on a whole sentence
     assert len(data["projects"][0]["description"]) <= 520 and data["projects"][0]["description"].endswith(".")
+
+
+def _long_summary(sentences=3) -> str:
+    return " ".join(f"{_sentence(21, i)}." for i in range(sentences))
+
+
+def test_a_summary_over_the_asked_length_is_still_printed_whole():
+    summary = _long_summary()
+    assert 420 < len(summary) < 700                       # the old limit dropped its last sentence
+    assert doc_render.build_cv_template_data({**_full_cvdoc("junior"), "summary": summary})["summary"] == summary
+
+
+def test_a_summary_that_runs_long_is_sent_back_once(llm, monkeypatch):
+    replies = [json.dumps({"summary": _long_summary(), "experience": [], "projects": []}),
+               json.dumps({"summary": "Computer Science graduate who builds data services.", "experience": [], "projects": []})]
+    asked = []
+
+    async def reply(system, user, max_tokens=2048):
+        asked.append(user)
+        return replies[len(asked) - 1]
+    monkeypatch.setattr(agent, "_llm", reply)
+    assert _tailored_cv()["summary"] == "Computer Science graduate who builds data services."
+    assert len(asked) == 2 and "2 sentences of at most 400 characters" in asked[1]
+
+
+# ── The whole ad, and the candidate's own rules ──────────────────────────────
+
+def test_the_writers_read_the_whole_ad(llm):
+    job = {**JOB, "description": "About us. " * 600 + "You must know Kotlin."}
+    llm.prompts.clear()
+    for tool in ("generate_tailored_cv", "generate_cover_letter"):
+        asyncio.run(agent.execute_tool(tool, {"job": job, "persona": GRADUATE}))
+    llm_reads = [p for p in llm.prompts if "About us." in p]
+    assert len(llm_reads) >= 2 and all("You must know Kotlin." in p for p in llm_reads)
+
+
+RULES = ("Pantry Planner was built with a teammate: say 'our app' and 'I led the matching'. "
+         "The Brightwave project was a mentor-constructed brief, not a live client product.")
+
+
+def _ruled(**extra) -> dict:
+    return {**copy.deepcopy(GRADUATE), "custom_directives": RULES, **extra}
+
+
+def _reply_with(description: str, bullet: str) -> str:
+    return json.dumps({"summary": "Computer Science graduate.",
+                       "experience": [{"title": "Software Engineering Intern", "employer": "Brightwave Analytics", "bullets": [bullet]}],
+                       "projects": [{"name": "Pantry Planner", "description": description, "tech": ["React"]}]})
+
+
+def test_the_cv_writer_sees_the_candidates_rules(llm):
+    persona = _ruled()
+    persona["history"][0]["employer"] = "Brightwave"
+    llm.prompts.clear()
+    _tailored_cv(persona)
+    assert "candidate_rules" in llm.prompts[0] and "mentor-constructed brief" in llm.prompts[0]
+
+
+def test_a_cv_that_ignores_the_rules_still_credits_shared_and_set_work(llm):
+    persona = _ruled()
+    persona["history"][0]["employer"] = "Brightwave (via a scheme)"
+    llm.reply = json.dumps({**json.loads(_reply_with("A meal planner for game teams.", "Led user research")),
+                            "experience": [{"title": "Software Engineering Intern", "employer": "Brightwave (via a scheme)",
+                                            "bullets": ["Led user research"]}]})
+    cv = _tailored_cv(persona)
+    assert cv["projects"][0]["description"] == "A meal planner for game teams. Built as part of a team."
+    assert cv["experience"][0]["bullets"] == ["Led user research. The brief was set by mentors, not a live client."]
+
+
+def test_a_cv_that_credits_shared_work_is_left_alone(llm):
+    llm.reply = _reply_with("A meal planner built with a teammate.", "Built a FastAPI service")
+    assert _tailored_cv(_ruled())["projects"][0]["description"] == "A meal planner built with a teammate."
 
 
 # ── Fitting a CV to its page target ─────────────────────────────────────────────

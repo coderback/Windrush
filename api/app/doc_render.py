@@ -44,7 +44,8 @@ _env.filters["unbroken"] = lambda text: str(text).replace("++", "+⁠+")
 
 # ── Length limits ────────────────────────────────────────────────────────────────
 # These bound what any doc can put on the page; fitting a CV to its page target is _fitted_cv_html's job.
-_MAX_SUMMARY_CHARS = 420
+SUMMARY_CHARS = 400            # what the writer is asked for: 2 sentences
+_MAX_SUMMARY_CHARS = 700       # far past that, so a whole summary is printed; only a runaway one is cut
 _MAX_ROLES = 4
 _MAX_BULLETS = 4
 MAX_SKILL_GROUPS = 5           # rows, as in the candidate's CV design; extra groups fold into "Other"

@@ -185,6 +185,15 @@ _PROJ_FIRST_PERSON_RE = re.compile(
 _PROJ_SCAFFOLD_RE = re.compile(r"(?i)\bhow it works\b")
 
 
+# Of a job ad, for writing a document from. The feed stores up to 8,000 characters, so this only bounds a pasted page.
+# The old 2,500 stopped before the requirements of many ads: a third name some of their technologies only after it.
+_AD_CHARS = 12000
+
+
+def _ad_text(job: dict) -> str:
+    return (job.get("description") or "")[:_AD_CHARS]
+
+
 def _strip_markup(text: str) -> str:
     t = re.sub(r"(?i)<br\s*/?>", " ", text or "")
     t = re.sub(r"<[^>]+>", " ", t)
@@ -638,9 +647,51 @@ def _issue_lines(findings: list[dict]) -> str:
     for f in findings:
         fix = {"word": "use plain wording instead",
                "opening": "tell the paragraph's story from that project, using only what the candidate data states",
+               "length": f"rewrite it as 2 sentences of at most {doc_render.SUMMARY_CHARS} characters in all, keeping the "
+                         "specialism and the strongest fact",
+               "credit": "say so in a few plain words in that entry, keeping the rest",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
+
+
+# Goes with every prompt that writes CV text: the rules are in the candidate data as 'candidate_rules'.
+_CV_RULES_NOTE = (
+    "CANDIDATE'S RULES: 'candidate_rules' in the candidate data, when present, holds the candidate's own rules on what "
+    "may be claimed. They outrank every other instruction except the JSON shape. Apply each one that touches something "
+    "the CV mentions; never copy a rule out or mention one that doesn't apply. Where a rule gives first-person wording "
+    "('our engine', 'I led the testing'), put it in CV style ('the team's engine', 'led the testing'). Work done with "
+    "others, or set as an exercise or brief by someone else, says so in a few words in its own entry. "
+)
+
+
+def _cv_findings(cv: dict, persona: dict, job: dict, off_names: list[str] = ()) -> list[dict]:
+    """What the CV's one targeted revision has to fix: unbacked claims, shared or set work not credited, a summary too
+    long to print, machine-sounding words, a project the candidate turned off for documents."""
+    return (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_credit(cv, persona)
+            + doc_check.check_summary(cv) + doc_check.check_style("cv", cv)
+            + doc_check.check_off_projects("cv", cv, list(off_names)))
+
+
+def _add_credits(cv: dict, persona: dict) -> tuple[dict, int]:
+    """The CV with a plain sentence on each entry that still doesn't credit shared or set work, and how many it took:
+    the candidate's honesty doesn't depend on the model."""
+    findings = doc_check.check_credit(cv, persona)
+    if not findings:
+        return cv, 0
+    cv = copy.deepcopy(cv)
+    for f in findings:
+        section, i, *_ = f["field"].split(".")
+        entry = cv[section][int(i)]
+        if section == "projects":
+            entry["description"] = f"{(entry.get('description') or '').strip()} {f['credit']}".strip()
+        else:
+            entry["bullets"] = [*(entry.get("bullets") or [])]
+            if entry["bullets"]:
+                entry["bullets"][0] = f"{entry['bullets'][0].strip().rstrip('.')}. {f['credit']}"
+            else:
+                entry["bullets"] = [f["credit"]]
+    return cv, len(findings)
 
 
 _CV_TEXT_SHAPE = ('{"summary": str, "experience": [{"title", "employer", "bullets": [str]}], '
@@ -673,7 +724,7 @@ async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: 
             "You check a tailored CV against the candidate's own data. Fix ONLY the listed issues and leave "
             "every other word as it is. A number, technology, employer or project the candidate data doesn't "
             "state must be removed or replaced by one it does state — never invent, estimate or round one. "
-            "Keep each bullet's meaning and length. Return ONLY JSON in exactly the shape you were given: "
+            f"Keep each bullet's meaning and length. {_CV_RULES_NOTE}Return ONLY JSON in exactly the shape you were given: "
             f"{_CV_TEXT_SHAPE}, same roles and projects in the same order."
         ),
         user=(f"ISSUES TO FIX:\n{_issue_lines(findings)}\n\nCV TEXT (JSON):\n{json.dumps(_cv_text(cv), ensure_ascii=False)}\n\n"
@@ -738,11 +789,11 @@ async def _critique_cv_text(cv: dict, candidate: dict, job: dict) -> tuple[dict 
             "with an issue in 'revised'; copy everything else exactly. STRICT: use only facts the candidate data "
             "states — never add a number, technology, employer or project it doesn't, and never estimate one. Keep "
             "names, the same roles and projects in the same order, and about the same length (the CV must still "
-            "fit one page). If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
+            f"fit one page). {_CV_RULES_NOTE}If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
             f'{{"issues": [str], "revised": {_CV_TEXT_SHAPE}}}.'
         ),
         user=(f"TARGET JOB: {job.get('title', '')} at {job.get('company', '')}\n"
-              f"JOB DESCRIPTION:\n{job.get('description', '')[:2500]}\n\n"
+              f"JOB DESCRIPTION:\n{_ad_text(job)}\n\n"
               f"CV TEXT (JSON):\n{json.dumps(_cv_text(cv), ensure_ascii=False)}\n\n"
               f"CANDIDATE DATA (JSON):\n{json.dumps(candidate, ensure_ascii=False)}"),
         max_tokens=3000,
@@ -769,7 +820,7 @@ async def _critique_letter_text(letter: dict, persona: dict, job: dict, research
             'return an empty \'issues\' list. Return ONLY JSON: {"issues": [str], "paragraphs": [str]}.'
         ),
         user=(f"JOB: {job.get('title', '')} at {job.get('company', '')}\n"
-              f"DESCRIPTION: {job.get('description', '')[:2500]}\n\n"
+              f"DESCRIPTION: {_ad_text(job)}\n\n"
               f"LETTER (JSON):\n{json.dumps({'paragraphs': letter.get('paragraphs', [])}, ensure_ascii=False)}\n\n"
               f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona), ensure_ascii=False)}"
               + (f"\n\nCOMPANY RESEARCH:\n{research}" if research else "")),
@@ -826,7 +877,7 @@ async def _revise_letter_text(letter: dict, findings: list[dict], persona: dict,
         ),
         user=(f"ISSUES TO FIX:\n{_issue_lines(findings)}\n\n"
               f"LETTER (JSON):\n{json.dumps({'paragraphs': letter.get('paragraphs', [])}, ensure_ascii=False)}\n\n"
-              f"JOB: {job.get('title', '')} at {job.get('company', '')}\nDESCRIPTION: {job.get('description', '')[:2500]}\n\n"
+              f"JOB: {job.get('title', '')} at {job.get('company', '')}\nDESCRIPTION: {_ad_text(job)}\n\n"
               f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona), ensure_ascii=False)}"),
         max_tokens=1024,
         label="revise_letter",
@@ -1265,7 +1316,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             user=(
                 f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona))}\n\n"
                 f"JOB: {job.get('title')} at {job.get('company')}\n"
-                f"DESCRIPTION: {job.get('description', '')[:2500]}"
+                f"DESCRIPTION: {_ad_text(job)}"
                 + (f"\n\nPROJECT FOR THE HOOK: {hook_project}" if hook_project else "")
                 + (f"\nPROJECTS FOR THE EVIDENCE, in priority order: {', '.join(evidence_projects)}"
                    if evidence_projects else "")
@@ -1367,6 +1418,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # Contact details are restored from base_cv after generation, so the model never needs them.
         llm_cv = {**base_cv, "contact": {},
                   "projects": _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))}
+        if persona.get("custom_directives"):
+            llm_cv["candidate_rules"] = persona["custom_directives"]
         level = _seniority(persona)
         if level == "junior":
             level_guidance = (
@@ -1375,13 +1428,11 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "experience, reframing duties as transferable competencies (stakeholder management, data "
                 "analysis, operational delivery, working under pressure)."
             )
-            summary_rule = "summary = 3 sentences (~50-60 words)"
         else:
             level_guidance = (
                 "This is an experienced candidate. Lead with scope of ownership, leadership and measurable "
                 "business impact. The CV should fit 1-2 pages."
             )
-            summary_rule = "summary = 3 sentences"
 
         cv = await _llm_json(
             system=(
@@ -1417,7 +1468,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "names (languages, frameworks, datastores, key libraries) drawn from that project's "
                 "'technologies'/'tech_source', omitting evaluation metrics and verbose phrases and normalising to "
                 "the common name (e.g. 'PostgreSQL', 'FastAPI', 'Next.js'). "
-                f"SUMMARY: {summary_rule} leading with a specific specialism + domain + ONE concrete strength "
+                f"SUMMARY: exactly 2 sentences, 35-50 words and at most {doc_render.SUMMARY_CHARS} characters in all, "
+                "leading with a specific specialism + domain + ONE concrete strength "
                 "drawn from the candidate data. Write it in an implied-subject style with NO pronouns at all — "
                 "no 'I', 'me', 'my', 'we', and no 'he', 'she', 'they' (e.g. 'Computer Science graduate "
                 "specialising in…'). Do NOT open with a generic cliché ('Highly motivated', "
@@ -1437,12 +1489,13 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "elevate, foster, underscore, tapestry, landscape. "
                 "Leave 'headline' EMPTY — do not add a title line or echo the target job's role under the "
                 "candidate's name. "
+                f"{_CV_RULES_NOTE}"
                 "Use ONLY facts present in the provided candidate data — do NOT invent employers, dates, "
                 "metrics or skills. Leave 'contact' empty — it is filled in separately."
             ),
             user=(
                 f"TARGET JOB: {job.get('title','')} at {job.get('company','')}\n"
-                f"JOB DESCRIPTION:\n{job.get('description','')[:2500]}\n\n"
+                f"JOB DESCRIPTION:\n{_ad_text(job)}\n\n"
                 f"CANDIDATE DATA (JSON):\n{json.dumps(llm_cv, ensure_ascii=False)}"
             ),
             max_tokens=2048,
@@ -1489,20 +1542,19 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # Check the text against the candidate's data; one targeted revision when it flags something.
         revision = "fallback"
         if not used_fallback:
-            findings = (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_style("cv", cv)
-                        + doc_check.check_off_projects("cv", cv, off_names))
+            findings = _cv_findings(cv, persona, job, off_names)
             revision = "clean"
             if findings:
                 revised = await _revise_cv_text(cv, findings, llm_cv, job)
                 if revised is None:
                     revision = f"{len(findings)} found, bad reply"
                 else:
-                    after = (doc_check.check_facts("cv", revised, persona, job) + doc_check.check_style("cv", revised)
-                             + doc_check.check_off_projects("cv", revised, off_names))
+                    after = _cv_findings(revised, persona, job, off_names)
                     kept = _better(findings, after)
                     revision = f"{len(findings)}->{len(after)} {'kept' if kept else 'rejected'}"
                     if kept:
                         cv = revised
+        cv, credited = _add_credits(cv, persona)
         cv["seniority"] = level  # drives section order in the renderer
 
         # Diagnostic: confirms how often the bad-JSON fallback fires AND whether the
@@ -1510,9 +1562,9 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         final_proj_names = [(p.get("name") or "")[:40] for p in (cv.get("projects") or [])][:5]
         (logger.warning if used_fallback else logger.info)(
             "tailored_cv: fallback=%s, level=%s, skills chosen=%s, added=%s, critique=%d issues %s, revision=%s, "
-            "projects base=%d model=%d final=%d %s | job=%r",
+            "credits added=%d, projects base=%d model=%d final=%d %s | job=%r",
             used_fallback, level, chosen is not None, added_skills, len(review["issues"]),
-            "kept" if review["kept"] else "not kept", revision, base_proj_n, model_proj_n,
+            "kept" if review["kept"] else "not kept", revision, credited, base_proj_n, model_proj_n,
             len(cv.get("projects") or []), final_proj_names, (job.get("title") or "")[:60],
         )
         return {"cv": cv, "template_id": template_id, "review": review}
