@@ -650,6 +650,8 @@ def _issue_lines(findings: list[dict]) -> str:
                "length": f"rewrite it as 2 sentences of at most {doc_render.SUMMARY_CHARS} characters in all, keeping the "
                          "specialism and the strongest fact",
                "credit": "say so in a few plain words in that entry, keeping the rest",
+               "founder": "say what was built or done there instead, naming the product if it helps",
+               "own_company": "say so once in its first bullet in a few plain words, keeping the rest",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
@@ -665,18 +667,28 @@ _CV_RULES_NOTE = (
 )
 
 
+def _own_company_note(persona: dict) -> str:
+    """What the prompts that write CV text say of a company the candidate founded; "" when there's none."""
+    names = ", ".join(doc_check.own_companies(persona))
+    return (f"OWN COMPANY: the candidate founded {names}. Keep that out of the summary: there, never write 'founder', "
+            "'founded' or 'own company'; say what was built or done, naming the product if it helps. In the experience "
+            "section its first bullet says once, in a few plain words, that it is the candidate's own (such as "
+            "'for own product'), and nowhere else. ") if names else ""
+
+
 def _cv_findings(cv: dict, persona: dict, job: dict, off_names: list[str] = ()) -> list[dict]:
     """What the CV's one targeted revision has to fix: unbacked claims, shared or set work not credited, a summary too
-    long to print, machine-sounding words, a project the candidate turned off for documents."""
+    long to print, machine-sounding words, a project the candidate turned off for documents, a founder mention in the
+    summary, a company of their own the experience doesn't say is theirs."""
     return (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_credit(cv, persona)
-            + doc_check.check_summary(cv) + doc_check.check_style("cv", cv)
+            + doc_check.check_founder(cv, persona) + doc_check.check_summary(cv) + doc_check.check_style("cv", cv)
             + doc_check.check_off_projects("cv", cv, list(off_names)))
 
 
 def _add_credits(cv: dict, persona: dict) -> tuple[dict, int]:
-    """The CV with a plain sentence on each entry that still doesn't credit shared or set work, and how many it took:
-    the candidate's honesty doesn't depend on the model."""
-    findings = doc_check.check_credit(cv, persona)
+    """The CV with a plain sentence on each entry that still doesn't credit shared or set work, or say a company is the
+    candidate's own, and how many it took: the candidate's honesty doesn't depend on the model."""
+    findings = doc_check.check_credit(cv, persona) + [f for f in doc_check.check_founder(cv, persona) if f.get("credit")]
     if not findings:
         return cv, 0
     cv = copy.deepcopy(cv)
@@ -713,7 +725,7 @@ def _word_count(value) -> int:
     return sum(len(s.split()) for s in doc_check._flatten(value))
 
 
-async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: dict) -> dict | None:
+async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: dict, note: str = "") -> dict | None:
     """
     One targeted pass over the CV's free text to fix what the document check flagged: claims the
     candidate data doesn't back, and machine-sounding words. Returns the CV with the revised summary,
@@ -724,7 +736,7 @@ async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: 
             "You check a tailored CV against the candidate's own data. Fix ONLY the listed issues and leave "
             "every other word as it is. A number, technology, employer or project the candidate data doesn't "
             "state must be removed or replaced by one it does state — never invent, estimate or round one. "
-            f"Keep each bullet's meaning and length. {_CV_RULES_NOTE}Return ONLY JSON in exactly the shape you were given: "
+            f"Keep each bullet's meaning and length. {_CV_RULES_NOTE}{note}Return ONLY JSON in exactly the shape you were given: "
             f"{_CV_TEXT_SHAPE}, same roles and projects in the same order."
         ),
         user=(f"ISSUES TO FIX:\n{_issue_lines(findings)}\n\nCV TEXT (JSON):\n{json.dumps(_cv_text(cv), ensure_ascii=False)}\n\n"
@@ -775,7 +787,7 @@ def _with_closing_line(paragraphs: list[str]) -> list[str]:
     return paragraphs[:-1] + [f"{last} {_CLOSING_LINE}".strip()]
 
 
-async def _critique_cv_text(cv: dict, candidate: dict, job: dict) -> tuple[dict | None, list[str]]:
+async def _critique_cv_text(cv: dict, candidate: dict, job: dict, note: str = "") -> tuple[dict | None, list[str]]:
     """
     A critique-and-revise pass on writing quality: the model reviews the CV text against _CV_RUBRIC
     and the ad, lists what falls short, and rewrites only those parts. Returns (revised CV or None,
@@ -789,7 +801,7 @@ async def _critique_cv_text(cv: dict, candidate: dict, job: dict) -> tuple[dict 
             "with an issue in 'revised'; copy everything else exactly. STRICT: use only facts the candidate data "
             "states — never add a number, technology, employer or project it doesn't, and never estimate one. Keep "
             "names, the same roles and projects in the same order, and about the same length (the CV must still "
-            f"fit one page). {_CV_RULES_NOTE}If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
+            f"fit one page). {_CV_RULES_NOTE}{note}If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
             f'{{"issues": [str], "revised": {_CV_TEXT_SHAPE}}}.'
         ),
         user=(f"TARGET JOB: {job.get('title', '')} at {job.get('company', '')}\n"
@@ -1420,6 +1432,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                   "projects": _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))}
         if persona.get("custom_directives"):
             llm_cv["candidate_rules"] = persona["custom_directives"]
+        own_note = _own_company_note(persona)
         level = _seniority(persona)
         if level == "junior":
             level_guidance = (
@@ -1489,7 +1502,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "elevate, foster, underscore, tapestry, landscape. "
                 "Leave 'headline' EMPTY — do not add a title line or echo the target job's role under the "
                 "candidate's name. "
-                f"{_CV_RULES_NOTE}"
+                f"{_CV_RULES_NOTE}{own_note}"
                 "Use ONLY facts present in the provided candidate data — do NOT invent employers, dates, "
                 "metrics or skills. Leave 'contact' empty — it is filled in separately."
             ),
@@ -1534,7 +1547,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # stays about the same length (the page fit is measured on the final text).
         review: dict = {"issues": [], "kept": False}
         if not used_fallback and "cv" in _DOC_CRITIQUE:
-            revised, review["issues"] = await _critique_cv_text(cv, llm_cv, job)
+            revised, review["issues"] = await _critique_cv_text(cv, llm_cv, job, own_note)
             if revised is not None:
                 review["kept"] = _critique_holds("cv", cv, revised, persona, job)
                 if review["kept"]:
@@ -1545,7 +1558,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             findings = _cv_findings(cv, persona, job, off_names)
             revision = "clean"
             if findings:
-                revised = await _revise_cv_text(cv, findings, llm_cv, job)
+                revised = await _revise_cv_text(cv, findings, llm_cv, job, own_note)
                 if revised is None:
                     revision = f"{len(findings)} found, bad reply"
                 else:

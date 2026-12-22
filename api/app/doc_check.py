@@ -324,6 +324,44 @@ def check_credit(cv: dict, persona: dict) -> list[dict]:
     return out
 
 
+# Not "Product Owner" or "Assistant to the Founder".
+_OWN_TITLE = re.compile(r"^\W*(?:(?:solo|sole|co)[- ]?)?founder\b|[,&/]\s*(?:co-?)?founder\b|\b(?:business|company)[- ]owner\b|"
+                        r"\bowner[- ](?:operator|manager)\b|\bself[- ]employed\b", re.I)
+_OWN_ROLE = re.compile(r"(?:^|[.;!]\s+)(?:(?:solo|sole|co)[- ]?)?found(?:er|ed)\b", re.I)   # not "reported to the founder"
+_SAYS_OWN = re.compile(r"\b(?:co-?)?found(?:er|ed)\b|\bself[- ](?:founded|employed|started)\b|"
+                       r"\bown (?:[\w-]+ ){0,3}(?:company|business|start-?up|product|platform|venture|service|saas)\b", re.I)
+
+
+def own_companies(persona: dict) -> list[str]:
+    """The employers in the profile's history that the candidate founded, by short name."""
+    return [name for e in persona.get("history") or [] if isinstance(e, dict)
+            if (name := _short_name(e.get("employer", "")))
+            and (_OWN_TITLE.search(e.get("title") or "") or _OWN_ROLE.search((e.get("summary") or "").strip()))]
+
+
+def check_founder(cv: dict, persona: dict) -> list[dict]:
+    """
+    A candidate's own company belongs in the CV's experience, said once and plainly, and not in its summary: in the
+    best study there is, former founders heard back from employers less often, over doubts about fit and commitment.
+    A bare job title there would suggest somebody else employed them.
+    """
+    own = {_norm(n) for n in own_companies(persona)}
+    if not own:
+        return []
+    out = []
+    said = _SAYS_OWN.search(cv.get("summary") or "")
+    if said:
+        out.append({"kind": "founder", "field": "summary", "label": "Summary", "value": "summary",
+                    "message": f"it calls the candidate a founder (“{said.group(0)}”)"})
+    for i, role in enumerate(cv.get("experience") or []):
+        name = _short_name(role.get("employer", ""))
+        if _norm(name) in own and not _SAYS_OWN.search("\n".join([role.get("title") or "", *(role.get("bullets") or [])])):
+            out.append({"kind": "own_company", "field": f"experience.{i}.bullets.0", "label": f"Experience: {name}",
+                        "value": name, "credit": f"{name} is a self-founded company.",
+                        "message": f"it doesn't say {name} is the candidate's own company"})
+    return out
+
+
 def check_summary(cv: dict) -> list[dict]:
     """A CV summary longer than the page has room for."""
     from . import doc_render

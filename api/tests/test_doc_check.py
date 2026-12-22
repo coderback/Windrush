@@ -364,6 +364,36 @@ def test_the_letter_critique_rewrites_the_flagged_paragraph(critique):
     assert out["review"] == {"issues": ["Opening is generic"], "kept": True}
 
 
+# ── The candidate's own company ───────────────────────────────────────────────────────────────
+
+FOUNDER = {"history": [{"employer": "Northgate Labs", "title": "Software Engineer", "summary": "Solo founder of a mapping SaaS. Built solo."},
+                       {"employer": "Brightwave", "title": "Intern", "summary": "Reported to the founder of a founder-led startup."}]}
+
+
+@pytest.mark.parametrize("entry, own", [
+    ({"title": "Founder & CEO"}, True), ({"title": "Self-employed developer"}, True), ({"summary": "Co-founded a mapping SaaS."}, True),
+    ({"summary": "Built the app. Founded with a grant."}, True), ({"title": "Founding Engineer"}, False),
+    ({"title": "CTO & Co-founder"}, True), ({"title": "Product Owner"}, False), ({"title": "Assistant to the Founder"}, False),
+    ({"title": "Product Manager", "summary": "Worked with the founder of a startup."}, False),
+])
+def test_an_own_company_is_told_from_a_job(entry, own):
+    assert doc_check.own_companies({"history": [{"employer": "Northgate Labs", **entry}]}) == (["Northgate Labs"] if own else [])
+
+
+@pytest.mark.parametrize("summary, bullet, kinds", [
+    ("Engineer building maps.", "Built a map renderer for own product.", []),
+    ("Engineer building maps.", "Founded and built a mapping service.", []),
+    ("Solo founder of Northgate Labs.", "Built a map renderer for own mapping product.", ["founder"]),
+    ("Engineer building maps.", "Built a map renderer.", ["own_company"]),
+    ("Founded Northgate Labs.", "Took ownership of the renderer.", ["founder", "own_company"]),
+])
+def test_an_own_company_is_said_in_the_experience_not_the_summary(summary, bullet, kinds):
+    cv = {"summary": summary, "experience": [{"title": "Software Engineer", "employer": "Northgate Labs", "bullets": [bullet]},
+                                             {"title": "Intern", "employer": "Brightwave", "bullets": ["Built a form."]}]}
+    assert [f["kind"] for f in doc_check.check_founder(cv, FOUNDER)] == kinds
+    assert doc_check.check_founder(cv, {"history": FOUNDER["history"][1:]}) == []
+
+
 # ── Shared and set work ───────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("says, kinds", [
