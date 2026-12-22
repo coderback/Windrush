@@ -262,6 +262,78 @@ def check_facts(doc_type: str, doc: dict, persona: dict, job: dict, extra_source
     return findings
 
 
+# How a profile says work was shared, or was an exercise somebody set, what a CV entry can say to match, and the
+# sentence that says it for a CV that doesn't. The CV's words are kept narrow: "for game teams" credits nobody.
+_TEAM = r"(?:team|group|pair)"
+_CREDITS: tuple[tuple[str, re.Pattern, re.Pattern, str], ...] = (
+    ("shared work",
+     re.compile(rf"\b(?:teammates?|{_TEAM} (?:entry|project|effort)|{_TEAM} of (?:\d+|two|three|four|five|six)|"
+                rf"(?:built|made|developed|created|written|entered|worked)(?: \w+)? (?:as|with|in|by) (?:an? |my |our )"
+                rf"(?:\w+ )?(?:{_TEAM}|partner|friend|classmate|colleague))\b", re.I),
+     re.compile(rf"\b(?:teammates?|{_TEAM} (?:entry|project|effort|submission|build)|{_TEAM}['’]s|{_TEAM} of (?:\d+|\w+)|"
+                rf"(?:as|with|in|by|for) (?:an? |the )(?:[\w-]+ ){{0,2}}{_TEAM}|{_TEAM}[- ]built|"
+                r"co-?(?:built|created|developed|authored|wrote)|jointly|"
+                r"with (?:an?|one|two|three) (?:\w+ )?(?:partner|friend|classmate|colleague|developer|engineer)s?)\b", re.I),
+     "Built as part of a team."),
+    ("a set brief",
+     re.compile(r"\b(?:mentor|tutor|employer)-(?:\w+ )?(?:constructed|set|led|written)? ?(?:\w+ )?brief\b|"
+                r"\b(?:simulated|fictional|practice|training) (?:\w+ )?(?:brief|client|project)\b", re.I),
+     re.compile(r"\b(?:mentor|tutor)(?:s|['’]s)?\b|\b(?:simulated|fictional|practice|training|set) (?:[\w-]+ ){0,3}"
+                r"(?:brief|client|project)\b", re.I),
+     "The brief was set by mentors, not a live client."),
+)
+
+
+def _short_name(name: str) -> str:
+    """'Atlas: Route Planner · Hackathon 2026' -> 'Atlas'; 'Northgate (via a scheme)' -> 'Northgate'."""
+    return re.split(r"[:·(]", name or "")[0].strip()
+
+
+def credits_due(persona: dict) -> list[tuple[str, str, str]]:
+    """(section, name, kind) of the profile's projects and roles that were shared work or a set brief, from the
+    candidate's rules (a sentence naming one) and from the entry's own text."""
+    rules = re.split(r"(?<=[.;!])\s+|\n+", persona.get("custom_directives") or "")
+    out = []
+    for section, key, entries in (("projects", "name", persona.get("projects")), ("experience", "employer", persona.get("history"))):
+        for entry in entries or []:
+            name = _short_name(entry.get(key, "")) if isinstance(entry, dict) else ""
+            if len(name) < 3:
+                continue
+            named = re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", re.I)
+            text = [r for r in rules if named.search(r)]
+            if section == "projects":   # a role is done among colleagues anyway, so its own text says nothing here
+                text += _flatten([entry.get(k) for k in ("name", "summary", "problem_solved", "outcomes")])
+            out += [(section, name, kind) for kind, says, _, _ in _CREDITS if any(says.search(t) for t in text)]
+    return out
+
+
+def check_credit(cv: dict, persona: dict) -> list[dict]:
+    """CV entries that don't say the work was shared, or was a set brief, when the profile says it was."""
+    due = credits_due(persona)
+    out = []
+    for section, key, label in (("projects", "name", "Project"), ("experience", "employer", "Experience")):
+        for i, entry in enumerate(cv.get(section) or []):
+            shown = _short_name(entry.get(key, ""))
+            text = "\n".join([entry.get("name") or "", entry.get("description") or "", *(entry.get("bullets") or [])])
+            for kind, _, said, sentence in _CREDITS:
+                if any(s == section and k == kind and _norm(n) == _norm(shown) for s, n, k in due) and not said.search(text):
+                    field = f"{section}.{i}." + ("description" if section == "projects" else "bullets.0")
+                    out.append({"kind": "credit", "field": field, "label": f"{label}: {shown}",
+                                "value": f"{shown}: {kind}", "credit": sentence,
+                                "message": f"it doesn't say {shown} was {kind}"})
+    return out
+
+
+def check_summary(cv: dict) -> list[dict]:
+    """A CV summary longer than the page has room for."""
+    from . import doc_render
+    n = len((cv.get("summary") or "").strip())
+    if n <= doc_render.SUMMARY_CHARS:
+        return []
+    return [{"kind": "length", "field": "summary", "label": "Summary", "value": "summary",
+             "message": f"it is {n} characters, over the {doc_render.SUMMARY_CHARS} it should be"}]
+
+
 def check_off_projects(doc_type: str, doc: dict, names: list[str]) -> list[dict]:
     """A document that still names a project the candidate turned off for CVs and letters (by its short name)."""
     fields = _letter_fields(doc) if doc_type == "cover_letter" else _cv_fields(doc)
@@ -349,6 +421,10 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
         return {"pages": pages, "checks": checks}
 
     data = doc_render.build_cv_template_data(doc)
+    if (doc.get("summary") or "").strip():
+        whole = _squash(doc_render._depersonalise(doc["summary"]))
+        add("Your whole summary is printed", whole in flat,
+            "Nothing cut" if whole in flat else "The end of your summary is cut off: shorten it")
     add("Your name is at the top", _squash(data["name"]) in _squash(text[:300]), data["name"] or "No name")
     contact = doc.get("contact") or {}
     for key, label in (("email", "Email"), ("phone", "Phone")):
@@ -388,7 +464,7 @@ def check_document(doc_type: str, doc: dict, persona: dict, job: dict | None = N
     job = job or {}
     report = {
         "keywords": check_keywords(doc_type, doc, persona, job),
-        "facts": check_facts(doc_type, doc, persona, job),
+        "facts": check_facts(doc_type, doc, persona, job) + (check_credit(doc, persona) if doc_type == "cv" else []),
         "style": check_style(doc_type, doc),
         "ats": None,
     }

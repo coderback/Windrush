@@ -362,3 +362,36 @@ def test_the_letter_critique_rewrites_the_flagged_paragraph(critique):
     out = _generate("letter")
     assert out["letter"]["paragraphs"][0] == "Northwind's API platform is where I want to build."
     assert out["review"] == {"issues": ["Opening is generic"], "kept": True}
+
+
+# ── Shared and set work ───────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("says, kinds", [
+    ("Atlas was a team entry: say 'our engine'.", ["shared work"]),
+    ("Atlas was built with a teammate.", ["shared work"]),
+    ("Atlas was a mentor-constructed brief, not a live client product.", ["a set brief"]),
+    ("Atlas has no paying customers. Beacon was a team entry.", []),        # a rule about another project
+    ("Atlas won no prize.", []),
+])
+def test_the_rules_say_which_work_was_shared_or_set(says, kinds):
+    persona = {"projects": [{"name": "Atlas: Route Planner · Hackathon 2026"}], "custom_directives": says}
+    assert [k for _, _, k in doc_check.credits_due(persona)] == kinds
+
+
+@pytest.mark.parametrize("text, kinds", [
+    ("Built with a teammate at a hackathon.", ["shared work"]),
+    ("Entered as a team; I led the performance work.", ["shared work"]),
+    ("Helps teams plan sprints with a colleague's calendar.", []),
+])
+def test_a_projects_own_text_says_it_was_shared(text, kinds):
+    assert [k for _, _, k in doc_check.credits_due({"projects": [{"name": "Atlas", "outcomes": text}]})] == kinds
+
+
+@pytest.mark.parametrize("description, credited", [
+    ("A route planner for delivery teams.", False), ("The team's route planner; led the search work.", True),
+    ("Route planner, a team entry.", True), ("Built in a team of three.", True), ("Co-built route planner.", True),
+])
+def test_a_cv_entry_has_to_credit_the_team(description, credited):
+    persona = {"projects": [{"name": "Atlas: Route Planner"}], "custom_directives": "Atlas was a team entry."}
+    found = doc_check.check_credit({"projects": [{"name": "Atlas: Route Planner", "description": description}]}, persona)
+    assert (found == []) is credited

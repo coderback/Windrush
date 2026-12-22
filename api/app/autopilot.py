@@ -223,6 +223,10 @@ def document_problems(cv: dict, letter: dict, persona: dict, job: dict, research
             messages = list(dict.fromkeys(f["message"] for f in findings))
             out.append(f"{name} says something your profile doesn't back: " + "; ".join(messages[:3])
                        + (f" and {len(messages) - 3} more" if len(messages) > 3 else ""))
+    uncredited = doc_check.check_credit(cv or {}, persona or {})
+    if uncredited:
+        out.append("The tailored CV leaves out something your profile is clear about: "
+                   + "; ".join(f["message"] for f in uncredited) + ".")
     barred = agent.opening_names_barred_project(letter or {}, persona or {})
     if barred:
         out.append(f"The cover letter opens on {', '.join(barred)}, which you keep out of openings.")
