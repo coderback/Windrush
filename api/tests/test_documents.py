@@ -419,6 +419,29 @@ def test_a_cv_that_credits_shared_work_is_left_alone(llm):
     assert _tailored_cv(_ruled())["projects"][0]["description"] == "A meal planner built with a teammate."
 
 
+def _founder() -> dict:
+    persona = copy.deepcopy(GRADUATE)
+    persona["history"][0]["summary"] = "Solo founder of an analytics product."
+    return persona
+
+
+def test_the_cv_writer_is_told_where_an_own_company_belongs(llm):
+    llm.prompts.clear()
+    _tailored_cv(_founder())
+    assert "OWN COMPANY: the candidate founded Brightwave" in llm.prompts[0]
+    llm.prompts.clear()
+    _tailored_cv(GRADUATE)
+    assert not any("OWN COMPANY" in p for p in llm.prompts)
+
+
+def test_a_role_at_an_own_company_says_so_even_when_the_model_doesnt(llm):
+    llm.reply = _reply_with("A meal planner.", "Built a FastAPI service")
+    assert _tailored_cv(_founder())["experience"][0]["bullets"] == [
+        "Built a FastAPI service. Brightwave Analytics is a self-founded company."]
+    llm.reply = _reply_with("A meal planner.", "Built a FastAPI service for own product")
+    assert _tailored_cv(_founder())["experience"][0]["bullets"] == ["Built a FastAPI service for own product"]
+
+
 # ── Fitting a CV to its page target ─────────────────────────────────────────────
 
 def _one_role_junior() -> dict:
