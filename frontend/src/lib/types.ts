@@ -400,7 +400,9 @@ export interface AutopilotStatus {
 
 export type AutopilotOutcome =
   | "running" | "submitted" | "unconfirmed" | "ready" | "needs_you" | "awaiting_code" | "skipped" | "failed"
-  | "dismissed";
+  | "dismissed"
+  /** Was waiting, and the user has applied to the job since: worked out by the API when the runs are read. */
+  | "applied";
 
 export interface AutopilotRun {
   id: string;

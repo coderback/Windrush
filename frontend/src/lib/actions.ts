@@ -1,7 +1,11 @@
+import { RUNS_URL } from "./autopilot";
 import { load, mutate, peek, requestJson } from "./store";
 import type { Analysis, Application, Job } from "./types";
 
 const APPS = "/api/applications";
+
+/** Autopilot's waiting lists leave out jobs you've applied to, so they're read again when an application changes. */
+const refreshRuns = () => { load(RUNS_URL, { force: true }).catch(() => {}); };
 
 function findTracked(apps: Application[] | undefined, job: Pick<Job, "company" | "title">): Application | undefined {
   const c = (job.company || "").toLowerCase(), t = (job.title || "").toLowerCase();
@@ -31,6 +35,7 @@ export async function markApplied(job: Job, fit?: Analysis | null): Promise<{ id
     }),
   });
   await load<Application[]>(APPS, { force: true }).catch(() => undefined);
+  refreshRuns();
   return res;
 }
 
@@ -53,6 +58,7 @@ export async function setStatus(appId: string, status: string, notes?: string) {
     if (status === "Applied" && a.status !== "Applied") next.date_applied = new Date().toISOString().slice(0, 10);
     return next;
   }));
+  refreshRuns();
 }
 
 /** "Not for me": track the job as Discarded, which also keeps it out of the feed from now on. */

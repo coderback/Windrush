@@ -1040,6 +1040,32 @@ def test_blockers_lists_the_answers_that_would_free_the_most(ada, world, client_
     assert [b["question"] for b in left] == sorted([CLEARANCE, "Have you worked here before?"])     # answered: gone
 
 
+def test_a_job_the_user_has_applied_to_leaves_the_waiting_lists(ada, world, client_for):
+    world.previews["alpha"] = _preview(CLEARANCE)
+    _run(ada)                                                # alpha waits on a question; beta and gamma would have gone
+    client = client_for(ada)
+
+    def shown():
+        return {r["company"]: r["outcome"] for r in client.get("/autopilot/runs").json() if r["company"] in ("alpha", "beta", "gamma")}
+    before = {"alpha": "needs_you", "beta": "ready", "gamma": "ready"}
+    assert shown() == before and len(client.get("/autopilot/blockers").json()) == 1
+
+    apps = {c: tracker.add_application(ada, {"title": f"Graduate Engineer {c}", "company": c}, {}, "", {}, status="Saved")
+            for c in ("alpha", "beta")}
+    tracker.add_application(ada, {"title": "Graduate Data Engineer", "company": "gamma"}, {}, "", {}, status="Applied")
+    assert shown() == before                                 # saved isn't applied, and nor is another job there
+    tracker.update_status(apps["beta"], "Discarded", user_id=ada)
+    assert shown() == before
+
+    for app_id, status in zip(apps.values(), ("Applied", "Rejected")):
+        tracker.update_status(app_id, status, user_id=ada)
+    assert shown() == {**before, "alpha": "applied", "beta": "applied"}
+    assert client.get("/autopilot/blockers").json() == []
+    assert _runs(ada)["alpha"]["outcome"] == "needs_you"     # only shown so: moved back, it waits again
+    tracker.update_status(apps["alpha"], "Saved", user_id=ada)
+    assert shown()["alpha"] == "needs_you" and len(client.get("/autopilot/blockers").json()) == 1
+
+
 def test_a_scheduled_user_is_picked_up_soon_after_answering(ada, world, monkeypatch):
     started = []
     monkeypatch.setattr(autopilot, "start", lambda uid: started.append(uid))
