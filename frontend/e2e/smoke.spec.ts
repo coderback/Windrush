@@ -838,6 +838,7 @@ test("autopilot: practice runs, the queue, answering a held question and turning
     run("4", "awaiting_code", { reasons: ["The job site emailed you a code: “A verification code was sent to "
                                           + "sam@example.com.” Type it in here within 10 minutes and Windrush will "
                                           + "enter it and send the application."] }),
+    run("5", "applied", { practice: true }),
   ];
   let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false, rules: {} };
   const puts: object[] = [];
@@ -906,6 +907,10 @@ test("autopilot: practice runs, the queue, answering a held question and turning
   await expect(page.getByRole("tabpanel")).toContainText("Would have sent");
   await page.getByRole("tab", { name: /Skipped/ }).click();
   await expect(page.getByRole("tabpanel")).toContainText("under your threshold");
+  // One you've since applied to is here, out of the queue and the practice list, with nothing left to do.
+  const applied = page.getByRole("listitem").filter({ hasText: "Graduate Engineer 5" });
+  await expect(applied).toContainText("You applied");
+  await expect(applied.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
 
   // Sending asks first.
   await page.getByRole("button", { name: "Send applications" }).click();

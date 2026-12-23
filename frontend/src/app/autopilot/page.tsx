@@ -34,12 +34,13 @@ const OUTCOME: Record<AutopilotOutcome, { label: string; tone: ChipTone }> = {
   skipped: { label: "Skipped", tone: "neutral" },
   failed: { label: "Didn't work", tone: "danger" },
   dismissed: { label: "Dismissed", tone: "neutral" },
+  applied: { label: "You applied", tone: "positive" },
 };
 
 const TAB_OF: Record<AutopilotOutcome, Tab> = {
   needs_you: "queue", unconfirmed: "queue", running: "queue", awaiting_code: "queue",
   submitted: "sent", ready: "practice",
-  skipped: "other", failed: "other", dismissed: "other",
+  skipped: "other", failed: "other", dismissed: "other", applied: "other",
 };
 const RETRYABLE = new Set<AutopilotOutcome>(["needs_you", "failed", "skipped", "ready", "dismissed"]);
 const DISMISSABLE = new Set<AutopilotOutcome>(["needs_you", "failed", "skipped", "ready", "unconfirmed"]);
@@ -497,7 +498,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
             {unopened ? "Fill it in now" : run.outcome === "needs_you" && blank > 0 ? "Try again with my answers" : "Try again"}
           </button>
         )}
-        {run.outcome !== "submitted" && run.job_url && (
+        {run.outcome !== "submitted" && run.outcome !== "applied" && run.job_url && (
           <Link href={jobHref(jobKey(job))} onClick={() => rememberJob(job)} className={buttonClass("secondary", "xs")}>
             <Icon name="arrowRight" size={13} />Apply myself
           </Link>
@@ -614,7 +615,7 @@ export default function AutopilotPage() {
     queue: "Nothing is waiting for you. Forms autopilot holds back show up here with the reasons.",
     sent: settings?.live ? "Nothing sent yet." : "Nothing is sent in practice mode. Switch to Send applications when you're ready.",
     practice: "Practice runs show here: forms that passed every check and would have been sent.",
-    other: "Jobs autopilot skipped (fit too low, a stretch, closed since) or couldn't fill show here.",
+    other: "Jobs autopilot skipped (fit too low, a stretch, closed since) or couldn't fill, and ones you've applied to yourself, show here.",
   };
 
   return (

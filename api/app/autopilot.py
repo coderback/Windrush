@@ -1094,10 +1094,25 @@ def nudge(user_id: str) -> None:
 
 # ── What's holding applications up ────────────────────────────────────────────────────────────
 
+_APPLIED = tracker.VALID_STATUSES - {*tracker._BEFORE_APPLYING, "Discarded"}
+
+
+def _applied_to(user_id: str, runs: list[dict]) -> set[str]:
+    """The ids of the waiting runs (held, or practice runs that would have gone) whose job the user has applied to since.
+    Worked out each time rather than kept, so it follows their applications: one moved back to Saved waits again."""
+    index = tracker.application_index(user_id, _APPLIED)
+    return {r["id"] for r in runs if r["outcome"] in ("needs_you", "ready")
+            and index.find({"title": r["job_title"], "company": r["company"], "url": r["job_url"]}, certain_only=True)}
+
+
 async def shown_runs(user_id: str) -> list[dict]:
-    """The user's runs as the page shows them: questions with their context, and lists in full on forms still held."""
+    """The user's runs as the page shows them: questions with their context, and lists in full on forms still held. One
+    whose job they've applied to is "applied", an outcome only shown, never kept."""
     runs = tracker.list_autopilot_runs(user_id)
+    applied = _applied_to(user_id, runs)
     for run in runs:
+        if run["id"] in applied:
+            run["outcome"], run["reasons"] = "applied", []
         if run["outcome"] == "needs_you":
             run["questions"] = await _whole_lists(run["questions"], run["job_url"])
         run["questions"] = answers.presentable(run["questions"])
@@ -1181,8 +1196,10 @@ def blockers(user_id: str) -> list[dict]:
     cfg, bank = settings(user_id), tracker.list_answers(user_id)
     skip_optional = cfg["skip_optional"]
     found: dict[tuple, dict] = {}
-    for row in tracker.list_autopilot_runs(user_id, limit=100_000):
-        if row["outcome"] != "needs_you":
+    rows = tracker.list_autopilot_runs(user_id, limit=100_000)
+    applied = _applied_to(user_id, rows)
+    for row in rows:
+        if row["outcome"] != "needs_you" or row["id"] in applied:
             continue
         row["questions"] = answers.presentable(row["questions"])
         blank, drafted, other = open_questions(row["questions"], skip_optional)
