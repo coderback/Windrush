@@ -486,6 +486,17 @@ def _drop_off_projects(cv_projects: list, persona: dict) -> list:
     return [p for p in cv_projects or [] if not (_project_keys(p.get("name", "")) & off)]
 
 
+def _drop_employer_projects(cv: dict) -> list:
+    """The CV's projects without any that is an employer in its experience too: a candidate's own product is often in
+    the profile as both ('RootLayer' and 'Rootlayer Ltd'), and a one-page CV shouldn't spend two entries on it."""
+    def key(name: str) -> str:
+        short = re.sub(r"\W+(?:ltd|limited|llp|plc|inc|llc)\W*$", "", doc_check._short_name(name), flags=re.I)
+        return re.sub(r"[^a-z0-9]", "", short.lower())
+
+    employers = {key(r.get("employer", "")) for r in doc_render.printed_roles(cv) if r.get("bullets")} - {""}
+    return [p for p in cv.get("projects") or [] if key(p.get("name", "")) not in employers]
+
+
 def opening_names_barred_project(letter: dict, persona: dict) -> list[str]:
     """Projects the candidate keeps out of a letter's opening (Project.not_in_opening) that its first paragraph names."""
     first = next(iter(letter.get("paragraphs") or []), "")
@@ -1546,6 +1557,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
                 "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
                 "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
+                "Never select one that is also an employer in 'experience' (the same product or company): its strongest "
+                "facts go in that role's bullets, and another project takes the place. "
                 "Write a tailored 'description' as ONE paragraph of 2-3 full sentences (~40-55 words): what the "
                 "project is and what it achieves (include ONE real quantified outcome from its 'outcomes' when "
                 "available — never invent, estimate or round a number), then HOW IT WORKS — its architecture, "
@@ -1609,6 +1622,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             cv["projects"] = _drop_off_projects(cv["projects"], tool_input.get("persona", {}))
         if cv.get("experience") and base_cv.get("experience"):
             cv["experience"] = _restore_role_dates(cv["experience"], base_cv["experience"])
+        # Nor does one the experience already covers (after the dates, which decide the roles that are printed).
+        cv["projects"] = _drop_employer_projects(cv)
         if not cv.get("name"):
             cv["name"] = base_cv["name"]
         # The ad's terms the candidate lists as skills but the model left out go into the skills rows.

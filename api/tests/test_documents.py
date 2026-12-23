@@ -442,6 +442,33 @@ def test_a_role_at_an_own_company_says_so_even_when_the_model_doesnt(llm):
     assert _tailored_cv(_founder())["experience"][0]["bullets"] == ["Built a FastAPI service for own product"]
 
 
+@pytest.mark.parametrize("project, employer, kept", [
+    ("RootLayer", "Rootlayer", False),
+    ("RootLayer: Compliance Platform · Hackathon", "Rootlayer Ltd", False),
+    ("Root", "Rootlayer", True),                       # a different name, not a spelling of the same one
+    ("Meal Planner", "Rootlayer", True),
+])
+def test_a_project_that_is_also_an_employer_is_listed_once(project, employer, kept):
+    cv = {"experience": [{"employer": employer, "bullets": ["Built it."]}], "projects": [{"name": project}]}
+    assert bool(agent._drop_employer_projects(cv)) is kept
+
+
+def test_a_project_stays_when_its_role_is_not_on_the_page():
+    project = [{"name": "Rootlayer"}]
+    old = {"employer": "Rootlayer", "end_date": "01/2015", "bullets": ["Built it."]}
+    newer = [{"employer": f"Firm {i}", "end_date": f"01/202{i}", "bullets": ["Did it."]} for i in range(4)]
+    assert agent._drop_employer_projects({"experience": [old, *newer], "projects": project}) == project
+    assert agent._drop_employer_projects({"experience": [{**old, "bullets": []}], "projects": project}) == project
+
+
+def test_the_written_cv_does_not_repeat_an_employer_as_a_project(llm):
+    persona = copy.deepcopy(GRADUATE)
+    persona["projects"].append({"name": "Brightwave Analytics: Dashboard", "problem_solved": "Reports took days."})
+    llm.reply = json.dumps({"summary": "S.", "experience": [{"title": "Data Intern", "employer": "Brightwave Analytics", "bullets": ["Built a service."]}],
+                            "projects": [{"name": "Brightwave Analytics: Dashboard", "description": "D."}, {"name": "Meal Planner", "description": "M."}]})
+    assert [p["name"] for p in _tailored_cv(persona)["projects"]] == ["Meal Planner"]
+
+
 # ── Fitting a CV to its page target ─────────────────────────────────────────────
 
 def _one_role_junior() -> dict:
@@ -640,6 +667,7 @@ def test_the_letter_leaves_out_the_street_address():
     ("London / Remote", ["Recruitment Team,", "Acme Robotics,", "London."]),
     ("", ["Recruitment Team,", "Acme Robotics."]),
     ("United Kingdom", ["Recruitment Team,", "Acme Robotics."]),
+    ("Remote; Europe; Switzerland; Poland; United Kingdom", ["Recruitment Team,", "Acme Robotics."]),
 ])
 def test_the_letter_is_addressed_to_the_employers_recruitment_team(location, lines):
     assert doc_render._letter_recipient_lines("Acme Robotics", location) == lines
@@ -669,6 +697,12 @@ def test_the_letter_is_addressed_to_the_employers_recruitment_team(location, lin
     ("Full-Time – London", "London"),
     ("Belfast  United Kingdom", "Belfast"),
     ("London Metropolitain Area", "London"),
+    ("Remote; Europe; United States; New York; United Kingdom", ""),   # open across a region: no one town
+    ("EMEA (Remote)", ""),
+    ("World Wide - Remote", ""),
+    ("Anywhere (subject to approval)", ""),
+    ("London; Europe", "London"),
+    ("Eastleigh, UK", "Eastleigh"),
     ("Remote", ""),
 ])
 def test_the_letter_takes_the_town_from_however_the_employer_writes_it(location, town):
