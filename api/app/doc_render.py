@@ -227,6 +227,11 @@ def _first_sentence(text: str) -> str:
 
 # ── template-data builders (apply trimming/defaults) ────────────────────────────
 
+def printed_roles(cv: dict) -> list[dict]:
+    """The roles a CV has room for, most recent first."""
+    return sorted(cv.get("experience") or [], key=_render_recency, reverse=True)[:_MAX_ROLES]
+
+
 def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
     """Render-ready CV data. `fit` is a step from _FIT_STEPS: the layout classes and trims to apply."""
     cv = cv or {}
@@ -234,7 +239,7 @@ def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
     max_bullets = 3 if "three_bullets" in fit else _MAX_BULLETS
 
     experience = []
-    for role in sorted(cv.get("experience") or [], key=_render_recency, reverse=True)[:_MAX_ROLES]:
+    for role in printed_roles(cv):
         bullets = [b.strip() for b in (role.get("bullets") or []) if b and b.strip()][:max_bullets]
         experience.append({
             "title": (role.get("title") or "").strip(),
@@ -370,6 +375,11 @@ _NOT_THE_TOWN_YET = re.compile(
 _NOT_THE_TOWN_ANY_MORE = re.compile(rf"\s+(?:campus|metropol[a-z]+ area|remote(?: work)?|{_COUNTRY})$", re.I)
 _NOT_A_TOWN = re.compile(rf"^(?:{_COUNTRY}\b|(?:hybrid|remote|on-?site|office|home|multiple locations|various|see listing|telecommute)$)", re.I)
 
+# A job open across a region has no one town, so none of the places listed after it is where the letter goes either
+# ("Remote; Europe; Switzerland; Poland").
+_REGION = re.compile(r"^(?:(?:all )?europe(?:an union)?|eu|emea|apac|amer(?:icas)?|global(?:ly)?|world ?-?wide|anywhere\b.*|"
+                     r"flexible(?: location)?)$", re.I)
+
 
 def _letter_town(location: str) -> str:
     """The first town in a job's location, whichever way the employer's system writes it: no country, work setting or
@@ -380,6 +390,8 @@ def _letter_town(location: str) -> str:
         # What follows it: a street number ("-1 Chapel Qtr", " 10 Mays Meadow"), a site ("London - Shell Centre").
         part = re.split(r"[\s-]+\d|^\d|\s+[-–—]\s+", part.strip())[0]
         part = _NOT_THE_TOWN_ANY_MORE.sub("", part).strip(" -–—")
+        if _REGION.match(part):
+            return ""
         if part and not _NOT_A_TOWN.match(part):
             return part.title() if part.isupper() and len(part) > 3 else part
     return ""
