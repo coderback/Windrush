@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from . import agent, doc_check, standing, tracker, verify
+from . import agent, ai_rules, doc_check, standing, tracker, verify
 from .models import is_present_end_date
 
 logger = logging.getLogger("windrush.answers")
@@ -183,6 +183,7 @@ class Fact:
 _YES_NO_FACTS = (
     ("core_info", "right_to_work_uk", "Right to work / work authorisation in the UK", True),
     ("core_info", "require_sponsorship", "Require visa sponsorship to work in the UK, now or in the future", True),
+    ("core_info", "require_sponsorship_now", "Require visa sponsorship to work in the UK at present, today", True),
     ("core_info", "has_government_ties", "Has government ties", False),
     ("core_info", "holds_other_nationality", "Currently holds another (dual) nationality or citizenship", False),
     ("core_info", "held_other_nationality", "Previously held another nationality or citizenship", False),
@@ -317,6 +318,8 @@ def profile_facts(persona: dict, today: date | None = None) -> list[Fact]:
     add("based_in", "Town or city where they live and are based: their current location", based)
     for section, field, label, uk in _YES_NO_FACTS:
         value = sections[section].get(field)
+        if field == "require_sponsorship_now" and core.get("require_sponsorship") is False:
+            continue        # settled by never needing it
         if isinstance(value, bool):
             facts.append(Fact(field, label, "Yes" if value else "No", uk=uk, yes_no=True))
     # The details only follow a "Yes": text left over from an earlier answer says nothing.
@@ -396,7 +399,8 @@ def profile_facts(persona: dict, today: date | None = None) -> list[Fact]:
 def bank_facts(bank: list[dict], company: str = "") -> list[Fact]:
     """Saved fact answers this form may reuse: general ones, and those saved for this employer."""
     facts = []
-    for n, entry in enumerate(e for e in bank if e.get("kind") == "fact" and _bank_applies(e, company)):
+    for n, entry in enumerate(e for e in bank if e.get("kind") == "fact" and _bank_applies(e, company)
+                              and not ai_rules.asks_if_used(e.get("question"))):
         about = f" (for {entry['company']})" if entry.get("company") else ""
         facts.append(Fact(f"saved_{n + 1}", f"Saved answer to “{entry['question']}”{about}", entry["answer"],
                           source="saved", yes_no=_polarity(entry["answer"]) is not None
@@ -744,6 +748,32 @@ def _says_yes_or_no(answer: str, cited: list[Fact], question: str) -> bool:
     return polarity and any(mentions(part, question) for f in cited if f.summary for part in _parts(f.value))
 
 
+def sponsorship_theirs(question: dict, facts: dict[str, Fact], cited: list[Fact] = (), job_location: str = "") -> str:
+    """
+    Why a yes or no about visas is the user's to give, or ''. Someone who needs no sponsorship now but will later has two
+    true answers: a question that gives no time, or an answer that rests on the other time's, isn't for Windrush to settle.
+    A right to work that ends isn't a yes to a lasting one either.
+    """
+    if not about_uk(question["question"], job_location):
+        return ""
+    text = f"{question['question']} {question.get('details') or ''}"
+    # Small print that only offers it ("we are able to sponsor") doesn't make the question about needing it.
+    asked = verify.sponsorship_when(question["question"]) or verify.asks_if_needed(text)
+    when, ever, today = asked and verify.sponsorship_when(text), facts.get("require_sponsorship"), facts.get("require_sponsorship_now")
+    if when and ever and ever.value == "Yes" and not (today and today.value == "Yes"):
+        rests = {{"require_sponsorship": "later", "require_sponsorship_now": "now"}.get(f.id)
+                 or (verify.sponsorship_when(f.label) if f.source == "saved" else "") for f in cited} - {""}
+        if when == "unsaid" and "unsaid" not in rests:
+            return ("It asks about sponsorship without saying when: you'll need it later, but maybe not now. Answer it once "
+                    "and Windrush uses that wherever it's asked this way")
+        if when != "unsaid" and (rests and when not in rests or when == "now" and not cited and today is None):
+            return ("It asks whether you need sponsorship now, and your profile only says you will at some point"
+                    if when == "now" else "It asks about sponsorship later as well as now")
+    if facts.get("visa_expiry") and verify.asks_lasting_right(text) and not any(f.source == "saved" for f in cited):
+        return "It asks for a right to work that lasts, and your visa has an end date"
+    return ""
+
+
 _SPOKEN = re.compile(r"\b(?:primary|first|native|main)\s+(?:spoken\s+)?language\b|\bmother\s+tongue\b|\bnative\b.{0,20}\bspeaker\b", re.I)
 
 
@@ -826,6 +856,9 @@ def resolve_fact(question: dict, reading: dict, facts: dict[str, Fact], job_loca
     if len(cited) == 1 and first.yes_no and not _NEGATED.search(text):
         if _polarity(answer) is not None and _polarity(answer) != _polarity(first.value):
             return None
+    says = _polarity(answer)
+    if says is not None and sponsorship_theirs(question, facts, cited, job_location) and not (says is False and verify.asks_lasting_right(text)):
+        return None
     return answer, cited
 
 
@@ -855,6 +888,8 @@ _READ_SYSTEM = (
     "the salary expectations fact; cite it and Windrush picks the band that holds the figure.\n"
     "- Read the question's direction: 'Will you require sponsorship?' and 'Can you work without "
     "sponsorship?' take opposite answers from the same fact.\n"
+    "- Needing sponsorship now and needing it now or in the future are two facts: cite the one whose time the question "
+    "asks about ('currently' is now; 'will you' and 'in the future' are the other).\n"
     "- Answer just what is asked, taken from the fact: the year from a degree's dates, not the whole degree "
     "line; 'Immediately' for a start date when the candidate can start immediately, never 'Yes'.\n"
     "- When the question asks for more than the facts state (a visa's type and its expiry date, when only the "
@@ -1059,7 +1094,7 @@ async def plan_answers(questions: list[dict], persona: dict, job: dict, cover_le
     """What each written question asks for and which piece of the candidate's work answers it, by position: {asks, evidence,
     angle, missing}, planned together so that a form's answers don't all tell one story. `missing` is what only the
     candidate can say. {} when it couldn't be planned: each is then written on its own, as before."""
-    user = (f"JOB: {job.get('title', '')} at {job.get('company', '')}\nADVERT: {(job.get('description') or '')[:2500]}\n\n"
+    user = (f"JOB: {job.get('title', '')} at {job.get('company', '')}\nADVERT: {agent._ad_text(job)}\n\n"
             + ("ALREADY ON THIS FORM:\n" + "\n".join(f"- {r['question'][:200]}: {r['answer'][:600]}" for r in settled) + "\n\n"
                if settled else "")
             + ("SAVED ANSWERS TO SIMILAR QUESTIONS:\n" + "\n".join(f"- {e['question'][:200]}: {e['answer'][:400]}" for e in saved)
@@ -1123,7 +1158,7 @@ async def _write(question: dict, persona: dict, job: dict, cover_letter: str, sa
             + (planned + "\n" if planned else "")
             + ("ELSEWHERE ON THIS FORM:\n" + "\n".join(f"- {e}" for e in elsewhere) + "\n\n" if elsewhere else "")
             + f"JOB: {job.get('title', '')} at {job.get('company', '')}\n"
-            f"ADVERT: {(job.get('description') or '')[:3000]}\n\n"
+            f"ADVERT: {agent._ad_text(job)}\n\n"
             + ("SAVED ANSWERS TO SIMILAR QUESTIONS:\n"
                + "\n".join(f"- {e['question']}: {e['answer']}" for e in saved) + "\n\n" if saved else "")
             + (f"COVER LETTER FOR THIS JOB:\n{cover_letter[:3000]}\n\n" if cover_letter.strip() else "")
@@ -1466,6 +1501,10 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
     company, job_id = job.get("company", ""), str(job.get("job_id") or "")
     results: list[dict | None] = [None] * len(questions)
 
+    # An employer that wants the candidate's own writing gets no drafts, nor an answer approved for somebody else.
+    rule = await ai_rules.rule_for(job, questions)
+    theirs_to_write = rule is not None and rule.strict
+
     # The very question answered before: reused as saved, when it fits the form's options.
     for i, q in enumerate(questions):
         if unclear(q):
@@ -1473,6 +1512,12 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
                           "unclear": True}
             continue
         entry = _saved_match(q, bank, company, job_id)
+        for_this = entry and job_id and entry.get("job_id") == job_id
+        if ai_rules.asks_if_used(in_full(q)) and not for_this:
+            results[i] = _result(q, "fact", "needs_you", because="Only you can say how AI was used in this application")
+            continue
+        if entry and theirs_to_write and entry["kind"] == "written" and not (for_this or entry.get("company")):
+            entry = None
         if entry:
             answer = pick_answer(q, entry["answer"]) if entry["kind"] == "fact" else entry["answer"]
             if not answer and (q.get("saved_only") or q.get("partial")):
@@ -1521,7 +1566,8 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
                 results[i] = _result(q, "fact", "saved" if saved else "profile", answer, _because(rests_on),
                                      saved.bank_id if saved else "")
             else:
-                results[i] = _result(q, "fact", "needs_you", because="Nothing you've saved says this")
+                results[i] = _result(q, "fact", "needs_you",
+                                     because=sponsorship_theirs(q, by_id, (), job.get("location", "")) or "Nothing you've saved says this")
 
     if unattended is not None:
         blanks = [i for i in pending if i not in written and results[i]["source"] == "needs_you"]
@@ -1542,10 +1588,15 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
                 results[i] = left_out({**questions[i], "kind": "written"}, so_far[i - 1] if i else None)
         written = [i for i in written if results[i] is None]
         theirs = doc_check.persona_text(persona)
-        own = [e for e in bank if standing.only_their_own_names(e.get("answer") or "", theirs)]
+        own = [] if theirs_to_write else [e for e in bank if standing.only_their_own_names(e.get("answer") or "", theirs)]
         for n, entry in (await _same_written([questions[i] for i in written], own, company)).items():
             results[written[n]] = _approved(questions[written[n]], entry)
         written = [i for i in written if results[i] is None]
+
+    if theirs_to_write:
+        for i in written:
+            results[i] = _result(questions[i], "written", "needs_you", because=rule.for_answer())
+        written = []
 
     saved_written = [e for e in bank if e.get("kind") == "written" and _bank_applies(e, company) and not _of_another_job(e, job_id)]
     likes = {i: _similar(questions[i]["question"], saved_written) for i in written}
@@ -1663,7 +1714,7 @@ def save(user_id: str, question: str, answer: str, kind: str = "fact", company: 
     # Where they heard of a job is about that job, whatever the question's words.
     keep = company and (names_employer(company, f"{question}\n{answer}") or _HEARD.search(question))
     company = company.strip() if keep else ""
-    if kind != "written":
+    if kind != "written" and not ai_rules.asks_if_used(question):
         job_id = job_title = ""
     return tracker.save_answer(user_id, question, question_key(question), answer, kind, company,
                                str(job_id or ""), " ".join(str(job_title or "").split())[:200] if job_id else "")

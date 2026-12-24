@@ -24,10 +24,47 @@ logger = logging.getLogger("windrush.verify")
 
 _RIGHT_TO_WORK = re.compile(
     r"\bright\s+to\s+work\b|\b(?:authori[sz]ed|permitted|entitled|eligible|allowed)\s+to\s+(?:legally\s+)?work\b", re.I)
-_NARROWER = re.compile(r"\bwithout\b|permanent|indefinit|unrestrict|restriction|any\s+employer|\bvisas?\b|sponsor|settled|citizen", re.I)
+# A right to work with no end, or for years ahead: a visa that ends doesn't give it.
+_LASTING = re.compile(r"permanent|indefinit|open[- ]ended|\blong[- ]term\b|\b(?:time[- ]limit|end\s+date)|"
+                      r"\b(?:\d+|two|three|four|five|ten)\+?\s+(?:or\s+more\s+)?years\b", re.I)
+_NARROWER = re.compile(r"\bwithout\b|unrestrict|restriction|any\s+employer|\bvisas?\b|sponsor|settled|citizen|" + _LASTING.pattern, re.I)
 _SPONSORSHIP = re.compile(r"\bsponsor", re.I)
 _REQUIRES = re.compile(r"\b(?:requir\w*|need\w*)\b", re.I)
 _TURNED = re.compile(r"\bwithout\b|\bnot\b|n['’]t\b|\bunable\b", re.I)
+_LATER = re.compile(
+    r"\bfuture\b(?!\s+of\b)|\b(?:will|would)\s+(?:you|I|require|need)\b|\byou\s+(?:will|would)\b|\bat\s+(?:any|some)\s+(?:point|time|stage)\b|"
+    r"\blater\b|\bever\b|\beventually\b|\bgoing\s+forward\b|\bexten(?:d|sion)|\brenew|\bthroughout\b|\bduration\b", re.I)
+_AT_PRESENT = re.compile(r"\bcurrent(?:ly)?\b|\bpresent(?:ly)?\b|\bnow\b|\btoday\b|\bat\s+(?:the|this)\s+(?:moment|time)\b", re.I)
+
+
+def sponsorship_when(text: str) -> str:
+    """Which need a question about sponsorship asks of: "later" (now or in the future, or at all in the job), "now", or
+    "unsaid" when it gives no time, which someone on a visa that ends can only answer for themselves. '' when it isn't
+    about sponsorship."""
+    if not _SPONSORSHIP.search(text or ""):
+        return ""
+    return "later" if _LATER.search(text) else "now" if _AT_PRESENT.search(text) else "unsaid"
+
+
+def asks_if_needed(text: str) -> bool:
+    return bool(_SPONSORSHIP.search(text or "") and _REQUIRES.search(text))
+
+
+def needs_sponsorship(when: str, core: dict) -> bool | None:
+    """What the profile says outright of the need a question asks about; None when it doesn't say."""
+    ever, today = core.get("require_sponsorship"), core.get("require_sponsorship_now")
+    if ever is False:
+        return False        # never needing it settles now too, whatever was said before
+    if not isinstance(today, bool):
+        today = None
+    if when == "unsaid":
+        return ever if ever is today else None
+    return today if when == "now" else ever if isinstance(ever, bool) else None
+
+
+def asks_lasting_right(text: str) -> bool:
+    """Whether a question asks for a right to work that doesn't run out, or not for years."""
+    return bool(_RIGHT_TO_WORK.search(text or "") and _LASTING.search(text))
 
 
 def stated(question: str, polarity: bool | None, persona: dict, about_uk: bool) -> bool:
@@ -37,7 +74,7 @@ def stated(question: str, polarity: bool | None, persona: dict, about_uk: bool) 
         return False
     if _RIGHT_TO_WORK.search(question) and not _NARROWER.search(question):
         return core.get("right_to_work_uk") is polarity
-    return bool(_SPONSORSHIP.search(question) and _REQUIRES.search(question)) and core.get("require_sponsorship") is polarity
+    return bool(_REQUIRES.search(question)) and needs_sponsorship(sponsorship_when(question), core) is polarity
 
 
 _NEEDS_VISA = re.compile(r"\b(?:requir\w*|need\w*)\b.{0,40}\b(?:visa|work\s+permit)\b", re.I)
@@ -54,10 +91,13 @@ def plain_answer(question: str, persona: dict, about_uk: bool) -> tuple[str, boo
     if not about_uk or _TURNED.search(question) or _MORE.search(question):
         return None
     right, needs = core.get("right_to_work_uk"), core.get("require_sponsorship")
+    when = sponsorship_when(question)
     if _RIGHT_TO_WORK.search(question) and not _NARROWER.search(question):
         return ("right_to_work_uk", right) if isinstance(right, bool) else None
-    if _SPONSORSHIP.search(question) and _REQUIRES.search(question):
-        return ("require_sponsorship", needs) if isinstance(needs, bool) else None
+    if when and _REQUIRES.search(question):
+        said = needs_sponsorship(when, core)
+        of_now = when == "now" and needs is not False
+        return ("require_sponsorship_now" if of_now else "require_sponsorship", said) if isinstance(said, bool) else None
     if _NEEDS_VISA.search(question) and needs is True:
         return "require_sponsorship", True
     return None
@@ -87,7 +127,7 @@ def contradiction(question: str, answer: str, polarity: bool | None, persona: di
     core = persona.get("core_info") or {}
     if polarity is None or not about_uk:
         return ""
-    right, needs = core.get("right_to_work_uk"), core.get("require_sponsorship")
+    right, needs = core.get("right_to_work_uk"), needs_sponsorship(sponsorship_when(question), core)
     if _RIGHT_TO_WORK.search(question) and not _NARROWER.search(question) and not _TURNED.search(question):
         if isinstance(right, bool) and right != polarity:
             return f"it says “{answer}” to the right to work in the UK, and your profile says {'yes' if right else 'no'}"
@@ -222,7 +262,7 @@ async def unbacked_claims(question: str, answer: str, persona: dict, job: dict, 
     a draft always waits to be read. `question` is everything the form says about it."""
     import json
     user = (f"QUESTION: {question}\nANSWER: {answer}\n\nADVERT ({job.get('title', '')} at {job.get('company', '')}): "
-            f"{(job.get('description') or '')[:4000]}\n\n"
+            f"{agent._ad_text(job)}\n\n"
             + (f"COVER LETTER: {cover_letter[:2000]}\n\n" if cover_letter.strip() else "")
             + f"CANDIDATE DATA (JSON): {json.dumps(agent._llm_persona(persona), ensure_ascii=False)}")
     try:

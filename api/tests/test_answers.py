@@ -1264,3 +1264,98 @@ def test_an_answer_naming_the_employer_without_its_ltd_stays_with_that_employer(
     assert answers.without_company("Can Harbourline contact you?", "Harbourline Ltd") == "Can this company contact you?"
     with pytest.raises(ValueError):
         answers.save(user, "How did you hear of us?", "Harbourline's site", "fact", "Harbourline Ltd", every_employer=True)
+
+
+# ── Sponsorship now, and later ────────────────────────────────────────────────────────────────
+
+ON_A_VISA = {**PERSONA, "core_info": {**PERSONA["core_info"], "require_sponsorship": True, "require_sponsorship_now": False,
+                                      "visa_expiry": "11/2027", "nationality": ""}}
+NOT_SAID = {**ON_A_VISA, "core_info": {**ON_A_VISA["core_info"], "require_sponsorship_now": None}}
+
+
+@pytest.mark.parametrize("question, when", [
+    ("Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, etc.)?", "later"),
+    ("Do you or will you require sponsorship to work in the UK?", "later"),
+    ("Do you require visa sponsorship either now, or at any point in the future, to work in the UK?", "later"),
+    ("Would you require a visa sponsorship or visa transfer for this opportunity?", "later"),
+    ("Will you require visa sponsorship?", "later"),
+    ("Do you currently require sponsorship to work in the UK?", "now"),
+    ("Do you require visa sponsorship to work at Affirm in the UK?", "unsaid"),
+    ("Do you require UK Visa Sponsorship?", "unsaid"),
+    ("Do you need sponsorship? We help build the future of money.", "unsaid"),
+    ("Do you have the right to work in the UK?", ""),
+])
+def test_when_a_question_asks_about_sponsorship(question, when):
+    from app import verify
+    assert verify.sponsorship_when(question) == when
+
+
+def _visa(question, persona=ON_A_VISA, read=None, bank=(), location="London, UK"):
+    """The answer with nobody watching: from the profile, else from what a model that reads `read` says."""
+    async def llm(system, user, max_tokens=0, label=""):
+        if label == "read_questions":
+            return {"answers": [{"n": 1, **(read or fact())}]}
+        count = len(re.findall(r"^\d+\. QUESTION:", user, re.M))
+        return {"items": [{"n": n, "verdict": "ok", "why": ""} for n in range(1, count + 1)]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent, "_llm_json", llm)
+        got, = asyncio.run(answers.answer_questions([{"question": question, "options": ["Yes", "No"]}], persona, list(bank),
+                                                    {**JOB, "location": location}, unattended={}))
+    return got
+
+
+@pytest.mark.parametrize("question, answer", [
+    ("Will you now or in the future require sponsorship to work in the UK?", "Yes"),
+    ("Do you currently require sponsorship to work in the UK?", "No"),
+])
+def test_each_need_answers_the_question_about_its_own_time(question, answer):
+    assert _visa(question)["answer"] == answer
+
+
+@pytest.mark.parametrize("cited, said", [("require_sponsorship", "Yes"), ("require_sponsorship_now", "No")])
+def test_a_question_that_doesnt_say_when_is_theirs_until_theyve_answered_one(cited, said):
+    question = "Do you require visa sponsorship to work at Affirm in the UK?"
+    got = _visa(question, read=fact(cited, answer=said))
+    assert (got["source"], got["answer"]) == ("needs_you", "") and "without saying when" in got["because"]
+    saved = answers_entry("Do you require visa sponsorship to work in the UK?", "No")
+    assert _visa(question, read=fact("saved_1", answer="No"), bank=[saved])["answer"] == "No"
+    # A saved answer about now doesn't settle it, and someone whose answers agree isn't asked.
+    now = answers_entry("Do you currently require sponsorship to work in the UK?", "No")
+    assert _visa(question, read=fact("saved_1", answer="No"), bank=[now])["answer"] == ""
+    assert _visa(question, persona=PERSONA)["answer"] == "No"
+
+
+def test_small_print_offering_sponsorship_isnt_a_question_about_needing_it():
+    by_id = {f.id: f for f in answers.profile_facts(ON_A_VISA)}
+    asked = {"question": "Do you have the right to work in the UK after graduation?", "details": "We are able to offer visa sponsorship."}
+    assert answers.sponsorship_theirs(asked, by_id) == ""
+    asked = {"question": "Sponsorship", "details": "Do you require sponsorship to work in the UK?"}
+    assert "without saying when" in answers.sponsorship_theirs(asked, by_id, (), "London, UK")
+
+
+def test_a_need_now_the_profile_doesnt_say_is_asked_for_and_their_saved_answer_stands():
+    question = "Do you currently require sponsorship to work in the UK?"
+    got = _visa(question, NOT_SAID, fact("require_sponsorship", answer="Yes"))
+    assert got["answer"] == "" and "whether you need sponsorship now" in got["because"]
+    assert _visa(question, NOT_SAID, bank=[answers_entry(question, "No")])["answer"] == "No"
+
+
+def test_never_needing_sponsorship_settles_an_older_answer_about_now():
+    changed = {**ON_A_VISA, "core_info": {**ON_A_VISA["core_info"], "require_sponsorship": False, "require_sponsorship_now": True}}
+    for question in ("Do you currently require sponsorship to work in the UK?", "Do you require visa sponsorship to work in the UK?"):
+        assert _visa(question, changed)["answer"] == "No"
+
+
+def test_a_visa_that_ends_is_no_lasting_right_to_work():
+    for question in ("Do you have the right to work in the UK for the next 5 years?",
+                     "Do you have the right to work in the UK indefinitely?"):
+        assert _visa(question, read=fact("right_to_work_uk", answer="Yes"))["answer"] == ""
+    assert _visa("Do you have the right to work in the UK?")["answer"] == "Yes"
+
+
+def test_the_whole_advert_reaches_the_planner_the_writer_and_the_check(model):
+    end = "Our team looks after the harbour bridge sensors."
+    fake = model(read={"Why this role?": {"kind": "written", "fact_ids": [], "answer": ""}}, drafts=["I'd like to work on sensors."],
+                 plan=[{"asks": ["why"], "evidence": "", "angle": "", "ask_candidate": False, "missing": ""}])
+    ask(["Why this role?"], job={**JOB, "description": "Python services. " * 420 + end})
+    assert {label for label, text in fake.seen if end in text} >= {"plan_answers", "write_answer", "check_claims"}

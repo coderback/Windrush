@@ -758,6 +758,11 @@ def application_index(user_id: str, statuses: set[str] | None = None) -> same_jo
     return same_job.ApplicationIndex([r for r in rows if statuses is None or r["status"] in statuses])
 
 
+def applications_at(user_id: str, statuses: set[str]) -> list[dict]:
+    """The user's applications at these statuses, with what tells one from another ({company, job_title, date_applied, …})."""
+    return [r for r in _match_rows(user_id) if r["status"] in statuses]
+
+
 def same_application(user_id: str, job: dict, *, certain_only: bool = True) -> same_job.Match | None:
     """The user's application for this job ({company, title, url, job_id}), if they have one (see same_job); with
     certain_only=False, also one that may be it (a similar title at the same employer)."""

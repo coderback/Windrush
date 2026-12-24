@@ -251,6 +251,28 @@ test("target titles and locations typed with commas are saved as lists", async (
   api.expectAllMocked();
 });
 
+test("needing sponsorship now is asked apart from needing it later", async ({ page }) => {
+  await signIn(page);
+  let saved: { core_info: Record<string, unknown> } | null = null;
+  const api = await mockApi(page, {
+    ...SHELL,
+    "PUT /api/persona": (request) => {
+      saved = request.postDataJSON();
+      return { status: "ok" };
+    },
+  });
+  await page.goto("/profile");
+  const later = page.getByRole("group", { name: "Need visa sponsorship, now or in the future" });
+  const now = page.getByRole("group", { name: "Need it now, to start a job today" });
+  await expect(later).toBeVisible();
+  await later.getByRole("button", { name: "No", exact: true }).click();
+  await expect(now).toHaveCount(0);
+  await later.getByRole("button", { name: "Yes" }).click();
+  await now.getByRole("button", { name: "No", exact: true }).click();
+  await expect.poll(() => saved?.core_info).toMatchObject({ require_sponsorship: true, require_sponsorship_now: false });
+  api.expectAllMocked();
+});
+
 test("a project switched off for CVs and cover letters is saved that way", async ({ page }) => {
   await signIn(page);
   const project = { name: "Windrush", url: "", problem_solved: "Reads job ads", technologies: ["FastAPI"], outcomes: "",
@@ -891,7 +913,8 @@ test("autopilot: practice runs, the queue, answering a held question and turning
   });
   const runs = [
     run("1", "needs_you", { reasons: ["1 question only you can answer: “Do you hold SC clearance?”"], questions: [blank],
-                            cv_doc_id: "c".repeat(32), letter_doc_id: "d".repeat(32) }),
+                            cv_doc_id: "c".repeat(32), letter_doc_id: "d".repeat(32),
+                            employer: { waiting: 3, applied: [{ title: "Office Manager", date: "2026-11-02" }] } }),
     run("2", "ready", { practice: true, screenshots: [], receipt: [
       { label: "Email", value: "sam@example.com", status: "ok", why: "" },
       { label: "Visa", value: "Yes", status: "mismatch", why: "it should say “No”" }] }),
@@ -932,6 +955,11 @@ test("autopilot: practice runs, the queue, answering a held question and turning
   const queue = page.getByRole("tabpanel");
   await expect(queue).toContainText("Graduate Engineer 1");
   await expect(queue).toContainText("only you can answer");
+  const several = queue.getByText("3 jobs at Company 1 are waiting and you've applied to one job there before.");
+  await expect(several).toHaveCount(1);
+  await expect(queue.getByText("Office Manager, 2026-11-02")).toBeHidden();
+  await several.click();
+  await expect(queue.getByText("Office Manager, 2026-11-02")).toBeVisible();
 
   // Applying yourself: the handover pack downloads under the name the API gives it. A ZIP isn't JSON, so this
   // route sits on top of mockApi's (Playwright tries the last-registered route first).
