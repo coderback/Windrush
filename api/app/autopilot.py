@@ -624,7 +624,7 @@ def _earlier_documents(user_id: str, job: dict, persona: dict) -> dict | None:
 
 
 async def _write_documents(state: _Run, job: dict, persona: dict, reason: str = "") -> dict:
-    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, gaps,
+    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, gaps, project_choice,
     cv_doc_id, letter_doc_id}. `reason` is why the user wants the job, in their own words."""
     state.step = "Writing the tailored CV"
     cv_result = await agent.execute_tool("generate_tailored_cv", {"job": job, "persona": persona})
@@ -632,12 +632,13 @@ async def _write_documents(state: _Run, job: dict, persona: dict, reason: str = 
     if not cv:
         raise _Stop("Couldn't write the tailored CV.")
     state.step = "Writing the cover letter"
-    letter_result = await agent.execute_tool("generate_cover_letter", {"job": job, "persona": persona, "reason": reason})
+    letter_result = await agent.execute_tool("generate_cover_letter", {
+        "job": job, "persona": persona, "reason": reason, "projects": [p.get("name") for p in cv.get("projects") or []]})
     letter = letter_result.get("letter") or {}
     if not letter.get("paragraphs"):
         raise _Stop("Couldn't write the cover letter.")
     return {"cv": cv, "template_id": template_id, "letter": letter, "research": letter_result.get("research") or "",
-            "gaps": letter_result.get("gaps") or [],
+            "gaps": letter_result.get("gaps") or [], "project_choice": cv_result.get("project_choice"),
             "cv_doc_id": await doc_render.render_pdf("cv", cv, template_id),
             "letter_doc_id": await doc_render.render_pdf("cover_letter", letter, template_id)}
 
@@ -679,7 +680,8 @@ def handover_pack(user_id: str, run: dict, persona: dict) -> tuple[str, bytes]:
 def _keep_documents(run_id: str, user_id: str, docs: dict) -> None:
     tracker.update_autopilot_run(run_id, user_id=user_id, cv_doc_id=docs["cv_doc_id"],
                                  letter_doc_id=docs["letter_doc_id"],
-                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research", "gaps")})
+                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research", "gaps",
+                                                                     "project_choice")})
 
 
 def _park(user_id: str, job: dict, verdict: dict, live: bool, persona: dict, questions: list[dict],

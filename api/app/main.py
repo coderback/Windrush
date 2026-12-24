@@ -997,6 +997,11 @@ async def analyze_job(
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _names(value) -> list[str]:
+    """Project names from a request: a short list of strings, whatever was sent."""
+    return [n for n in value if isinstance(n, str)][:10] if isinstance(value, list) else []
+
+
 @app.post("/jobs/cover-letter")
 async def generate_cover_letter_endpoint(
     body: dict,
@@ -1010,7 +1015,8 @@ async def generate_cover_letter_endpoint(
     async def gen():
         yield _sse_json("start", {"message": "Writing cover letter…"})
         result = await execute_tool("generate_cover_letter", {"job": job, "persona": persona, "tone": tone,
-                                                                "reason": str(body.get("reason") or "")})
+                                                                "reason": str(body.get("reason") or ""),
+                                                                "projects": _names(body.get("projects"))})
         yield _sse_json("cover_letter", result)
         yield _sse_json("done", {"message": "Cover letter ready"})
 
@@ -1023,13 +1029,15 @@ async def generate_tailored_cv_endpoint(
     body: dict,
     current_user: Annotated[auth.User, Depends(auth.get_current_user)],
 ):
-    """SSE: generate a tailored CV (Markdown) for a specific job."""
+    """SSE: generate a tailored CV for a specific job. `projects` names the ones to use (a swap); without it they are
+    chosen for the job, and the result says why."""
     job = await jobs_db.ensure_full_description(body.get("job", {}))
     persona = tracker.get_user_persona(current_user.id)
 
     async def gen():
         yield _sse_json("start", {"message": "Tailoring your CV…"})
-        result = await execute_tool("generate_tailored_cv", {"job": job, "persona": persona})
+        result = await execute_tool("generate_tailored_cv", {"job": job, "persona": persona,
+                                                               "projects": _names(body.get("projects"))})
         yield _sse_json("tailored_cv", result)
         yield _sse_json("done", {"message": "CV ready"})
 

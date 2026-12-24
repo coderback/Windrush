@@ -518,6 +518,58 @@ test("the job workspace tailors a CV and checks it against the persona", async (
   api.expectAllMocked();
 });
 
+test("the CV step says why each project is there and swaps one", async ({ page }) => {
+  await signIn(page);
+  const job = { ...JOBS[0], description: "Python and FastAPI services on PostgreSQL." };
+  await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
+  const cv = { name: "Sam Okafor", contact: {}, summary: "Graduate.", skills: [], experience: [], education: [],
+    projects: [{ name: "Ledger: Accounts tool" }, { name: "Pantry: Meal planner" }], certifications: [] };
+  const pick = (name: string, reason: string) => ({ name, reason });
+  const asked: { projects: string[] }[] = [];
+  const letters: { projects: string[] }[] = [];
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
+    "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
+      matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
+    "POST /api/jobs/tailored-cv": (request) => {
+      asked.push(request.postDataJSON());
+      const swapped = asked.length > 1;
+      return { sse: [{ type: "tailored_cv", cv, project_choice: swapped
+        ? { picks: [pick("Ledger: Accounts tool", ""), pick("Chess: Engine", "")], others: [pick("Pantry: Meal planner", "")] }
+        : { picks: [pick("Ledger: Accounts tool", "Queues writes to Postgres, as this role does."),
+                    pick("Pantry: Meal planner", "A tested FastAPI service.")],
+            others: [pick("Chess: Engine", "Speeds up slow Python.")] } }] };
+    },
+    "POST /api/jobs/cover-letter": (request) => {
+      letters.push(request.postDataJSON());
+      return { sse: [{ type: "cover_letter", letter: { candidate_name: "Sam", salutation: "Dear", paragraphs: ["Hi"], signoff: "Bye" }, gaps: [] }] };
+    },
+    "POST /api/documents/preview": { html: "<html><body>CV</body></html>" },
+    "POST /api/documents/check": { keywords: { matched: [], missing_have: [], gaps: [], in_ad: 0, score: null }, facts: [], style: [], ats: null },
+  });
+  await page.goto("/jobs/1");
+  await page.getByRole("button", { name: "Continue to tailored CV" }).click();
+  const why = page.getByRole("button", { name: /^Why these projects/ });
+  await expect(why).toContainText("Ledger, Pantry");
+  await why.click();
+  await expect(page.getByText("Queues writes to Postgres, as this role does.")).toBeVisible();
+  const again = page.getByRole("button", { name: "Write the CV with these" });
+  await expect(again).toBeDisabled();
+  await page.getByLabel("Project 2").selectOption({ label: "Chess" });
+  await expect(page.getByText("edits you've made to it are lost")).toBeVisible();
+  await again.click();
+  await expect(why).toContainText("Ledger, Chess");
+  await why.click();
+  await expect(page.getByText("Speeds up slow Python.")).toBeVisible();       // the reason stays with its project
+  expect(asked.map((a) => a.projects)).toEqual([[], ["Ledger: Accounts tool", "Chess: Engine"]]);
+
+  await page.getByRole("button", { name: /write the cover letter/ }).click();
+  await expect.poll(() => letters.map((l) => l.projects)).toEqual([["Ledger: Accounts tool", "Pantry: Meal planner"]]);
+  api.expectAllMocked();
+});
+
 const answered = (question: string, source: string, answer: string, extra: object = {}) => ({
   question, options: [], kind: "fact", source, answer, because: "", bank_id: "", flags: [], ...extra,
 });
