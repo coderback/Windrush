@@ -798,7 +798,7 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
     ],
     "GET /api/autopilot/blockers": [
       { question: ask, options: ["Yes", "No"], kind: "fact", multi: false, draft: "", company: "", names_employer: true,
-        jobs: [job("1", "Acme"), job("2", "Beta")], unlocks: 2 },
+        jobs: [job("1", "Acme Ltd"), job("2", "Beta")], unlocks: 2 },
       { question: used, options: ["Projects", "Study", "Work"], kind: "fact", multi: true, draft: "", company: "Beta",
         names_employer: false, jobs: [job("2", "Beta")], unlocks: 0 },
       { question: "If so, what are the dates?", options: ["August", "September"], kind: "fact", multi: false, draft: "", flags: [],
@@ -826,11 +826,11 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   await page.goto("/autopilot");
 
   const first = page.getByRole("region", { name: "Answer these first" });
-  await expect(first).toContainText("Asked by Acme, Beta · the last thing 2 forms need");
+  await expect(first).toContainText("Asked by Acme Ltd, Beta · the last thing 2 forms need");
   await first.getByLabel(ask).selectOption("No");
-  await first.getByLabel("Use this answer when any employer asks").check();
+  await first.getByLabel("Use this answer when any employer asks").check();      // "Acme" is Acme Ltd
   await first.getByRole("button", { name: "Save answer" }).first().click();
-  await expect.poll(() => saved).toEqual([{ question: ask, answer: "No", kind: "fact", company: "Acme", every_employer: true }]);
+  await expect.poll(() => saved).toEqual([{ question: ask, answer: "No", kind: "fact", company: "Acme Ltd", every_employer: true }]);
 
   // A question that takes several choices is answered with several
   await first.getByRole("checkbox", { name: "Work" }).check();

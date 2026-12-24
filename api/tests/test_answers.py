@@ -1209,3 +1209,58 @@ def test_a_draft_the_model_turned_away_is_tried_again(model, monkeypatch):
     monkeypatch.setattr(agent, "_llm_json", busy)
     monkeypatch.setattr(answers, "_DRAFT_PAUSES_S", (0,))
     assert ask([{"question": "Why us?"}])[0]["answer"] == "Because of the ferries." and turned_away
+
+
+APART = {"question": "Tell us about yourself", "details": "Tell us why you want to join Harbourline, and what you'd bring."}
+RUN_ON = {**APART, "question": f"{APART['question']} {APART['details']}"}
+
+
+@pytest.mark.parametrize("approved, read", [(APART, RUN_ON), (RUN_ON, APART)])
+def test_an_approved_answer_is_found_when_the_form_runs_the_text_beside_a_question_on_to_it(user, approved, read):
+    answers.save(user, approved["question"], "I like ferries, and Harbourline runs them.", "written", "Harbourline Ltd", job_id="j1")
+    bank = tracker.list_answers(user)
+    assert answers._saved_match(read, bank, "Harbourline Ltd", "j1")["answer"].startswith("I like ferries")
+    assert answers._saved_match(read, bank, "Acme", "j9") is None
+    other = {"question": "Tell us about yourself", "details": "In one line."}
+    assert answers._label_alone(other) == "" and answers._label_alone({"question": "Tell us about yourself"}) == ""
+
+
+def test_the_wording_the_form_used_this_time_comes_first(user):
+    answers.save(user, RUN_ON["question"], "Harbourline, in full.", "written", "Harbourline", job_id="j1")
+    answers.save(user, APART["question"], "Harbourline, in short.", "written", "Harbourline", job_id="j1")
+    bank = tracker.list_answers(user)
+    assert answers._saved_match(RUN_ON, bank, "Harbourline", "j1")["answer"] == "Harbourline, in full."
+    assert answers._saved_match(APART, bank, "Harbourline", "j1")["answer"] == "Harbourline, in short."
+
+
+def test_text_run_on_to_a_question_is_not_shown_twice():
+    assert answers.in_full(RUN_ON) == RUN_ON["question"] == answers.in_full(APART)
+
+
+@pytest.mark.parametrize("company, text, named", [
+    ("Harbourline Ltd", "I'd like to join Harbourline.", True),
+    ("Harbourline Ltd", "why harbourline?", True),
+    ("Harbourline Technology Limited", "Harbourline's ferries", True),
+    ("Mistral AI", "Why Mistral?", True),
+    ("Aircall.io, Inc.", "I use Aircall at work.", True),
+    ("TENEX.AI", "TENEX is hiring", True),
+    ("The Voleon Group", "Voleon trades", True),
+    ("Scale AI", "I like Scale.", True),
+    ("Scale AI", "I want to work at scale.", False),
+    ("Man Group", "a one-man project", False),
+    ("Harbourline Ltd", "Harbourlines and harbour lines", False),
+    ("DV Trading", "I like trading.", False),
+    ("Ltd", "Acme Ltd", True),
+    ("", "Anything", False),
+])
+def test_an_employer_is_named_by_the_name_people_use(company, text, named):
+    assert answers.names_employer(company, text) is named
+
+
+def test_an_answer_naming_the_employer_without_its_ltd_stays_with_that_employer(user):
+    saved = answers.save(user, "Tell us about yourself", "I want to work on Harbourline's ferries.", "written", "Harbourline Ltd")
+    assert saved["company"] == "Harbourline Ltd"
+    assert answers._saved_match({"question": "Tell us about yourself"}, tracker.list_answers(user), "Acme") is None
+    assert answers.without_company("Can Harbourline contact you?", "Harbourline Ltd") == "Can this company contact you?"
+    with pytest.raises(ValueError):
+        answers.save(user, "How did you hear of us?", "Harbourline's site", "fact", "Harbourline Ltd", every_employer=True)

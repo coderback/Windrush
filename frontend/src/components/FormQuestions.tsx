@@ -21,10 +21,28 @@ function count(source: AnswerSource, n: number): string {
 /** An answer you gave in the review, for the agent to put on the form. */
 export interface ReviewAnswer { question: string; answer: string; kind: FormAnswer["kind"]; options: string[] }
 
+/* What a listing's company name ends in that people leave off, as in answers.py: "Hiverge Ltd" is Hiverge. */
+const LEGAL_ENDINGS = new Set(["ltd", "limited", "plc", "llp", "llc", "inc", "corp", "corporation", "gmbh"]);
+const OTHER_ENDINGS = new Set(["ai", "io", "group", "holdings", "technology", "technologies", "labs", "uk"]);
+
 /** Whether a question names the employer asking it, so its answer is kept for them alone unless you say otherwise. */
 const namesEmployer = (text: string, company: string) => {
-  const words = company.match(/[A-Za-z0-9]+/g);
-  return !!words && new RegExp(`(^|[^A-Za-z0-9])${words.join("[^A-Za-z0-9]+")}([^A-Za-z0-9]|$)`, "i").test(text);
+  let words: string[] = company.match(/[A-Za-z0-9]+/g) ?? [];
+  const named = (flags: string) =>
+    new RegExp(`(^|[^A-Za-z0-9])${words.join("[^A-Za-z0-9]+")}([^A-Za-z0-9]|$)`, flags).test(text);
+  if (!words.length) return false;
+  if (named("i")) return true;
+  while (words.length > 1 && LEGAL_ENDINGS.has(words[words.length - 1].toLowerCase())) {
+    words = words.slice(0, -1);
+    if (named("i")) return true;
+  }
+  // Shortened further it can be an everyday word (Scale AI, Man Group), so its capital letter has to be there.
+  for (;;) {
+    if (words.length > 1 && OTHER_ENDINGS.has(words[words.length - 1].toLowerCase())) words = words.slice(0, -1);
+    else if (words.length > 1 && words[0].toLowerCase() === "the") words = words.slice(1);
+    else return false;
+    if (words.join("").length > 2 && !/^[a-z]/.test(words[0]) && named("")) return true;
+  }
 };
 
 /** Choices joined the way Windrush saves them. */
