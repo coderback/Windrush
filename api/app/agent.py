@@ -835,8 +835,9 @@ _LETTER_RUBRIC = (
     "other. Exactly two "
     "proofs, of two different kinds of thing the ad asks for, no detail told twice. 3. GAPS: the letter doesn't bring "
     "up what the candidate lacks. The one exception is a skill the ad calls essential, and then only as one positive "
-    "sentence beside the closest thing they have used; never in the first or last paragraph. 4. CLOSE: one sentence "
-    "naming what they'd like to talk about, then the thanks; no perks or salary. 5. VOICE: first person, everyday "
+    "sentence beside the closest thing they have used; never in the first or last paragraph. 4. CLOSE: one or "
+    "two sentences on what they'd like to do or learn in this job, then the thanks; no perks or salary. A fault: a "
+    "question for the team, or an offer to talk something through. 5. VOICE: first person, everyday "
     "words, mostly short sentences that lead on from each other. A fault: a sentence that explains what the story "
     "shows about the candidate ('both show the same discipline', 'that is the approach I'd bring'), a list of "
     "settings or tools, a feeling or motive the candidate data doesn't state, more than about four figures in the "
@@ -856,12 +857,13 @@ _LETTER_OPENINGS = {
 }
 
 
-# And the ways its last paragraph can: left to choose, the model wrote "I'd welcome a conversation" in every one.
-_LETTER_CLOSES = (
-    "one plain sentence naming one thing about this work they'd like to ask the team, starting 'I'd like to ask'",
-    "one plain sentence naming one thing about this work they'd be happy to talk through, starting with that thing or "
-    "with 'If'",
-    "one plain sentence saying they'd like to hear how this team handles one part of the work, naming it",
+# What its last paragraph says before the thanks. A question for the team, or an offer to talk something through, read
+# as if it came from nowhere: the candidate said so of their own letter.
+_LETTER_CLOSE = (
+    "one or two plain sentences on what they'd like to do or learn in this job, naming one part of the work the ad "
+    "describes that the letter hasn't named yet, and following on from what the letter has told. It is a statement: "
+    "never a question for the team, never wanting to hear or ask how they do something, never an offer to talk "
+    "something through. No claim about the candidate's past, plans or feelings that the candidate data doesn't state"
 )
 
 
@@ -872,10 +874,6 @@ def _job_number(job: dict) -> int:
 def _letter_opening(job: dict) -> str:
     """Which of _LETTER_OPENINGS this job's letter uses."""
     return list(_LETTER_OPENINGS)[_job_number(job) % len(_LETTER_OPENINGS)]
-
-
-def _letter_close(job: dict) -> str:
-    return _LETTER_CLOSES[_job_number(job) // len(_LETTER_OPENINGS) % len(_LETTER_CLOSES)]
 
 
 def _letter_gaps(names, persona: dict) -> list[str]:
@@ -1435,7 +1433,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "GAPS: say nothing in the letter about what the candidate hasn't done or used, never 'I haven't'. The one "
             "exception: a skill the ad calls essential, where the candidate data shows something close. Then ONE "
             "positive sentence in paragraph 2 or 3 says what they've used and that they'd learn the other on the job. "
-            f"(4) CLOSE, about 40 words: {_letter_close(job)}, no "
+            f"(4) CLOSE, about 50 words: {_LETTER_CLOSE}; no "
             f"other thanks, then this sentence, word for word: '{_CLOSING_LINE}' No perks, benefits, salary or working "
             "hours. "
             "FACTS: figures ONLY from the candidate data, the ad or the company research; never invent, estimate or "

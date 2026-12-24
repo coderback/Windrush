@@ -350,7 +350,22 @@ def test_letters_open_in_different_ways_but_a_job_keeps_its_own():
     openings = [agent._letter_opening(j) for j in jobs]
     assert set(openings) == set(agent._LETTER_OPENINGS)
     assert openings == [agent._letter_opening(j) for j in jobs]
-    assert len({(agent._letter_opening(j), agent._letter_close(j)) for j in jobs}) == 9     # any opening, any close
+
+
+@pytest.mark.parametrize("ending, stock", [
+    ("I'd like to ask how the team checks a model trained on one competition.", True),
+    ("I'd be interested to hear how the team tests a new feature.", True),
+    ("I’d like to talk about how I’d test a feature before release.", True),
+    ("If useful, I'd be happy to talk through how I'd test it.", True),
+    (f"I'd like to learn how to turn a forecast into advice a competition can use. {agent._CLOSING_LINE}", False),
+])
+def test_a_letter_ends_on_the_job_not_on_a_question_for_the_team(ending, stock):
+    assert bool(doc_check.check_stock({"paragraphs": ["I built a forecaster.", ending]})) is stock
+
+
+def test_the_letter_is_told_how_to_end(replies):
+    asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
+    assert agent._LETTER_CLOSE in replies.prompts[0] and "I'd like to ask" not in replies.prompts[0]
 
 
 def test_a_letter_opening_on_a_barred_project_is_revised(replies):
