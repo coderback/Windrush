@@ -703,7 +703,23 @@ def _own_company_note(persona: dict) -> str:
     return (f"OWN COMPANY: the candidate founded {names}. Keep that out of the summary: there, never write 'founder', "
             "'founded' or 'own company'; say what was built or done, naming the product if it helps. In the experience "
             "section its first bullet says once, in a few plain words, that it is the candidate's own (such as "
-            "'for own product'), and nowhere else. ") if names else ""
+            "'for my own product', with the 'my'), and nowhere else. ") if names else ""
+
+
+# "for own product", "as an own product", "Shipped own product": CV style leaves out "my", which these can't do without.
+_BARE_OWN = re.compile(r"\b(for|of|as|in|on|to|with|from|behind|around|across|into|by|inside|within|\w+ed|built|ran|led) "
+                       r"(?:an )?own (?=(?:[\w-]+ ){0,3}(?:company|business|start-?up|product|platform|venture|service|saas)\b)", re.I)
+
+
+def _say_my_own(cv: dict, persona: dict) -> dict:
+    """The CV with "my own product" where a role at the candidate's own company says "own product" alone."""
+    own = {doc_check._norm(n) for n in doc_check.own_companies(persona)}
+    if not own:
+        return cv
+    return {**cv, "experience": [
+        {**role, "bullets": [_BARE_OWN.sub(r"\1 my own ", b) for b in role.get("bullets") or []]}
+        if doc_check._norm(doc_check._short_name(role.get("employer", ""))) in own else role
+        for role in cv.get("experience") or []]}
 
 
 def _cv_findings(cv: dict, persona: dict, job: dict, off_names: list[str] = ()) -> list[dict]:
@@ -1691,6 +1707,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                     if kept:
                         cv = revised
         cv, credited = _add_credits(cv, persona)
+        cv = _say_my_own(cv, persona)
         cv["seniority"] = level  # drives section order in the renderer
 
         # Diagnostic: confirms how often the bad-JSON fallback fires AND whether the
