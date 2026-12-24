@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -140,3 +141,18 @@ def make_job(job_id, title="Job", company=None, location="London, UK", descripti
     return {"job_id": str(job_id), "title": title, "company": company or f"Co{job_id}", "location": location,
             "description": description, "url": f"https://jobs.example.com/{job_id}", "level": level,
             "source": "ats", **extra}
+
+
+# ── Temporary files ──
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_temp_folder():
+    """Every temporary file the tests make goes in one folder, removed when they finish. browser-use never removes the
+    profile folder it makes for each session (about 10 MB), and a full real-browser run makes over a hundred."""
+    root, before = tempfile.mkdtemp(prefix="windrush-tests-"), tempfile.tempdir
+    tempfile.tempdir = root
+    try:
+        yield
+    finally:
+        tempfile.tempdir = before
+        shutil.rmtree(root, ignore_errors=True)

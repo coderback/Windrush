@@ -402,8 +402,8 @@ export interface AutopilotStatus {
 }
 
 export type AutopilotOutcome =
-  | "running" | "submitted" | "unconfirmed" | "ready" | "needs_you" | "awaiting_code" | "skipped" | "failed"
-  | "dismissed"
+  | "running" | "submitted" | "unconfirmed" | "ready" | "needs_you" | "awaiting_code" | "your_turn" | "skipped"
+  | "failed" | "dismissed"
   /** Was waiting, and the user has applied to the job since: worked out by the API when the runs are read. */
   | "applied";
 

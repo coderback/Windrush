@@ -166,11 +166,13 @@ CREATE TABLE IF NOT EXISTS autopilot_runs (
 # ready     - practice mode: everything checked out, and it would have been sent
 # needs_you - filled in but held back (see reasons)
 # awaiting_code - the form is open on a page wanting a code the site emailed the user; it waits for them to type it in
+# your_turn - the form is open in the user's own browser on a page only they can deal with (a check that they're a
+#             person, a sign-in); it waits for them to say they're done
 # skipped   - not tried: the fit was too low, say
 # failed    - something broke before the form was filled
 # dismissed - the user cleared it from the queue
-AUTOPILOT_OUTCOMES = ("running", "submitted", "unconfirmed", "ready", "needs_you", "awaiting_code", "skipped", "failed",
-                      "dismissed")
+AUTOPILOT_OUTCOMES = ("running", "submitted", "unconfirmed", "ready", "needs_you", "awaiting_code", "your_turn",
+                      "skipped", "failed", "dismissed")
 
 
 def init_db(db_path: str = "") -> None:
@@ -1265,12 +1267,13 @@ def autopilot_sent_since(user_id: str, since: str) -> int:
 
 
 def finish_stale_autopilot_runs() -> None:
-    """Runs left 'running' or 'awaiting_code' by a restart are over: nothing is working on them now, and a form
-    waiting for a code closed with the browser."""
+    """Runs left 'running', 'awaiting_code' or 'your_turn' by a restart are over: nothing is working on them now, and
+    a form waiting for a code or for the user closed with the browser."""
     con = sqlite3.connect(_DB_PATH)
     with con:
         # A form whose submit was clicked is 'unconfirmed' from before the click (see autopilot._apply), never this.
-        con.execute("UPDATE autopilot_runs SET outcome='failed', reasons=?, updated_at=? WHERE outcome='running'",
+        con.execute("UPDATE autopilot_runs SET outcome='failed', reasons=?, updated_at=? "
+                    "WHERE outcome IN ('running', 'your_turn')",
                     (json.dumps(["Windrush restarted while this was in progress."]), _now()))
         con.execute("UPDATE autopilot_runs SET outcome='needs_you', hold='code', submit_clicked_at=NULL, reasons=?, "
                     "updated_at=? "

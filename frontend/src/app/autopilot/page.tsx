@@ -1,5 +1,6 @@
 "use client";
 
+import BrowserStatus, { useBrowserStatus } from "@/components/BrowserStatus";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import FormQuestions, { QuestionRow } from "@/components/FormQuestions";
@@ -15,7 +16,7 @@ import { documentFileName, jobKey, longAgo } from "@/lib/format";
 import { jobHref, rememberJob } from "@/lib/jobs";
 import {
   AUDIT_URL, BLOCKERS_URL, dismissRun, downloadDocument, downloadPack, retryRun, RUNS_URL, runNow, saveSettings, screenshotUrl,
-  sendCode, STATUS_URL, stopRun,
+  sendCode, STATUS_URL, stopRun, takeTurn,
 } from "@/lib/autopilot";
 import type {
   AuditFinding, AutopilotBlocker, AutopilotOutcome, AutopilotRules, AutopilotRun, AutopilotSettings, AutopilotStatus, FormAnswer, Job, Persona,
@@ -31,6 +32,7 @@ const OUTCOME: Record<AutopilotOutcome, { label: string; tone: ChipTone }> = {
   ready: { label: "Would have sent", tone: "info" },
   needs_you: { label: "Needs you", tone: "warn" },
   awaiting_code: { label: "Needs your code", tone: "warn" },
+  your_turn: { label: "Your turn", tone: "warn" },
   skipped: { label: "Skipped", tone: "neutral" },
   failed: { label: "Didn't work", tone: "danger" },
   dismissed: { label: "Dismissed", tone: "neutral" },
@@ -38,7 +40,7 @@ const OUTCOME: Record<AutopilotOutcome, { label: string; tone: ChipTone }> = {
 };
 
 const TAB_OF: Record<AutopilotOutcome, Tab> = {
-  needs_you: "queue", unconfirmed: "queue", running: "queue", awaiting_code: "queue",
+  needs_you: "queue", unconfirmed: "queue", running: "queue", awaiting_code: "queue", your_turn: "queue",
   submitted: "sent", ready: "practice",
   skipped: "other", failed: "other", dismissed: "other", applied: "other",
 };
@@ -289,6 +291,38 @@ function CodeForm({ runId }: { runId: string }) {
   );
 }
 
+/** A form waiting in the Windrush browser for something only you can do: carry on once you have, or leave the job. */
+function TurnButtons({ runId }: { runId: string }) {
+  const [busy, setBusy] = useState<"go" | "skip" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const answer = async (go: boolean) => {
+    setBusy(go ? "go" : "skip");
+    setError(null);
+    try {
+      await takeTurn(runId, go);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-[6px]">
+      <span className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => answer(true)} disabled={busy !== null} className={buttonClass("primary", "sm")}>
+          {busy === "go" ? <Spinner /> : <Icon name="play" size={13} />}I&apos;m done, resume
+        </button>
+        <button type="button" onClick={() => answer(false)} disabled={busy !== null} className={buttonClass("secondary", "sm")}>
+          {busy === "skip" ? <Spinner /> : null}Skip this job
+        </button>
+      </span>
+      {error && <p role="alert" className="m-0 text-[12.5px] text-red">{error}</p>}
+    </div>
+  );
+}
+
 /** Some of the questions held forms are waiting on, the ones that would free the most first. */
 function WaitingOn({ id, title, about, list }: { id: string; title: string; about: string; list: AutopilotBlocker[] }) {
   const [all, setAll] = useState(false);
@@ -485,6 +519,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
         </ul>
       )}
       {run.outcome === "awaiting_code" && <CodeForm runId={run.id} />}
+      {run.outcome === "your_turn" && <TurnButtons runId={run.id} />}
 
       <div className="flex flex-wrap gap-2">
         {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes || !!run.gaps?.length || !!run.project_picks?.length) && (
@@ -571,6 +606,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
 
 export default function AutopilotPage() {
   const status = useResource<AutopilotStatus>(STATUS_URL, { staleMs: 0 });
+  const browser = useBrowserStatus();
   const runs = useResource<AutopilotRun[]>(RUNS_URL, { staleMs: 0 });
   const [tab, setTab] = useState<Tab>("queue");
   const [starting, setStarting] = useState(false);
@@ -622,6 +658,7 @@ export default function AutopilotPage() {
 
   const s = status.data;
   const settings = s?.settings;
+  const browserClosed = browser.data?.mode === "shared" && !browser.data.connected;
   const empty: Record<Tab, string> = {
     queue: "Nothing is waiting for you. Forms autopilot holds back show up here with the reasons.",
     sent: settings?.live ? "Nothing sent yet." : "Nothing is sent in practice mode. Switch to Send applications when you're ready.",
@@ -637,7 +674,7 @@ export default function AutopilotPage() {
             {s?.stopping ? <><Spinner />Stopping…</> : "Stop"}
           </button>
         )}
-        <button type="button" onClick={start} disabled={!s || running || starting} className={buttonClass("primary", "top")}>
+        <button type="button" onClick={start} disabled={!s || running || starting || browserClosed} className={buttonClass("primary", "top")}>
           {running || starting ? <Spinner /> : <Icon name="play" size={15} />}
           {running ? "Running…" : "Run now"}
         </button>
@@ -651,6 +688,7 @@ export default function AutopilotPage() {
           </p>
         </div>
 
+        <BrowserStatus />
         {status.error && <Callout>{String(status.error)}</Callout>}
         {error && <Callout>{error}</Callout>}
 

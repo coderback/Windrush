@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from . import (agent, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, semantic,
-               standing, tracker, verify)
+               shared_browser, standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
 
@@ -300,8 +300,20 @@ class _Candidate:
 _runs: dict[str, _Run] = {}           # user id → the run in progress
 _last: dict[str, dict] = {}           # user id → how the last run ended
 _codes: dict[str, asyncio.Future] = {}   # run id → the code the user types in, while its form waits for one
+_turns: dict[str, asyncio.Future] = {}   # run id → the user's word (go on or not), while its form waits for them
 _DOCUMENTS_S = 10 * 60                # a CV and letter take a minute or two; past this the model isn't answering
 _CODE_WAIT_S = 10 * 60                # how long a form held open for an emailed code waits for the user's
+_TURN_WAIT_S = 15 * 60                # how long a form waits for the user to take their turn in their own browser
+
+
+def take_turn(run_id: str, go: bool) -> bool:
+    """The user's word on a form waiting for them in their own browser (a check that they're a person, a sign-in):
+    True when they've done it and the agent carries on, False to give the job up. False when none is waiting."""
+    waiting = _turns.get(run_id)
+    if waiting is None or waiting.done():
+        return False
+    waiting.set_result(go)
+    return True
 
 
 def give_code(run_id: str, code: str) -> bool:
@@ -830,13 +842,31 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                                          submit_clicked_at=_clicked_now())
             return code
 
+        async def your_turn(kind: str, detail: str) -> bool:
+            # The page wants what only the user can do, in their own browser: the run waits for them (take_turn).
+            heading = browser_agent.TURN_HEADINGS.get(kind, "The agent needs you")
+            what = heading if detail == heading else f"{heading}: {detail}"
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="your_turn", reasons=[
+                f"{what}. Do it in the Windrush browser, then press Resume here within {_TURN_WAIT_S // 60} minutes, "
+                f"or Skip to leave this job."[:600]])
+            waiting = asyncio.get_running_loop().create_future()
+            _turns[run_id] = waiting
+            try:
+                go = await asyncio.wait_for(waiting, _TURN_WAIT_S)
+            except asyncio.TimeoutError:
+                go = False
+            finally:
+                _turns.pop(run_id, None)
+            tracker.update_autopilot_run(run_id, user_id=user_id, outcome="running", reasons=[])
+            return go
+
         state.step = "Filling in the form"
         core = persona.get("core_info") or {}
         async with aclosing(browser_agent.apply_with_browser(
             job["url"], persona, text, asyncio.Queue(), None,
             job_email=core.get("job_email", ""), job_password=tracker.get_job_password(user_id),
             cv_path=_pdf(cv_doc_id), cover_letter_path=_pdf(letter_doc_id), answerer=answerer, decide=decide,
-            ask_code=ask_code if live else None,
+            ask_code=ask_code if live else None, your_turn=your_turn,
         )) as steps:
             async for step in steps:
                 if step.get("done"):
@@ -935,6 +965,14 @@ async def _chosen(user_id: str, job_id: str) -> tuple[_Candidate | None, str]:
     verdict = {"fit_score": row["fit_score"], "level_match": row.get("level_match") or "ok"} \
         if row.get("fit_score") is not None else {}
     return _Candidate(job, verdict, chosen=True), ""
+
+
+async def browser_away() -> str:
+    """Why no form can be filled now, when the agent works in the user's own browser and it isn't open; else "". Asked
+    first, because a try with no browser would only fail and use up one of the job's tries."""
+    if (await asyncio.to_thread(shared_browser.status))["connected"]:
+        return ""
+    return "Your Windrush browser isn't open. Open it, then run autopilot again."
 
 
 async def run(user_id: str, job_id: str = "") -> dict:
@@ -1048,6 +1086,9 @@ async def _work(state: _Run, user_id: str, candidates: list[_Candidate], cfg: di
                     counts[name] = counts.get(name, 0) + 1
                 continue
             candidate.cached = {answers.question_key(q["question"]): q for q in questions}
+        away = await browser_away()
+        if away:        # closed since the run began
+            return away
         outcome = await _apply(state, user_id, candidate, {**cfg, "rules": now["rules"]}, persona)
         counts[outcome] = counts.get(outcome, 0) + 1
         state.companies[company] = state.companies.get(company, 0) + 1
@@ -1283,6 +1324,7 @@ async def keep_running() -> None:
                 if last is None or now - last >= _EVERY or \
                         nudged is not None and time.monotonic() - nudged >= _NUDGE_AFTER_S and \
                         any(r["outcome"] == "needs_you" for r in tracker.list_autopilot_runs(user_id)):
-                    start(user_id)
+                    if not await browser_away():        # still due when their browser is back
+                        start(user_id)
         except Exception:
             logger.exception("autopilot scheduler tick failed")

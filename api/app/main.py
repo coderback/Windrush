@@ -20,6 +20,7 @@ from . import tracker
 from . import answers
 from . import assessments
 from . import autopilot
+from . import shared_browser
 from . import job_fit
 from . import gmail
 from . import enrich
@@ -1260,6 +1261,13 @@ _RETRYABLE = {"needs_you", "failed", "skipped", "ready", "dismissed"}
 _DISMISSABLE = {"needs_you", "failed", "skipped", "ready", "unconfirmed"}
 
 
+@app.get("/browser/status")
+async def browser_status(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Which browser the agent works in, and whether the user's Windrush browser can be reached now
+    (see shared_browser.status)."""
+    return await asyncio.to_thread(shared_browser.status)
+
+
 @app.get("/autopilot")
 async def autopilot_status(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """Autopilot's settings, whether a run is going (and what it's doing), and how many went out today."""
@@ -1278,6 +1286,8 @@ async def autopilot_settings(body: dict, current_user: Annotated[auth.User, Depe
 @app.post("/autopilot/run", status_code=202)
 async def autopilot_run(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """Start a run now, in the background (GET /autopilot follows it)."""
+    if away := await autopilot.browser_away():
+        raise HTTPException(status_code=409, detail=away)
     if not autopilot.start(current_user.id):
         raise HTTPException(status_code=409, detail="Autopilot is already running")
     return {"started": True}
@@ -1329,6 +1339,8 @@ async def autopilot_retry(run_id: str, current_user: Annotated[auth.User, Depend
     if run["submit_clicked_at"]:
         raise HTTPException(status_code=400, detail="The submit button was clicked for this one, so it may have gone "
                                                     "through. If it didn't, apply on the job's own page.")
+    if away := await autopilot.browser_away():
+        raise HTTPException(status_code=409, detail=away)
     if not autopilot.start(current_user.id, run["job_id"]):
         raise HTTPException(status_code=409, detail="Autopilot is already running")
     return {"started": True}
@@ -1354,6 +1366,16 @@ async def autopilot_code(run_id: str, body: dict, current_user: Annotated[auth.U
         raise HTTPException(status_code=400, detail="That doesn't look like the code: letters and digits only.")
     if run["outcome"] != "awaiting_code" or not autopilot.give_code(run_id, code):
         raise HTTPException(status_code=409, detail="That form isn't waiting for a code any more.")
+    return {"accepted": True}
+
+
+@app.post("/autopilot/runs/{run_id}/turn", status_code=202)
+async def autopilot_turn(run_id: str, body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Your word on a form waiting for you in the Windrush browser: {"go": true} once you've dealt with the page (a
+    check that you're a person, a sign-in) and the agent carries on, {"go": false} to leave the job."""
+    run = _own_run(current_user.id, run_id)
+    if run["outcome"] != "your_turn" or not autopilot.take_turn(run_id, bool(body.get("go"))):
+        raise HTTPException(status_code=409, detail="That form isn't waiting for you any more.")
     return {"accepted": True}
 
 

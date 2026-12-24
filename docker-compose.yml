@@ -56,6 +56,9 @@ services:
       - APP_DATA_PATH=/appdata
       # browser-use telemetry / cloud sync default to ON and would send each run's task prompt
       # (the applicant's personal data), actions and visited URLs to browser-use. Keep them off.
+      # The agent works in your own Windrush browser (a Chrome with its own profile and a DevTools port) when this
+      # is its address as the api sees it, e.g. http://host.docker.internal:9222. Unset: a hidden browser of its own.
+      - WINDRUSH_BROWSER_CDP=${WINDRUSH_BROWSER_CDP:-}
       - ANONYMIZED_TELEMETRY=false
       - BROWSER_USE_CLOUD_SYNC=false
     volumes:

@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><title>upload</title></head>
+<body>
+<form>
+  <label for="cv">Resume/CV</label>
+  <input type="file" id="cv" name="cv" accept=".pdf,.doc,.docx"
+         onchange="document.title='got:'+this.files[0].name+':'+this.files[0].size">
+</form>
+</body></html>

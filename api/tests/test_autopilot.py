@@ -11,7 +11,7 @@ import pytest
 from conftest import make_job
 
 from app import (agent, answers, autopilot, browser_agent, doc_check, doc_render, form_preview, jobs_db,
-                 pdf_generator, tracker)
+                 pdf_generator, shared_browser, tracker)
 
 JPEG = base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg").decode()
 PERSONA = {"core_info": {"first_name": "Ada", "last_name": "Lovelace"},
@@ -202,7 +202,7 @@ def world(db, ollama, monkeypatch):
         return job
 
     async def apply_with_browser(job_url, persona, cover_letter, queue, frames, *, job_email, job_password, cv_path,
-                                 cover_letter_path, answerer, decide, ask_code=None):
+                                 cover_letter_path, answerer, decide, ask_code=None, your_turn=None):
         company = next(name for name, url in URLS.items() if url == job_url)
         w.filled.append(company)
         w.cv_paths.append(cv_path)
@@ -214,7 +214,11 @@ def world(db, ollama, monkeypatch):
             await w.while_filling(company)
         if form.get("asks"):
             w.answered[company] = await answerer(form["asks"])
-        filled = {"ready": True, "error": "", "notes": "Filled it", "questions": form["questions"],
+        stopped = ""
+        if form.get("turn") and your_turn is not None:    # the page wants the user (see browser_agent._users_turn)
+            if not await your_turn(*form["turn"]):
+                stopped = f"it waited for you and stopped: {form['turn'][1]}"
+        filled = {"ready": not stopped, "error": stopped, "notes": "Filled it", "questions": form["questions"],
                   "empty": form["empty"], **form.get("left", {})}
         final = {"action": "Filled in; not sent", "done": True, "submitted": False, "submit_attempted": False,
                  **filled, "form_screenshot": JPEG}
@@ -255,6 +259,7 @@ def world(db, ollama, monkeypatch):
     monkeypatch.setattr(browser_agent, "apply_with_browser", apply_with_browser)
     monkeypatch.setattr(doc_check, "check_facts", lambda *a, **k: [])
     monkeypatch.setattr(autopilot, "_CODE_WAIT_S", 0.05)   # nobody types a code in unless a test does
+    monkeypatch.setattr(autopilot, "_TURN_WAIT_S", 0.05)   # nor takes a turn
     jobs_db.add_jobs([make_job(i, f"Graduate Engineer {name}", name, url=url, description="Python")
                       for i, (name, url) in enumerate(URLS.items())])
     return w
@@ -391,6 +396,68 @@ def test_a_restart_while_a_form_waits_for_its_code_holds_it(ada, world):
     tracker.finish_stale_autopilot_runs()
     run = tracker.get_autopilot_run(ada, run_id)
     assert run["outcome"] == "needs_you" and "restarted while the form waited for the code" in run["reasons"][0]
+
+
+@pytest.mark.parametrize("go", [True, False])
+def test_a_page_only_you_can_deal_with_waits_for_your_word(ada, world, monkeypatch, go):
+    monkeypatch.setattr(autopilot, "_TURN_WAIT_S", 5)
+    world.forms["alpha"]["turn"] = ("human_check", "an \"I'm not a robot\" box (reCAPTCHA)")
+    seen: list[dict] = []
+
+    async def take_it():
+        while not autopilot._turns:
+            await asyncio.sleep(0.01)
+        run_id = next(iter(autopilot._turns))
+        seen.append(tracker.get_autopilot_run(ada, run_id))
+        assert autopilot.take_turn(run_id, go)
+        assert not autopilot.take_turn(run_id, go)      # once only
+
+    async def main():
+        task = asyncio.create_task(autopilot.run(ada))
+        await asyncio.wait_for(take_it(), 5)
+        return await task
+    asyncio.run(main())
+
+    assert seen[0]["outcome"] == "your_turn"
+    assert seen[0]["reasons"][0].startswith("The site wants to check you're a person: an \"I'm not a robot\" box")
+    assert "then press Resume here within 0 minutes, or Skip to leave this job" in seen[0]["reasons"][0]   # 5s here
+    run = _runs(ada)["alpha"]
+    if go:
+        assert run["outcome"] == "ready"                 # practice: it went on, filled it, and would have sent it
+    else:
+        assert run["outcome"] == "needs_you" and "it waited for you and stopped" in run["reasons"][0]
+    assert autopilot._turns == {}
+
+
+def test_nobody_taking_the_turn_holds_the_form(ada, world):
+    world.forms["alpha"]["turn"] = ("sign_in", "a Workday account")
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert run["outcome"] == "needs_you" and "it waited for you and stopped: a Workday account" in run["reasons"][0]
+    assert world.decided["alpha"] is False
+
+
+def test_a_restart_while_a_form_waits_for_you_ends_it(ada, world):
+    run_id = tracker.start_autopilot_run(ada, {"id": "j1", "title": "Engineer", "company": "alpha"}, "your_turn")
+    tracker.finish_stale_autopilot_runs()
+    run = tracker.get_autopilot_run(ada, run_id)
+    assert run["outcome"] == "failed" and "restarted" in run["reasons"][0]
+
+
+def test_the_turn_endpoint_gives_your_word_to_the_waiting_form(ada, world, client_for, monkeypatch):
+    run_id = tracker.start_autopilot_run(ada, {"id": "j1", "title": "Engineer", "company": "alpha"}, "your_turn")
+    given: list[tuple[str, bool]] = []
+    monkeypatch.setattr(autopilot, "take_turn", lambda rid, go: given.append((rid, go)) or True)
+    client = client_for(ada)
+    assert client.post(f"/autopilot/runs/{run_id}/turn", json={"go": True}).json() == {"accepted": True}
+    assert client.post(f"/autopilot/runs/{run_id}/turn", json={"go": False}).json() == {"accepted": True}
+    assert given == [(run_id, True), (run_id, False)]
+
+    monkeypatch.setattr(autopilot, "take_turn", lambda rid, go: False)     # its wait ran out
+    gone = client.post(f"/autopilot/runs/{run_id}/turn", json={"go": True})
+    assert gone.status_code == 409 and "isn't waiting for you" in gone.json()["detail"]
+    tracker.update_autopilot_run(run_id, user_id=ada, outcome="needs_you")
+    assert client.post(f"/autopilot/runs/{run_id}/turn", json={"go": True}).status_code == 409
 
 
 def test_poor_fits_and_stretches_are_skipped_without_filling(ada, world):
@@ -588,6 +655,44 @@ def test_another_users_runs_are_out_of_reach(ada, world, client_for, make_user):
     assert other.post(f"/autopilot/runs/{run_id}/dismiss").status_code == 404
     assert other.post(f"/autopilot/runs/{run_id}/retry").status_code == 404
     assert other.post(f"/autopilot/runs/{run_id}/code", json={"code": "AB12CD34"}).status_code == 404
+
+
+def test_nothing_starts_while_the_users_browser_is_closed(ada, world, client_for, monkeypatch):
+    asyncio.run(autopilot.run(ada))
+    run_id = tracker.list_autopilot_runs(ada)[0]["id"]
+    tracker.update_autopilot_run(run_id, user_id=ada, outcome="failed")
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    started = []
+    monkeypatch.setattr(autopilot, "start", lambda *a: started.append(a) or True)
+    for path in ("/autopilot/run", f"/autopilot/runs/{run_id}/retry"):
+        reply = client_for(ada).post(path)
+        assert reply.status_code == 409 and "Windrush browser isn't open" in reply.json()["detail"]
+    assert started == []
+
+
+def test_a_run_ends_when_the_users_browser_is_closed_and_uses_up_no_tries(ada, world, monkeypatch):
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    result = asyncio.run(autopilot.run(ada))
+    assert "Windrush browser isn't open" in result["note"]
+    assert not {"failed", "ready", "submitted", "running"} & {r["outcome"] for r in tracker.list_autopilot_runs(ada)}
+
+
+def test_a_scheduled_run_waits_for_the_users_browser(ada, world, monkeypatch):
+    autopilot.save_settings(ada, {"enabled": True})
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    monkeypatch.setattr(autopilot, "_TICK_S", 0.01)
+    started = []
+    monkeypatch.setattr(autopilot, "start", lambda user_id, *a: started.append(user_id))
+
+    async def go():
+        task = asyncio.create_task(autopilot.keep_running())
+        await asyncio.sleep(3)
+        assert started == []
+        monkeypatch.delenv(shared_browser.ENV)
+        await asyncio.sleep(3)
+        task.cancel()
+    asyncio.run(go())
+    assert started and set(started) == {ada}
 
 
 def test_one_run_at_a_time(ada, world, client_for, monkeypatch):

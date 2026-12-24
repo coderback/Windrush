@@ -200,7 +200,7 @@ def test_password_mirrored_into_the_dom_never_reaches_either_agents_prompt(ba, s
     async def inspect(session):
         return {"attr": await _js(ba, session, "document.getElementById('pw').getAttribute('value')")}
 
-    events, page = _run(ba, f"{site}/react_form.html", llm, monkeypatch, ["submit", "done"], inspect)
+    events, page = _run(ba, f"{site}/react_form.html", llm, monkeypatch, ["submit", "done", "done"], inspect)
 
     assert page["attr"] == SECRET                              # the page really mirrored it
     assert llm.fill_seen and llm.submit_seen                   # both agents ran

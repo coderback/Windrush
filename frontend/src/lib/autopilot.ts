@@ -48,6 +48,12 @@ export async function screenshotUrl(id: string, which: "form" | "confirm"): Prom
 }
 
 /** The code a job site emailed you, for the form autopilot holds open for it: it's entered and the form sent. */
+/** Your word on a form waiting for you in the Windrush browser: go on (you've dealt with the page) or leave the job. */
+export async function takeTurn(id: string, go: boolean) {
+  await requestJson(`${RUNS_URL}/${encodeURIComponent(id)}/turn`, json("POST", { go }));
+  await load(RUNS_URL, { force: true });
+}
+
 export async function sendCode(id: string, code: string) {
   await requestJson(`${RUNS_URL}/${encodeURIComponent(id)}/code`, json("POST", { code }));
   await load(RUNS_URL, { force: true });
