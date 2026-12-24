@@ -35,6 +35,7 @@ function Entry({ a }: { a: SavedAnswer }) {
         <span className="flex flex-wrap gap-[6px]">
           <Chip size="sm">{a.kind === "written" ? "Written" : "Fact"}</Chip>
           {a.company && <Chip size="sm" tone="info">Only for {a.company}</Chip>}
+          {a.job_title && <Chip size="sm" className="max-w-[260px] truncate">Written for {a.job_title}</Chip>}
         </span>
       </div>
       {editing ? (
@@ -141,7 +142,7 @@ export default function AnswerBank() {
           <span className="text-[13px] text-ink-3 max-w-[70ch]">
             Your answers to application-form questions. The agent reuses them on later forms, and a fact that neither these nor
             your persona state is left blank for you rather than guessed. An answer that names an employer is only used on
-            that employer&apos;s forms.
+            that employer&apos;s forms, and a written one goes first to the job it was written for.
           </span>
         </div>
         {!adding && (

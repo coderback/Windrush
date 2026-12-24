@@ -35,7 +35,8 @@ _MAX_QUESTIONS = 40     # one form page rarely has more; a call with more is cut
 _MAX_OPTIONS = 5000     # a university list can hold thousands: Palantir's was cut at 1000, before the U's
 _SHOWN_OPTIONS = 80     # more than this and the model is shown only the ones a known fact could name
 _MAX_DETAILS = 800      # the start of a statement under a question says what it is about
-_DRAFTS_AT_ONCE = 4
+_DRAFTS_AT_ONCE = 2         # each carries the whole profile, and the model allows only so much a minute
+_DRAFT_PAUSES_S = (15, 30)  # before trying a draft again that the model turned away
 
 
 # ── Questions, normalised ──────────────────────────────────────────────────────────────────────
@@ -905,16 +906,28 @@ async def _read(questions: list[dict], facts: list[Fact], job: dict) -> dict[int
 
 # ── Written answers ────────────────────────────────────────────────────────────────────────────
 
+_SAME_START = 60        # characters of a question that have to agree for one read longer to be the same question
+
 _WORD_LIMIT = re.compile(r"(\d{2,4})\s*(?:-\s*\d{2,4}\s*)?words?\b", re.I)
 _CHAR_LIMIT = re.compile(r"(\d{2,5})\s*(?:characters|chars)\b", re.I)
+
+
+def in_full(question: dict) -> str:
+    """Everything the form says about a question: "Tell us about yourself" may ask why you want the job beside it."""
+    details = (question.get("details") or "").strip()
+    return f"{question['question']} {details}".strip()
+
+
+_BRIEF = re.compile(r"\b(?:brief(?:ly)?|in\s+short|short\s+(?:answer|summary|description))\b", re.I)
 
 
 def _limits(question: dict) -> tuple[int | None, int | None]:
     """(max words, max characters) the question or its text box sets. A box limit equal to the question's word
     limit is that word limit read as characters (the fill agent did so in a live run), so it's ignored."""
-    words = _WORD_LIMIT.search(question["question"])
+    asked = in_full(question)
+    words, chars = (next((m for m in limit.finditer(asked) if not standing.AT_LEAST.search(asked[:m.start()])), None)
+                    for limit in (_WORD_LIMIT, _CHAR_LIMIT))
     max_words = int(words.group(1)) if words else None
-    chars = _CHAR_LIMIT.search(question["question"])
     box = question.get("max_length")
     if box is not None and box == max_words:
         box = None
@@ -922,16 +935,21 @@ def _limits(question: dict) -> tuple[int | None, int | None]:
     return max_words, max_chars
 
 
-def _length_rule(max_words: int | None, max_chars: int | None) -> str:
+def _length_rule(max_words: int | None, max_chars: int | None, max_sentences: int | None = None, brief: bool = False) -> str:
+    if max_sentences:
+        limit = f", and {max_words} words" if max_words else f", and {max_chars} characters" if max_chars else ""
+        return f"at most {max_sentences} sentence{'s' if max_sentences > 1 else ''}, each under 30 words{limit}"
     if max_chars:
         return f"at most {max_chars} characters including spaces (aim for about {int(max_chars * 0.85)})"
     if max_words:
         return f"at most {max_words} words (aim for about {max(20, int(max_words * 0.85))})"
-    return "80-150 words"
+    return "50-90 words" if brief else "80-150 words"
 
 
-def _fit(text: str, max_words: int | None, max_chars: int | None) -> str:
+def _fit(text: str, max_words: int | None, max_chars: int | None, max_sentences: int | None = None) -> str:
     """Cut an answer that runs over its limit at the last whole sentence that fits."""
+    if max_sentences:
+        text = " ".join(standing.sentences(text)[:max_sentences])
     def fits(t):
         return (not max_chars or len(t) <= max_chars) and (not max_words or len(t.split()) <= max_words)
     if fits(text):
@@ -956,27 +974,114 @@ def _similar(question: str, entries: list[dict], limit: int = 3) -> list[dict]:
     return [e for _, e in sorted(scored, key=lambda s: -s[0])[:limit]]
 
 
+_PLAN_SYSTEM = (
+    "You plan one candidate's written answers to one job application form before anyone writes them. The same reader sees "
+    "every answer on the form, and the cover letter. For each question to write, give:\n"
+    "- asks: each thing the question, and the text the form shows with it, asks for, as short phrases in the form's order.\n"
+    "- evidence: the ONE project, job or story in the candidate data that answers this question best, by its name there, "
+    "or \"\" when the question needs none.\n"
+    "- angle: in a few words, the part of that evidence this answer tells.\n"
+    "- ask_candidate: true only when the question asks for something about the person that only they know and neither the "
+    "candidate data nor a saved answer says: an interest or knowledge outside their work, a personal taste or opinion, what "
+    "they value in life, which tools they use themselves and how they go about their day. A work project is no answer to a "
+    "question about something outside work or unrelated to technology, and a product they built is no answer to which tools "
+    "they work with. How they use AI or other tools to write software, or in their day, is asked of them too unless the data "
+    "says which tools they work with: a project about AI models isn't that. What changed in their life or work that has them "
+    "looking for a job now is theirs to say too, unless the data states it: what they've built is no reason for looking. "
+    "('Why us, and why now?' is about the employer and the job, so it's written.) False for questions about their work, skills, experience, strengths or goals, their view on a technical "
+    "subject, or why they want this job or employer: those are written from the data and the advert.\n"
+    "- missing: when ask_candidate is true, one short sentence to the candidate saying what to tell to answer the question as "
+    "it is put, starting 'Say', and naming none of their projects; otherwise \"\".\n"
+    "SPREAD: give each question a different piece of evidence. Settle the question that fewest things fit first. Use a piece "
+    "twice only when nothing else in the data honestly fits, and then tell a different part of it. Two exceptions. A question "
+    "that follows on from the one before ('How did you know it worked?') stays with the same evidence and the same part of it, "
+    "so choose for the first a part that answers both. A question about why they want this job gets the evidence closest to "
+    "the job's main work, even when another answer or the cover letter tells it: name it there in a sentence, not as a story. Don't choose what an answer already on the form tells. Of two "
+    "that fit alike, take the one the cover letter doesn't tell. A well-fitting piece used twice beats one that doesn't "
+    "answer the question.\n"
+    'Return ONLY JSON: {"plan": [{"n": int, "asks": [str], "evidence": str, "angle": str, "ask_candidate": bool, '
+    '"missing": str}]} with one entry per question to write.'
+)
+
+
+def _known_evidence(name, known: str) -> str:
+    """A plan's evidence, if the candidate's data names it: the plan doesn't get to bring in anything new."""
+    name = " ".join(str(name or "").split())[:160]
+    for part in (name, re.split(r"[:(·–—]", name)[0]):
+        if len(_norm(part)) > 2 and _norm(part) in known:
+            return name
+    return ""
+
+
+async def plan_answers(questions: list[dict], persona: dict, job: dict, cover_letter: str = "",
+                       settled: list[dict] = (), saved: list[dict] = ()) -> dict[int, dict]:
+    """What each written question asks for and which piece of the candidate's work answers it, by position: {asks, evidence,
+    angle, missing}, planned together so that a form's answers don't all tell one story. `missing` is what only the
+    candidate can say. {} when it couldn't be planned: each is then written on its own, as before."""
+    user = (f"JOB: {job.get('title', '')} at {job.get('company', '')}\nADVERT: {(job.get('description') or '')[:2500]}\n\n"
+            + ("ALREADY ON THIS FORM:\n" + "\n".join(f"- {r['question'][:200]}: {r['answer'][:600]}" for r in settled) + "\n\n"
+               if settled else "")
+            + ("SAVED ANSWERS TO SIMILAR QUESTIONS:\n" + "\n".join(f"- {e['question'][:200]}: {e['answer'][:400]}" for e in saved)
+               + "\n\n" if saved else "")
+            + (f"COVER LETTER:\n{cover_letter[:3000]}\n\n" if cover_letter.strip() else "")
+            + "QUESTIONS TO WRITE:\n" + "\n".join(
+                f"{n}. {q['question']}" + (f"\n   the form says with it: {q['details']}" if q.get("details") else "")
+                for n, q in enumerate(questions, 1))
+            + f"\n\nCANDIDATE DATA (JSON): {json.dumps(agent._llm_persona(persona), ensure_ascii=False)}")
+    try:
+        data = await agent._llm_json(system=_PLAN_SYSTEM, user=user, max_tokens=3000, label="plan_answers")
+    except Exception as exc:
+        logger.warning("planning a form's answers failed: %s", exc)
+        return {}
+    items = data.get("plan") if isinstance(data, dict) else None
+    known, plan = _norm(doc_check.persona_text(persona)), {}
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("n"), int) or not 1 <= item["n"] <= len(questions):
+            continue
+        asks = item.get("asks")
+        plan[item["n"] - 1] = {
+            "asks": [" ".join(str(a).split())[:200] for a in asks if str(a).strip()][:8] if isinstance(asks, list) else [],
+            "evidence": _known_evidence(item.get("evidence"), known),
+            "angle": " ".join(str(item.get("angle") or "").split())[:200],
+            "missing": (" ".join(str(item.get("missing") or "").split())[:240] or "Say this in your own words")
+            if item.get("ask_candidate") is True else "",
+        }
+    return plan
+
+
 _WRITE_SYSTEM = (
-    "You write one candidate's answer to one question on a job application form: first person, plain UK "
-    "English, as the candidate would write it. Use ONLY facts in the candidate data, their saved answers and "
-    "their cover letter: never invent a number, technology, employer, project, result or experience, and "
-    "never claim more than the data says. Answer the question in the first sentence, then back it with one or "
-    "two specific pieces of evidence (a named project, role or story and its real result). For a behavioural "
-    "question ('a time when…'), tell one story from the story bank in situation, task, action, result order, "
-    "without those labels. For why this role or company, tie what the advert says this team "
-    "does to the candidate's own experience, so that no other company's name could replace this one. Where a "
-    "saved answer fits, keep its substance and adapt it to this job. Say only what the question asks: never raise "
-    "visas, sponsorship, pay, notice, start dates or what the candidate hasn't done unless it asks. Length: {length}. No greeting, sign-off, "
-    "headings or bullet points. Don't use these words: {banned}. "
+    "You write one candidate's answer to one question on a job application form, as the candidate would write it. Use ONLY "
+    "facts in the candidate data, their saved answers and their cover letter: never invent a number, technology, employer, "
+    "project, result or experience, and never claim more than the data says.\n"
+    "WHAT TO SAY: answer the question in the first sentence, then every other part that the question, and the text the form "
+    "shows with it, asks for. Leave out a part the data can't answer. Tell one story properly rather than listing several: "
+    "the one THE PLAN names, when there is a plan. For a behavioural question ('a time when…') that is what was going on, "
+    "what they did and what came of it. For why this role or company, say which part of this team's work they'd like to "
+    "do and what they've done that is like it, so that no other company's name could replace this one. Don't retell what is "
+    "ELSEWHERE ON THIS FORM or what the cover letter tells: the same reader has both. A saved answer to the same question "
+    "keeps its substance, adapted to this job. Say only what is asked: never raise visas, sponsorship, pay, notice, start "
+    "dates or what the candidate hasn't done unless it asks.\n"
+    "{voice}In a form answer, 'I'd like to' is right for what they want when the question asks for it.\n"
+    "NUMBERS: at most two figures, only those a reader outside the project would understand, unless the question asks for "
+    "results or scale.\n"
+    "LENGTH: {length}. No greeting, sign-off, headings or bullet points. Don't use these words: {banned}. "
     'Return ONLY JSON: {{"answer": str}}'
 )
 
 
 async def _write(question: dict, persona: dict, job: dict, cover_letter: str, saved: list[dict],
-                 fix: str = "", draft: str = "") -> str:
+                 fix: str = "", draft: str = "", plan: dict | None = None, elsewhere: list[str] = ()) -> str:
     max_words, max_chars = _limits(question)
-    user = (f"QUESTION: {question['question']}\n\n"
-            f"JOB: {job.get('title', '')} at {job.get('company', '')}\n"
+    asked = in_full(question)
+    planned = ""
+    if plan:
+        planned = "THE PLAN:\n" + ("- cover: " + "; ".join(plan["asks"]) + "\n" if plan["asks"] else "") + (
+            f"- tell: {plan['evidence']}" + (f" ({plan['angle']})" if plan["angle"] else "") + "\n" if plan["evidence"] else "")
+    user = (f"QUESTION: {question['question']}\n"
+            + (f"THE FORM SAYS WITH IT: {question['details']}\n" if question.get("details") else "") + "\n"
+            + (planned + "\n" if planned else "")
+            + ("ELSEWHERE ON THIS FORM:\n" + "\n".join(f"- {e}" for e in elsewhere) + "\n\n" if elsewhere else "")
+            + f"JOB: {job.get('title', '')} at {job.get('company', '')}\n"
             f"ADVERT: {(job.get('description') or '')[:3000]}\n\n"
             + ("SAVED ANSWERS TO SIMILAR QUESTIONS:\n"
                + "\n".join(f"- {e['question']}: {e['answer']}" for e in saved) + "\n\n" if saved else "")
@@ -985,43 +1090,62 @@ async def _write(question: dict, persona: dict, job: dict, cover_letter: str, sa
     if fix:
         user = f"YOUR DRAFT:\n{draft}\n\nFIX ONLY THESE ISSUES, keeping everything else:\n{fix}\n\n" + user
     data = await agent._llm_json(
-        system=_WRITE_SYSTEM.format(length=_length_rule(max_words, max_chars),
-                                    banned=", ".join(doc_check.BANNED_WORDS)),
+        system=_WRITE_SYSTEM.format(
+            length=_length_rule(max_words, max_chars, standing.sentence_limit(asked), bool(_BRIEF.search(asked))),
+            voice=agent.VOICE, banned=", ".join(doc_check.BANNED_WORDS)),
         user=user, max_tokens=2000, label="revise_answer" if fix else "write_answer")
     answer = (data or {}).get("answer")
     return " ".join(answer.split()) if isinstance(answer, str) else ""
 
 
+# "The hardest part" is the answer to a form that asks for it, "I haven't" to one that asks whether they have, and
+# figures to one that asks for results.
+_ASKS_HARD = re.compile(r"\b(?:hard|tough|trick|difficult|challeng|complex)\w*", re.I)
+_ASKS_WHETHER = re.compile(r"\b(?:have|are) you\b|\bdo you (?:have|know|use)\b|\b(?:experience|knowledge|familiar\w*|comfort\w*|weakness\w*)\b", re.I)
+_ASKS_FIGURES = re.compile(r"\b(?:numbers?|figures?|metrics?|scale|results?|measur\w*|quantif\w*|how (?:many|much|big)|"
+                           r"success\w*|it worked|impact\w*)\b", re.I)
+_MOST_FIGURES = 4           # two, or two before-and-afters
+
+
 def _findings(answer: str, persona: dict, job: dict, extra_source: str, question: dict) -> list[dict]:
     doc = {"paragraphs": [answer]}
-    asked = f"{question['question']} {question.get('details') or ''}"
-    long = [] if standing.fits_as_asked(asked, answer) else [
-        {"kind": "length", "field": "answer", "label": "As asked", "value": "length",
+    asked = in_full(question)
+    found = [] if standing.fits_as_asked(asked, answer) else [
+        {"kind": "as_asked", "field": "answer", "label": "As asked", "value": "length",
          "message": "it isn't the length the question asks for, or leaves out the link it asks for"}]
+    figures = {value for _, value in doc_check.numbers_in(answer)}
+    if len(figures) > _MOST_FIGURES and not _ASKS_FIGURES.search(asked):
+        found.append({"kind": "figures", "field": "answer", "label": "Numbers", "value": "figures",
+                      "message": f"{len(figures)} figures is a lot for one answer"})
+    if not _ASKS_WHETHER.search(asked):
+        found += doc_check.check_gap_talk(doc)
+    found += [f for f in doc_check.check_stock(doc) if not (_ASKS_HARD.search(asked) and _ASKS_HARD.search(f["value"]))]
     return (doc_check.check_facts("cover_letter", doc, persona, job, extra_source)
-            + doc_check.check_style("cover_letter", doc) + verify.unasked(asked, answer) + long)
+            + doc_check.check_style("cover_letter", doc) + verify.unasked(asked, answer) + found)
 
 
 async def draft_answer(question: dict, persona: dict, job: dict, cover_letter: str = "",
-                       saved: list[dict] | None = None) -> tuple[str, list[str]]:
+                       saved: list[dict] | None = None, plan: dict | None = None,
+                       elsewhere: list[str] = ()) -> tuple[str, list[str]]:
     """A written answer for this job, and what the document check still flags in it. One revision runs
     when the check flags something, and is kept only if it clears findings without adding any."""
     saved = saved or []
     extra = "\n".join([cover_letter] + [e["answer"] for e in saved])
-    answer = await _write(question, persona, job, cover_letter, saved)
+    answer = await _write(question, persona, job, cover_letter, saved, plan=plan, elsewhere=elsewhere)
     if not answer:
         return "", []
     found = _findings(answer, persona, job, extra, question)
     if found:
-        revised = await _write(question, persona, job, cover_letter, saved,
-                               fix=agent._issue_lines(found), draft=answer)
+        revised = await _write(question, persona, job, cover_letter, saved, fix=agent._issue_lines(found), draft=answer,
+                               plan=plan, elsewhere=elsewhere)
         if revised:
             after = _findings(revised, persona, job, extra, question)
             if agent._better(found, after):
                 answer, found = revised, after
-    max_words, max_chars = _limits(question)
-    answer = _fit(answer, max_words, max_chars)
-    claims = await verify.unbacked_claims(question["question"], answer, persona, job, cover_letter)
+    asked = in_full(question)
+    answer = _fit(answer, *_limits(question), standing.sentence_limit(asked))
+    found = _findings(answer, persona, job, extra, question)
+    claims = await verify.unbacked_claims(asked, answer, persona, job, cover_letter)
     return answer, [f"{f['label']}: {f['message']}" for f in found] + claims
 
 
@@ -1035,11 +1159,27 @@ def _result(question: dict, kind: str, source: str, answer: str = "", because: s
     return {**result, **{k: question[k] for k in ("multi", "required", "details", "partial") if question.get(k) is not None}}
 
 
-def _saved_match(question: dict, bank: list[dict], company: str) -> dict | None:
-    """The saved answer to this very question, preferring one saved for this employer."""
+# A written answer about the job itself ("this role", "the position") says nothing of another job at the same employer.
+_ABOUT_THE_JOB = re.compile(r"\b(?:this|the)\s+(?:[\w-]+\s+){0,3}(?:role|job|position|vacancy|internship)\b", re.I)
+
+
+def _of_another_job(entry: dict, job_id: str) -> bool:
+    """Whether a saved answer was approved for another job, and is about that job."""
+    return bool(entry.get("job_id") and entry["job_id"] != job_id and entry.get("kind") == "written"
+                and _ABOUT_THE_JOB.search(f"{entry.get('question')}\n{entry.get('answer')}"))
+
+
+def _saved_match(question: dict, bank: list[dict], company: str, job_id: str = "") -> dict | None:
+    """The saved answer to this very question: the one approved for this job, else for this employer, else any."""
     keys = {question_key(question["question"]), question_key(without_company(question["question"], company))}
-    matches = [e for e in bank if e.get("question_key") in keys and _bank_applies(e, company)]
-    return max(matches, key=lambda e: bool(e.get("company")), default=None)
+
+    def same(entry: dict) -> bool:
+        key = entry.get("question_key") or ""
+        # The same form can be read with the text beside a question run on to it one time and not the next.
+        return key in keys or bool(job_id and entry.get("job_id") == job_id and len(key) >= _SAME_START
+                                   and any(k.startswith(key) or key.startswith(k) for k in keys if len(k) >= _SAME_START))
+    matches = [e for e in bank if _bank_applies(e, company) and not _of_another_job(e, job_id) and same(e)]
+    return max(matches, key=lambda e: (bool(job_id) and e.get("job_id") == job_id, bool(e.get("company"))), default=None)
 
 
 def _because(facts: list[Fact]) -> str:
@@ -1231,7 +1371,7 @@ async def _same_written(questions: list[dict], bank: list[dict], company: str) -
             continue
         max_words, max_chars = _limits(questions[i])
         whole = not (max_words and len(entry["answer"].split()) > max_words or max_chars and len(entry["answer"]) > max_chars)
-        if whole and standing.fits_as_asked(questions[i]["question"], entry["answer"]):
+        if whole and standing.fits_as_asked(in_full(questions[i]), entry["answer"]):
             out[i] = entry
     return out
 
@@ -1279,7 +1419,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
     check still flags in a draft)}. `questions` are {question, options?, max_length?} or plain strings.
     """
     questions = _clean_questions(questions)
-    company = job.get("company", "")
+    company, job_id = job.get("company", ""), str(job.get("job_id") or "")
     results: list[dict | None] = [None] * len(questions)
 
     # The very question answered before: reused as saved, when it fits the form's options.
@@ -1288,7 +1428,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
             results[i] = {**_result(q, "fact", "needs_you", because="What the form asks here couldn't be read: see it on the form"),
                           "unclear": True}
             continue
-        entry = _saved_match(q, bank, company)
+        entry = _saved_match(q, bank, company, job_id)
         if entry:
             answer = pick_answer(q, entry["answer"]) if entry["kind"] == "fact" else entry["answer"]
             if not answer and (q.get("saved_only") or q.get("partial")):
@@ -1363,18 +1503,38 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
             results[written[n]] = _approved(questions[written[n]], entry)
         written = [i for i in written if results[i] is None]
 
-    saved_written = [e for e in bank if e.get("kind") == "written" and _bank_applies(e, company)]
+    saved_written = [e for e in bank if e.get("kind") == "written" and _bank_applies(e, company) and not _of_another_job(e, job_id)]
+    likes = {i: _similar(questions[i]["question"], saved_written) for i in written}
+    settled = [r for r in results if r and r["kind"] == "written" and r["answer"]]
+    plan = {}
+    if written:
+        near = list({e["id"]: e for i in written for e in likes[i]}.values())
+        planned = await plan_answers([questions[i] for i in written], persona, job, cover_letter, settled, near)
+        plan = {written[n]: p for n, p in planned.items()}
+    for i in written:
+        if plan.get(i, {}).get("missing"):
+            results[i] = _result(questions[i], "written", "needs_you", because=plan[i]["missing"])
+    written = [i for i in written if results[i] is None]
     gate = asyncio.Semaphore(_DRAFTS_AT_ONCE)
+
+    def elsewhere(i):
+        """What the form's other written answers tell, for this one not to."""
+        return [f"{r['question'][:120]}: {r['answer'][:300]}" for r in settled] + [
+            f"{questions[j]['question'][:120]}: tells {plan[j]['evidence']}" + (f" ({plan[j]['angle']})" if plan[j]["angle"] else "")
+            for j in written if j != i and plan.get(j, {}).get("evidence")]
 
     async def draft(i):
         async with gate:
-            q = questions[i]
-            similar = _similar(q["question"], saved_written)
-            try:
-                answer, flags = await draft_answer(q, persona, job, cover_letter, similar)
-            except Exception as exc:
-                logger.warning("drafting an answer failed: %s", exc)
-                answer, flags = "", []
+            q, similar = questions[i], likes[i]
+            answer, flags = "", []
+            for pause in (*_DRAFT_PAUSES_S, None):
+                try:
+                    answer, flags = await draft_answer(q, persona, job, cover_letter, similar, plan.get(i), elsewhere(i))
+                    break
+                except Exception as exc:
+                    logger.warning("drafting an answer failed: %s", exc)
+                    if pause is not None:
+                        await asyncio.sleep(pause)
             if not answer:
                 return _result(q, "written", "needs_you", because="Windrush couldn't draft this one")
             basis = (f"Drafted for this job from your persona and saved answers to “{similar[0]['question']}”"
@@ -1440,11 +1600,12 @@ _PERSONAL = re.compile(r"salar|pay\b|compensation|bonus|gender|\bsex|ethnic|\bra
 # ── The answer bank ────────────────────────────────────────────────────────────────────────────
 
 def save(user_id: str, question: str, answer: str, kind: str = "fact", company: str = "",
-         every_employer: bool = False) -> dict:
+         every_employer: bool = False, job_id: str = "", job_title: str = "") -> dict:
     """Save (or replace) the user's answer to a question. It is kept for one employer only when the question
     or the answer names that employer ("Why do you want to join Acme?"), so other forms never reuse it — unless the
     user says the answer goes for every employer (a fact whose answer doesn't name this one): then the question is
-    kept without the name."""
+    kept without the name. A written answer keeps the job it was approved for: that job gets it first, and another job
+    at the employer asking the same question can have its own."""
     question = " ".join(str(question or "").split())
     answer = str(answer or "").strip()
     if every_employer:
@@ -1458,4 +1619,7 @@ def save(user_id: str, question: str, answer: str, kind: str = "fact", company: 
     # Where they heard of a job is about that job, whatever the question's words.
     keep = company and (mentions(company, f"{question}\n{answer}") or _HEARD.search(question))
     company = company.strip() if keep else ""
-    return tracker.save_answer(user_id, question, question_key(question), answer, kind, company)
+    if kind != "written":
+        job_id = job_title = ""
+    return tracker.save_answer(user_id, question, question_key(question), answer, kind, company,
+                               str(job_id or ""), " ".join(str(job_title or "").split())[:200] if job_id else "")

@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import Icon from "./ui/Icon";
 import { buttonClass, Callout, Card, Chip, inputClass, Spinner, textareaClass, type ChipTone } from "./ui/kit";
-import { saveAnswer, SOURCE_LABEL } from "@/lib/answers";
+import { saveAnswer, SOURCE_LABEL, type AnswerJob } from "@/lib/answers";
 import type { AnswerSource, FormAnswer } from "@/lib/types";
 
 const TONE: Record<AnswerSource, ChipTone> = { needs_you: "warn", drafted: "info", saved: "positive", profile: "neutral" };
@@ -31,8 +31,10 @@ const namesEmployer = (text: string, company: string) => {
 const parts = (value: string) => value.split(";").map((p) => p.trim()).filter(Boolean);
 
 /** One question with its answer, editable: saving puts it in the answer bank. */
-export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save for next time" }: {
+export function QuestionRow({ q, company, job, savedNote, onSaved, approve = "Save for next time" }: {
   q: FormAnswer; company: string; savedNote: string;
+  /** The one job this answer is for. */
+  job?: AnswerJob;
   /** What keeping a draft as it stands is called. */
   approve?: string;
   /** Called once the answer is saved, when it differs from what the agent put on the form. */
@@ -58,7 +60,7 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
     setError(null);
     try {
       const answer = value.trim();
-      await saveAnswer(q.question, answer, q.kind, company, every && canGeneralise);
+      await saveAnswer(q.question, answer, q.kind, company, every && canGeneralise, job);
       setState("saved");
       setEditing(false);
       if (q.source === "needs_you" || answer !== q.answer.trim()) {
@@ -185,9 +187,10 @@ export function QuestionRow({ q, company, savedNote, onSaved, approve = "Save fo
  * answer bank, your persona, or drafted for this job), and a box for those only you can answer.
  * What you answer here goes into your answer bank, so the next form gets it.
  */
-export default function FormQuestions({ questions, company, savedNote, onFill }: {
+export default function FormQuestions({ questions, company, job, savedNote, onFill }: {
   questions: FormAnswer[];
   company: string;
+  job?: AnswerJob;
   /** Shown once you've answered a question the agent left blank. */
   savedNote: string;
   /** While the agent's browser is paused on the form: have it put your answers on the form. */
@@ -256,7 +259,7 @@ export default function FormQuestions({ questions, company, savedNote, onFill }:
       {fillError && <Callout>{fillError}</Callout>}
       <ul className="m-0 p-0 list-none flex flex-col">
         {sorted.map((q) => (
-          <QuestionRow key={`${q.question}|${q.source}`} q={q} company={company} savedNote={savedNote}
+          <QuestionRow key={`${q.question}|${q.source}`} q={q} company={company} job={job} savedNote={savedNote}
             onSaved={(a) => setPending((prev) => ({ ...prev, [a.question]: a }))} />
         ))}
       </ul>

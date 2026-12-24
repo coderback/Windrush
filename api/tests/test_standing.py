@@ -127,6 +127,15 @@ def test_an_answer_keeps_to_the_sentences_and_link_asked_for():
     assert standing.fits_as_asked("What have you built? Include a link.", two + " https://example.com")
 
 
+@pytest.mark.parametrize("text, most", [
+    ("In 1-2 sentences, what have you built?", 2), ("Please share 3-4 sentences on why", 4), ("briefly (2–4 sentences) describe", 4),
+    ("In three or four sentences", 4), ("In a sentence or two", 2), ("In a few short sentences", 4), ("Write 10 sentences", 10),
+    ("At least 3 sentences please", None), ("Two sentences or more", None), ("Tell us about yourself", None),
+])
+def test_how_many_sentences_a_question_allows(text, most):
+    assert standing.sentence_limit(text) == most
+
+
 def test_rules_are_checked_before_theyre_kept():
     assert standing.clean({"ai_notes": "no", "equality": ""}) == {"ai_notes": "no"}
     for bad in ({"ai_notes": "maybe"}, {"salary": "yes"}, ["ai_notes"]):
