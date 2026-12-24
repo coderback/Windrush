@@ -306,7 +306,10 @@ export interface CoreInfo {
   /** Month/year it ends, e.g. "11/2027". */
   visa_expiry?: string;
   right_to_work_uk: YesNo;
+  /** Now or at any later point. */
   require_sponsorship: YesNo;
+  /** Today, to start a job: "no" on a visa that already allows work. */
+  require_sponsorship_now?: YesNo;
   security_clearance: string;
   has_government_ties: YesNo;
   nationality: string;
@@ -431,10 +434,12 @@ export interface AutopilotRun {
   project_picks?: { name: string; reason: string }[];
   /** Kept screenshots: "form" (filled, before sending) and "confirm" (after). */
   screenshots: ("form" | "confirm")[];
-  /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */
+  /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened, ai_rule, employer. */
   hold?: string | null;
   /** The filled form read back, field by field. */
   receipt?: ReceiptLine[];
+  /** Other jobs at this employer: how many wait here, this one included, and which were applied to, latest first. */
+  employer?: { waiting: number; applied: { title: string; date: string }[] };
   /** Set when the submit button may have been clicked. */
   submit_clicked_at?: string | null;
   created_at: string;

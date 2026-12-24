@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from . import (agent, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, semantic,
+from . import (agent, ai_rules, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, same_job, semantic,
                shared_browser, standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
@@ -194,8 +194,10 @@ def hold_reasons(filled: dict, document_problems: list[str], skip_optional: bool
 
 # What kept a form back, for deciding when it's worth another try (_again): questions - the user's to answer; form -
 # the agent left it unfinished; documents - a claim the profile doesn't back; cap - the daily limit; off - sending was
-# turned off meanwhile; code - the site wants a code it emailed the user; unopened - parked before it was filled in.
-HOLD_KINDS = ("questions", "form", "documents", "cap", "off", "code", "unopened")
+# turned off meanwhile; code - the site wants a code it emailed the user; unopened - parked before it was filled in;
+# ai_rule - the employer wants the candidate's own writing; employer - one of several jobs there, for the user to pick from.
+HOLD_KINDS = ("questions", "form", "documents", "cap", "off", "code", "unopened", "ai_rule", "employer")
+_THEIRS = {"ai_rule", "employer"}
 
 
 def _hold_kinds(filled: dict, problems: list[str], skip_optional: bool) -> list[str]:
@@ -547,6 +549,8 @@ async def _again(user_id: str, persona: dict, cfg: dict, rows: list[dict]) -> li
                 rechecked += 1
                 row = {**row, "questions": _misreads_dropped(row, _reread(row["questions"], forms[row["id"]]))}
                 into = first if await _answered_since(user_id, row, persona, cfg["skip_optional"], cfg["rules"]) else None
+        elif kinds & _THEIRS:
+            continue            # nothing Windrush does changes it: theirs to start
         elif "unopened" in kinds or not kinds & {"form", "documents"}:
             into = first
         else:
@@ -795,6 +799,10 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             now = settings(user_id)
             held[:] = hold_reasons(filled, problems, now["skip_optional"])
             kinds[:] = _hold_kinds(filled, problems, now["skip_optional"])
+            rule = await ai_rules.rule_for(job, filled.get("questions") or [])
+            if rule and rule.strict:
+                held.append(rule.for_documents())
+                kinds.append("ai_rule")
             maybe = _applied_before(user_id, job, maybe=True)
             if maybe and not maybe.certain:     # a similar title at the same employer: theirs to say
                 held.append(_maybe_applied_reason(maybe))
@@ -811,6 +819,11 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                     held.append(f"You've applied to this job already: it's {maybe.application['status']} in your "
                                 f"applications.")
                     kinds.append("form")
+                elif not candidate.chosen and (there := _employers(
+                        user_id, tracker.list_autopilot_runs(user_id, limit=100_000)).get(str(job.get("id", "")))):
+                    # An employer may take only so many from one person, and turn the rest away unread.
+                    held.append(_several_reason(job.get("company", ""), there))
+                    kinds.append("employer")
                 elif sent_last_day(user_id) >= now["daily_cap"]:
                     held.append(f"Your limit of {now['daily_cap']} a day was reached before this one could go.")
                     kinds.append("cap")
@@ -1151,6 +1164,28 @@ def _applied_to(user_id: str, runs: list[dict]) -> set[str]:
             and index.find({"title": r["job_title"], "company": r["company"], "url": r["job_url"]}, certain_only=True)}
 
 
+def _employers(user_id: str, runs: list[dict]) -> dict[str, dict]:
+    """For each job waiting at an employer that others are waiting at, or that the user has applied to: {waiting: how many
+    are, this one included, applied: [{title, date}], latest first}, by job id. {job id: …} only for those."""
+    applied = [(same_job.employer_key(a.get("company", "")), a) for a in tracker.applications_at(user_id, _APPLIED)]
+    waiting = {r["job_id"]: same_job.employer_key(r["company"]) for r in runs if r["outcome"] in ("ready", "needs_you", "running")}
+    out = {}
+    for job_id, key in waiting.items():
+        here = sum(same_job.same_key(key, k) for k in waiting.values()) if key else 1
+        past = sorted(({"title": a.get("job_title") or "", "date": (a.get("date_applied") or "")[:10]}
+                       for k, a in applied if same_job.same_key(key, k)), key=lambda a: a["date"], reverse=True)
+        if here > 1 or past:
+            out[job_id] = {"waiting": here, "applied": past}
+    return out
+
+
+def _several_reason(company: str, there: dict) -> str:
+    parts = ([f"{there['waiting']} jobs there are waiting"] if there["waiting"] > 1 else []) + (
+        [f"you've already applied to {_plural(len(there['applied']), 'job')} there"] if there["applied"] else [])
+    return (f"This is one of several at {company or 'this employer'}: {' and '.join(parts)}. Some employers limit how many one "
+            f"person can apply for, so pick the ones you want most and press Try again on those.")
+
+
 async def shown_runs(user_id: str) -> list[dict]:
     """The user's runs as the page shows them: questions with their context, and lists in full on forms still held. One
     whose job they've applied to is "applied", an outcome only shown, never kept."""
@@ -1159,6 +1194,10 @@ async def shown_runs(user_id: str) -> list[dict]:
     for run in runs:
         if run["id"] in applied:
             run["outcome"], run["reasons"] = "applied", []
+    there = _employers(user_id, [r for r in tracker.list_autopilot_runs(user_id, limit=100_000) if r["id"] not in applied])
+    for run in runs:
+        if run["outcome"] in ("ready", "needs_you") and run["job_id"] in there:
+            run["employer"] = there[run["job_id"]]
         if run["outcome"] == "needs_you":
             run["questions"] = await _whole_lists(run["questions"], run["job_url"])
         run["questions"] = answers.presentable(run["questions"])
@@ -1213,6 +1252,11 @@ def audit(user_id: str) -> list[dict]:
                     found(q, "wrong", why or "the form asks for a month and a year")
                     continue
             rests_on = [f for label, f in facts.items() if label in (q.get("because") or "")]
+            if q.get("source") == "profile" and answers._polarity(answer) is not None:
+                why = answers.sponsorship_theirs(q, {f.id: f for f in facts.values()}, rests_on, run["location"] or "")
+                if why and not (answers._polarity(answer) is False and verify.asks_lasting_right(text)):
+                    found(q, "wrong", why[0].lower() + why[1:])
+                    continue
             if answers._SPOKEN.search(text) and any(f.id == "skills" for f in rests_on):
                 found(q, "wrong", "it rests on your skills list, which doesn't say what your first language is")
             elif options and answers._INSTITUTION.search(answer) and any(f.id.startswith("education") for f in rests_on):
@@ -1254,7 +1298,7 @@ def blockers(user_id: str) -> list[dict]:
                    if not answers._saved_match(q, bank, row["company"], row["job_id"]) and standing.settle(q, cfg["rules"]) is None
                    and not (q in blank and standing.settle_equality(q, cfg["rules"])) and not standing.catch_all(q)
                    and not (q in drafted and answers.ruled_out(row["questions"], row["questions"].index(q)))]
-        others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code"}
+        others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code", *_THEIRS}
         for q in waiting:
             general = answers.without_company(q["question"], row["company"])
             # A written answer is about its own employer, unless the question is only about the candidate: then one

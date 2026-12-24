@@ -10,7 +10,7 @@ import zipfile
 import pytest
 from conftest import make_job
 
-from app import (agent, answers, autopilot, browser_agent, doc_check, doc_render, form_preview, jobs_db,
+from app import (agent, ai_rules, answers, autopilot, browser_agent, doc_check, doc_render, form_preview, jobs_db,
                  pdf_generator, shared_browser, tracker)
 
 JPEG = base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg").decode()
@@ -1205,3 +1205,58 @@ def test_an_optional_field_for_a_case_nothing_says_is_theirs_doesnt_hold_a_form(
     legal = {**_answer("Legal Name (if different than above)", "needs_you"), "required": False}
     assert autopilot.hold_reasons({"ready": True, "questions": [legal]}, []) == []
     assert autopilot.hold_reasons({"ready": True, "questions": [{**legal, "required": True}]}, [])
+
+
+# ── Employers that want the candidate's own writing, and several jobs at one ──────────────────
+
+def test_a_form_for_an_employer_with_a_rule_on_ai_is_theirs_to_send(ada, world, monkeypatch):
+    async def rule_for(job, questions=()):
+        return ai_rules.Rule(ai_rules.NONE, job["company"], "no AI, please", "in the advert or its form") \
+            if job["company"] == "alpha" else None
+    monkeypatch.setattr(autopilot.ai_rules, "rule_for", rule_for)
+    _only(world, "alpha")
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert world.decided == {"alpha": False} and (run["outcome"], run["hold"]) == ("needs_you", "ai_rule")
+    assert "alpha asks for no AI in applications (“no AI, please”" in run["reasons"][0]
+    _run(ada, live=True)
+    assert world.filled == ["alpha"]            # nothing Windrush does changes it, so it isn't tried again by itself
+
+
+def test_another_job_at_an_employer_already_applied_to_waits_for_them_to_pick_it(ada, world):
+    tracker.add_application(ada, {"title": "Office Manager", "company": "Alpha Ltd"}, {}, "", {}, status="Applied")
+    _only(world, "alpha")
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert world.decided == {"alpha": False} and run["hold"] == "employer"
+    assert "you've already applied to 1 job there" in run["reasons"][0]
+    _run(ada, live=True)
+    assert world.filled == ["alpha"]
+    asyncio.run(autopilot.run(ada, run["job_id"]))      # picked: it goes
+    assert _runs(ada)["alpha"]["outcome"] == "submitted"
+
+
+def test_the_queue_says_how_many_jobs_wait_at_an_employer_and_which_were_applied_to(ada, world):
+    for n, (company, title) in enumerate([("Mistral AI", "Data Engineer"), ("Mistral", "Web Engineer"), ("Beta", "Analyst")]):
+        tracker.start_autopilot_run(ada, {"id": f"m{n}", "title": title, "company": company, "url": f"https://jobs.lever.co/x/{n}"},
+                                    "ready", practice=True)
+    tracker.add_application(ada, {"title": "Office Manager", "company": "Mistral AI"}, {}, "", {}, status="Rejected")
+    tracker.add_application(ada, {"title": "Clerk", "company": "Beta"}, {}, "", {}, status="Saved")     # not applied to
+    there = {r["job_title"]: r.get("employer") for r in asyncio.run(autopilot.shown_runs(ada))}
+    assert there["Analyst"] is None
+    assert there["Data Engineer"] == there["Web Engineer"]
+    assert there["Web Engineer"]["waiting"] == 2 and [a["title"] for a in there["Web Engineer"]["applied"]] == ["Office Manager"]
+
+
+def test_the_audit_finds_a_sponsorship_answer_given_to_a_question_that_doesnt_say_when(ada, world):
+    persona = {**PERSONA, "core_info": {**PERSONA["core_info"], "require_sponsorship": True}}
+    tracker.update_user_persona(ada, persona)
+    run_id = tracker.start_autopilot_run(ada, {"id": "a1", "title": "Engineer", "company": "Affirm", "location": "London, UK",
+                                               "url": "https://jobs.lever.co/x/9"}, "ready", practice=True)
+    because = "Your profile: Require visa sponsorship to work in the UK, now or in the future = Yes"
+    tracker.update_autopilot_run(run_id, user_id=ada, questions=[
+        {**_answer(q, "profile", "Yes"), "options": ["Yes", "No"], "because": because}
+        for q in ("Do you require visa sponsorship to work in the UK?", "Will you require sponsorship in the future to work in the UK?")])
+    found = [f for f in autopilot.audit(ada) if f["run_id"] == run_id]
+    assert [(f["question"], f["kind"]) for f in found] == [("Do you require visa sponsorship to work in the UK?", "wrong")]
+    assert "without saying when" in found[0]["why"]

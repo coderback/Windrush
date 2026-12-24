@@ -109,7 +109,10 @@ class CoreInfo(BaseModel):
     # Yes/no facts stated on applications: None means "not answered", and the browser agent
     # never fills in an answer the user hasn't given.
     right_to_work_uk: Optional[bool] = None
+    # Needing a visa sponsored now or at any later point, and needing it today: on a visa that ends, the first is yes
+    # and the second no.
     require_sponsorship: Optional[bool] = None
+    require_sponsorship_now: Optional[bool] = None
     security_clearance: str = ""
     has_government_ties: Optional[bool] = None
     # UK application forms often ask for nationality and for any other citizenship, current or past.

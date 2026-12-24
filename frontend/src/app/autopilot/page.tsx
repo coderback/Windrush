@@ -458,6 +458,26 @@ function Blockers({ scheduled }: { scheduled: boolean }) {
   );
 }
 
+/** Several jobs at one employer: some limit how many one person can apply for, so which to send is worth choosing. */
+function SameEmployer({ company, waiting, applied }: { company: string; waiting: number; applied: { title: string; date: string }[] }) {
+  const parts = [
+    waiting > 1 && `${waiting} jobs at ${company} are waiting`,
+    applied.length > 0 && `you've applied to ${applied.length === 1 ? "one job" : `${applied.length} jobs`} there before`,
+  ].filter(Boolean).join(" and ");
+  return (
+    <details className="text-[12.5px] text-ink-2">
+      <summary className="cursor-pointer">{parts[0].toUpperCase() + parts.slice(1)}. Pick the ones you want most.</summary>
+      <p className="m-0 mt-2 leading-[1.5]">Some employers limit how many jobs one person can apply for, and may not tell you when you&apos;ve reached it.</p>
+      {applied.length > 0 && (
+        <ul className="m-0 mt-1 pl-4 flex flex-col gap-[2px] leading-[1.5]">
+          {applied.slice(0, 6).map((a, i) => <li key={`${a.title}|${i}`}>{a.title}{a.date && `, ${a.date}`}</li>)}
+          {applied.length > 6 && <li>and {applied.length - 6} more</li>}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
   const [open, setOpen] = useState(run.outcome === "needs_you" || run.outcome === "unconfirmed");
   const [busy, setBusy] = useState<"retry" | "dismiss" | null>(null);
@@ -518,6 +538,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           ))}
         </ul>
       )}
+      {run.employer && <SameEmployer company={run.company} {...run.employer} />}
       {run.outcome === "awaiting_code" && <CodeForm runId={run.id} />}
       {run.outcome === "your_turn" && <TurnButtons runId={run.id} />}
 

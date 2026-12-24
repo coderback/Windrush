@@ -314,7 +314,10 @@ export default function ProfilePage() {
             <h3 className="m-0 mt-2 text-[14px] font-semibold">Right to work</h3>
             <div className="flex flex-col gap-2">
               <YesNoField label="Right to work in the UK" value={c.right_to_work_uk} onChange={(v) => set("core_info", "right_to_work_uk", v)} />
-              <YesNoField label="Need visa sponsorship" value={c.require_sponsorship} onChange={(v) => set("core_info", "require_sponsorship", v)} />
+              <YesNoField label="Need visa sponsorship, now or in the future" value={c.require_sponsorship} onChange={(v) => set("core_info", "require_sponsorship", v)} />
+              {c.require_sponsorship === true && (
+                <YesNoField label="Need it now, to start a job today" value={c.require_sponsorship_now ?? null} onChange={(v) => set("core_info", "require_sponsorship_now", v)} />
+              )}
               <YesNoField label="Ties to a foreign government" value={c.has_government_ties} onChange={(v) => set("core_info", "has_government_ties", v)} />
               <YesNoField label="Hold another nationality now" value={c.holds_other_nationality} onChange={(v) => set("core_info", "holds_other_nationality", v)} />
               <YesNoField label="Held another nationality before" value={c.held_other_nationality} onChange={(v) => set("core_info", "held_other_nationality", v)} />

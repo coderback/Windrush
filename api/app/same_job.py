@@ -125,7 +125,11 @@ def employer_key(name: str) -> str:
 
 def same_employer(a: str, b: str) -> bool:
     """One employer: the same name, or one name is the start of the other ("Maven" / "Maven Securities")."""
-    ka, kb = employer_key(a), employer_key(b)
+    return same_key(employer_key(a), employer_key(b))
+
+
+def same_key(ka: str, kb: str) -> bool:
+    """same_employer for names already put through employer_key."""
     if not ka or not kb:
         return False
     if ka == kb:
