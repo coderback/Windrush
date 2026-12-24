@@ -1,6 +1,6 @@
 "use client";
 
-import BrowserStatus from "@/components/BrowserStatus";
+import BrowserStatus, { useBrowserStatus } from "@/components/BrowserStatus";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import FormQuestions, { QuestionRow } from "@/components/FormQuestions";
@@ -605,6 +605,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
 
 export default function AutopilotPage() {
   const status = useResource<AutopilotStatus>(STATUS_URL, { staleMs: 0 });
+  const browser = useBrowserStatus();
   const runs = useResource<AutopilotRun[]>(RUNS_URL, { staleMs: 0 });
   const [tab, setTab] = useState<Tab>("queue");
   const [starting, setStarting] = useState(false);
@@ -656,6 +657,7 @@ export default function AutopilotPage() {
 
   const s = status.data;
   const settings = s?.settings;
+  const browserClosed = browser.data?.mode === "shared" && !browser.data.connected;
   const empty: Record<Tab, string> = {
     queue: "Nothing is waiting for you. Forms autopilot holds back show up here with the reasons.",
     sent: settings?.live ? "Nothing sent yet." : "Nothing is sent in practice mode. Switch to Send applications when you're ready.",
@@ -671,7 +673,7 @@ export default function AutopilotPage() {
             {s?.stopping ? <><Spinner />Stopping…</> : "Stop"}
           </button>
         )}
-        <button type="button" onClick={start} disabled={!s || running || starting} className={buttonClass("primary", "top")}>
+        <button type="button" onClick={start} disabled={!s || running || starting || browserClosed} className={buttonClass("primary", "top")}>
           {running || starting ? <Spinner /> : <Icon name="play" size={15} />}
           {running ? "Running…" : "Run now"}
         </button>

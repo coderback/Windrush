@@ -11,7 +11,7 @@ import pytest
 from conftest import make_job
 
 from app import (agent, answers, autopilot, browser_agent, doc_check, doc_render, form_preview, jobs_db,
-                 pdf_generator, tracker)
+                 pdf_generator, shared_browser, tracker)
 
 JPEG = base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg").decode()
 PERSONA = {"core_info": {"first_name": "Ada", "last_name": "Lovelace"},
@@ -655,6 +655,44 @@ def test_another_users_runs_are_out_of_reach(ada, world, client_for, make_user):
     assert other.post(f"/autopilot/runs/{run_id}/dismiss").status_code == 404
     assert other.post(f"/autopilot/runs/{run_id}/retry").status_code == 404
     assert other.post(f"/autopilot/runs/{run_id}/code", json={"code": "AB12CD34"}).status_code == 404
+
+
+def test_nothing_starts_while_the_users_browser_is_closed(ada, world, client_for, monkeypatch):
+    asyncio.run(autopilot.run(ada))
+    run_id = tracker.list_autopilot_runs(ada)[0]["id"]
+    tracker.update_autopilot_run(run_id, user_id=ada, outcome="failed")
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    started = []
+    monkeypatch.setattr(autopilot, "start", lambda *a: started.append(a) or True)
+    for path in ("/autopilot/run", f"/autopilot/runs/{run_id}/retry"):
+        reply = client_for(ada).post(path)
+        assert reply.status_code == 409 and "Windrush browser isn't open" in reply.json()["detail"]
+    assert started == []
+
+
+def test_a_run_ends_when_the_users_browser_is_closed_and_uses_up_no_tries(ada, world, monkeypatch):
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    result = asyncio.run(autopilot.run(ada))
+    assert "Windrush browser isn't open" in result["note"]
+    assert not {"failed", "ready", "submitted", "running"} & {r["outcome"] for r in tracker.list_autopilot_runs(ada)}
+
+
+def test_a_scheduled_run_waits_for_the_users_browser(ada, world, monkeypatch):
+    autopilot.save_settings(ada, {"enabled": True})
+    monkeypatch.setenv(shared_browser.ENV, "http://127.0.0.1:1")
+    monkeypatch.setattr(autopilot, "_TICK_S", 0.01)
+    started = []
+    monkeypatch.setattr(autopilot, "start", lambda user_id, *a: started.append(user_id))
+
+    async def go():
+        task = asyncio.create_task(autopilot.keep_running())
+        await asyncio.sleep(3)
+        assert started == []
+        monkeypatch.delenv(shared_browser.ENV)
+        await asyncio.sleep(3)
+        task.cancel()
+    asyncio.run(go())
+    assert started and set(started) == {ada}
 
 
 def test_one_run_at_a_time(ada, world, client_for, monkeypatch):

@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from . import (agent, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, semantic,
-               standing, tracker, verify)
+               shared_browser, standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
 
@@ -964,6 +964,14 @@ async def _chosen(user_id: str, job_id: str) -> tuple[_Candidate | None, str]:
     return _Candidate(job, verdict, chosen=True), ""
 
 
+async def browser_away() -> str:
+    """Why no form can be filled now, when the agent works in the user's own browser and it isn't open; else "". Asked
+    first, because a try with no browser would only fail and use up one of the job's tries."""
+    if (await asyncio.to_thread(shared_browser.status))["connected"]:
+        return ""
+    return "Your Windrush browser isn't open. Open it, then run autopilot again."
+
+
 async def run(user_id: str, job_id: str = "") -> dict:
     """One autopilot run for the user (or for one job, when `job_id` is given). Returns what it did."""
     cfg = settings(user_id)
@@ -1075,6 +1083,9 @@ async def _work(state: _Run, user_id: str, candidates: list[_Candidate], cfg: di
                     counts[name] = counts.get(name, 0) + 1
                 continue
             candidate.cached = {answers.question_key(q["question"]): q for q in questions}
+        away = await browser_away()
+        if away:        # closed since the run began
+            return away
         outcome = await _apply(state, user_id, candidate, {**cfg, "rules": now["rules"]}, persona)
         counts[outcome] = counts.get(outcome, 0) + 1
         state.companies[company] = state.companies.get(company, 0) + 1
@@ -1310,6 +1321,7 @@ async def keep_running() -> None:
                 if last is None or now - last >= _EVERY or \
                         nudged is not None and time.monotonic() - nudged >= _NUDGE_AFTER_S and \
                         any(r["outcome"] == "needs_you" for r in tracker.list_autopilot_runs(user_id)):
-                    start(user_id)
+                    if not await browser_away():        # still due when their browser is back
+                        start(user_id)
         except Exception:
             logger.exception("autopilot scheduler tick failed")

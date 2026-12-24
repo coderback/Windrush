@@ -1284,6 +1284,8 @@ async def autopilot_settings(body: dict, current_user: Annotated[auth.User, Depe
 @app.post("/autopilot/run", status_code=202)
 async def autopilot_run(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
     """Start a run now, in the background (GET /autopilot follows it)."""
+    if away := await autopilot.browser_away():
+        raise HTTPException(status_code=409, detail=away)
     if not autopilot.start(current_user.id):
         raise HTTPException(status_code=409, detail="Autopilot is already running")
     return {"started": True}
@@ -1335,6 +1337,8 @@ async def autopilot_retry(run_id: str, current_user: Annotated[auth.User, Depend
     if run["submit_clicked_at"]:
         raise HTTPException(status_code=400, detail="The submit button was clicked for this one, so it may have gone "
                                                     "through. If it didn't, apply on the job's own page.")
+    if away := await autopilot.browser_away():
+        raise HTTPException(status_code=409, detail=away)
     if not autopilot.start(current_user.id, run["job_id"]):
         raise HTTPException(status_code=409, detail="Autopilot is already running")
     return {"started": True}
