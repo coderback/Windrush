@@ -788,7 +788,7 @@ def _browser_session() -> "BrowserSession":
 def _drop_temp_profile(browser_session: "BrowserSession") -> None:
     """browser-use gives every session without a profile folder a temporary one, which it never removes: about 10 MB
     a run in the hidden browser (an empty folder in the user's). Only that temporary folder is removed."""
-    path = getattr(browser_session.browser_profile, "user_data_dir", None)
+    path = getattr(getattr(browser_session, "browser_profile", None), "user_data_dir", None)
     if path and os.path.basename(str(path)).startswith("browser-use-user-data-dir-"):
         shutil.rmtree(path, ignore_errors=True)
 
@@ -2517,7 +2517,7 @@ async def apply_with_browser(
         except Exception as exc:
             logger.debug("browser teardown failed: %s", exc)
         finally:
-            _drop_temp_profile(browser_session)
             _unregister_secret(job_password)
             if upload_dir:
                 shutil.rmtree(upload_dir, ignore_errors=True)
+            _drop_temp_profile(browser_session)
