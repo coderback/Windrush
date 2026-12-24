@@ -66,12 +66,46 @@ def mentions(name: str, text: str) -> bool:
 
 THIS_COMPANY = "this company"
 
+# What a listing's company name ends in that people leave off: "Hiverge Ltd" is Hiverge, "Mistral AI" is Mistral.
+# FormQuestions.tsx has the same two lists.
+_LEGAL_ENDINGS = {"ltd", "limited", "plc", "llp", "llc", "inc", "corp", "corporation", "gmbh"}
+_OTHER_ENDINGS = {"ai", "io", "group", "holdings", "technology", "technologies", "labs", "uk"}
+
+
+def _company_re(company: str) -> re.Pattern | None:
+    """Finds the employer's name in a text, whole or as people shorten it. A name shortened past "Ltd" can be an
+    everyday word (Scale AI, Man Group), so that one only counts with its capital letter."""
+    words = re.findall(r"[A-Za-z0-9]+", company or "")
+    if not words:
+        return None
+    whole, short = [words], []
+    while len(words) > 1 and words[-1].lower() in _LEGAL_ENDINGS:
+        words = words[:-1]
+        whole.append(words)
+    while True:
+        if len(words) > 1 and words[-1].lower() in _OTHER_ENDINGS:
+            words = words[:-1]
+        elif len(words) > 1 and words[0].lower() == "the":
+            words = words[1:]
+        else:
+            break
+        if len("".join(words)) > 2 and not words[0][0].islower():
+            short.append(words)
+    forms = [("(?i:%s)" if names is whole else "%s") % r"[^A-Za-z0-9]+".join(form) for names in (whole, short) for form in names]
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(forms)})(?![A-Za-z0-9])")
+
+
+def names_employer(company: str, text: str) -> bool:
+    """Whether `text` names the employer, in full or as people shorten its name."""
+    name = _company_re(company)
+    return name is not None and name.search(text or "") is not None
+
 
 def without_company(question: str, company: str) -> str:
     """The question with the employer's name replaced, so an answer the user gave for every employer matches the next
     one's wording: "Do you agree to let Abound contact you?" asks what "… let Acme contact you?" does."""
-    name = r"\W+".join(re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", company or ""))
-    return re.sub(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", THIS_COMPANY, question, flags=re.I) if name else question
+    name = _company_re(company)
+    return name.sub(THIS_COMPANY, question) if name else question
 
 
 # What a page's own widgets leave in a label: a search box's "nothing found", and a hint run on to the question.
@@ -915,7 +949,14 @@ _CHAR_LIMIT = re.compile(r"(\d{2,5})\s*(?:characters|chars)\b", re.I)
 def in_full(question: dict) -> str:
     """Everything the form says about a question: "Tell us about yourself" may ask why you want the job beside it."""
     details = (question.get("details") or "").strip()
-    return f"{question['question']} {details}".strip()
+    return question["question"] if _label_alone(question) else f"{question['question']} {details}".strip()
+
+
+def _label_alone(question: dict) -> str:
+    """The question alone, as a key, when the form ran the text beside it on to it ("Tell us about yourself Tell us why
+    you want to join"); else ""."""
+    key, beside = question_key(question["question"]), question_key(question.get("details") or "")
+    return key.removesuffix(beside).strip() if beside and key.endswith(f" {beside}") else ""
 
 
 _BRIEF = re.compile(r"\b(?:brief(?:ly)?|in\s+short|short\s+(?:answer|summary|description))\b", re.I)
@@ -1171,15 +1212,18 @@ def _of_another_job(entry: dict, job_id: str) -> bool:
 
 def _saved_match(question: dict, bank: list[dict], company: str, job_id: str = "") -> dict | None:
     """The saved answer to this very question: the one approved for this job, else for this employer, else any."""
-    keys = {question_key(question["question"]), question_key(without_company(question["question"], company))}
+    worded = [question, {**question, **{k: without_company(question.get(k) or "", company) for k in ("question", "details")}}]
+    asked = {question_key(q["question"]) for q in worded}
+    # The same form can be read with the text beside a question run on to it one time and not the next.
+    keys = asked | {_label_alone(q) or question_key(in_full(q)) for q in worded}
 
     def same(entry: dict) -> bool:
         key = entry.get("question_key") or ""
-        # The same form can be read with the text beside a question run on to it one time and not the next.
         return key in keys or bool(job_id and entry.get("job_id") == job_id and len(key) >= _SAME_START
                                    and any(k.startswith(key) or key.startswith(k) for k in keys if len(k) >= _SAME_START))
     matches = [e for e in bank if _bank_applies(e, company) and not _of_another_job(e, job_id) and same(e)]
-    return max(matches, key=lambda e: (bool(job_id) and e.get("job_id") == job_id, bool(e.get("company"))), default=None)
+    return max(matches, key=lambda e: (bool(job_id) and e.get("job_id") == job_id, bool(e.get("company")),
+                                       e.get("question_key") in asked), default=None)
 
 
 def _because(facts: list[Fact]) -> str:
@@ -1346,7 +1390,7 @@ async def _same_written(questions: list[dict], bank: list[dict], company: str) -
     the same thing in other words. Never one about an employer, cut to a limit, or that two readings disagree on."""
     entries = [e for e in bank if standing.reusable(e)]
     asked = [i for i, q in enumerate(questions)
-             if standing.about_candidate(q["question"]) and not mentions(company, q["question"])]
+             if standing.about_candidate(q["question"]) and not names_employer(company, q["question"])]
     if not entries or not asked:
         return {}
     ids = {f"w{n}": e for n, e in enumerate(entries, 1)}
@@ -1444,7 +1488,7 @@ async def answer_questions(questions, persona: dict, bank: list[dict], job: dict
         elif results[i] is None and unattended is not None:
             ruled = standing.settle(q, unattended)
             if not ruled and _HEARD.search(q["question"]):
-                ruled = standing.settle_heard(q, unattended, lambda option: mentions(company, option))
+                ruled = standing.settle_heard(q, unattended, lambda option: names_employer(company, option))
             if ruled:
                 results[i] = _result(q, "fact", "saved", *ruled) if ruled[0] else _left_blank(q, "fact", ruled[1])
             elif standing.catch_all(q):
@@ -1609,7 +1653,7 @@ def save(user_id: str, question: str, answer: str, kind: str = "fact", company: 
     question = " ".join(str(question or "").split())
     answer = str(answer or "").strip()
     if every_employer:
-        if kind != "fact" or mentions(company, answer):
+        if kind != "fact" or names_employer(company, answer):
             raise ValueError("a written answer, or one that names the employer, can't go for every employer")
         question, company = without_company(question, company), ""
     if not question_key(question) or not answer:
@@ -1617,7 +1661,7 @@ def save(user_id: str, question: str, answer: str, kind: str = "fact", company: 
     if kind not in tracker.ANSWER_KINDS:
         raise ValueError(f"kind must be one of {tracker.ANSWER_KINDS}")
     # Where they heard of a job is about that job, whatever the question's words.
-    keep = company and (mentions(company, f"{question}\n{answer}") or _HEARD.search(question))
+    keep = company and (names_employer(company, f"{question}\n{answer}") or _HEARD.search(question))
     company = company.strip() if keep else ""
     if kind != "written":
         job_id = job_title = ""

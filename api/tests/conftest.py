@@ -64,6 +64,8 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
 _ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
 threading.Thread(target=_ollama.serve_forever, daemon=True).start()
 
+# Set, though empty, so a developer's .env can't point the tests at their own open browser.
+os.environ["WINDRUSH_BROWSER_CDP"] = ""
 os.environ.update({
     "JWT_SECRET": "test-jwt-secret",
     "CREDENTIALS_KEY": Fernet.generate_key().decode(),
