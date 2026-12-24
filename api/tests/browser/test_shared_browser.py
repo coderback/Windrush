@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -139,6 +140,27 @@ def test_a_run_the_user_cancels_closes_its_tab_and_leaves_the_users_browser_open
     # Its tab is closed; the user's tab and browser are not. run_apply_flow leaves without closing the run, so
     # the run's CDP connection is already cancelled when its cleanup runs: the tab is closed all the same.
     assert before == ["about:blank"] and _tabs(users_browser) == before
+
+
+def test_closing_a_tab_waits_until_it_has_gone(ba, users_browser):
+    # A page that takes a while to let go, as any does on a busy computer: Chrome has agreed to close it by then.
+    slow = ("data:text/html,<title>slow</title><script>addEventListener('pagehide',()=>"
+            "{const t=Date.now();while(Date.now()-t<700);})</script>")
+    before = _tabs(users_browser)
+    request = urllib.request.Request(f"{users_browser}/json/new?{urllib.parse.quote(slow, safe='')}", method="PUT")
+    with urllib.request.urlopen(request, timeout=5) as resp:
+        tab = json.loads(resp.read())["id"]
+    for _ in range(50):
+        with urllib.request.urlopen(f"{users_browser}/json/list", timeout=5) as resp:
+            if any(t["id"] == tab and t["title"] == "slow" for t in json.loads(resp.read())):
+                break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the slow page didn't load")
+
+    asyncio.run(ba._close_tabs(users_browser, {tab}))
+
+    assert _tabs(users_browser) == before
 
 
 def test_a_client_that_disconnects_mid_review_leaves_the_filled_form_for_the_user(ba, site, users_browser, monkeypatch):

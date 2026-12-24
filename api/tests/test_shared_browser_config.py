@@ -1,4 +1,6 @@
 """The shared-browser settings that don't need a browser (the real-browser tests are in tests/browser)."""
+import asyncio
+
 import pytest
 from browser_use.utils import match_url_with_domain_pattern
 
@@ -151,3 +153,14 @@ def test_the_status_endpoint(client, monkeypatch):
     assert client.get("/browser/status").json()["connected"] is True
     monkeypatch.delenv(shared_browser.ENV)
     assert client.get("/browser/status").json()["mode"] == "hidden"
+
+
+def test_a_tab_that_wont_close_is_waited_for_only_so_long(monkeypatch, caplog):
+    asked = []
+    monkeypatch.setattr(ba, "_TABS_CLOSE_S", 0.2)
+    monkeypatch.setattr(ba, "_devtools_http", lambda cdp, path: asked.append(path) or b"[]")
+    monkeypatch.setattr(ba, "_page_targets", lambda cdp: {"agents", "users"})
+
+    asyncio.run(ba._close_tabs("http://127.0.0.1:1", {"agents"}))
+
+    assert asked == ["/json/close/agents"] and "1 of the agent's tabs still open" in caplog.text
