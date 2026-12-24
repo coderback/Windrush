@@ -12,7 +12,7 @@ from typing import AsyncGenerator
 
 from openai import AsyncOpenAI, BadRequestError
 
-from . import azure_config, doc_check, doc_render
+from . import azure_config, doc_check, doc_render, project_picks
 from .company_names import normalise_company_name as _normalise_company_name
 from . import http_client
 from . import tracker
@@ -484,6 +484,19 @@ def _drop_off_projects(cv_projects: list, persona: dict) -> list:
     off = {k for p in persona.get("projects") or [] if isinstance(p, dict) and p.get("not_in_documents")
            for k in _project_keys(p.get("name", ""))}
     return [p for p in cv_projects or [] if not (_project_keys(p.get("name", "")) & off)]
+
+
+def _only_picked(cv_projects: list, names: list[str], base_projects: list) -> list:
+    """The CV's projects held to the ones chosen for the job, in that order: one the model added goes, and one it left
+    out comes back with the profile's own description."""
+    out = []
+    for name in names:
+        keys = _project_keys(name)
+        mine = next((p for p in cv_projects or [] if _project_keys(p.get("name", "")) & keys), None)
+        mine = mine or next((p for p in base_projects or [] if p.get("name") == name), None)
+        if mine:
+            out.append(mine)
+    return out
 
 
 def _drop_employer_projects(cv: dict) -> list:
@@ -1317,6 +1330,10 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # top three in reverse, every letter opened on the third), so the code picks the first, never one the candidate
         # keeps out of openings (Project.not_in_opening); those can still be evidence.
         ranked_projects = _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))
+        # The projects its CV shows, when it has one, come first: the two documents should make the same case.
+        on_cv = [_project_keys(str(n)) for n in tool_input.get("projects") or []]
+        ranked_projects.sort(key=lambda p: next((i for i, keys in enumerate(on_cv) if keys & _project_keys(p["name"])),
+                                                len(on_cv)))
         barred = {p.get("name") for p in persona.get("projects") or [] if p.get("not_in_opening")}
         hook_project = next((p["name"] for p in ranked_projects if p["name"] not in barred), "")
         evidence_projects = [p["name"] for p in ranked_projects if p["name"] != hook_project][:2]
@@ -1511,8 +1528,29 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # quantified outcomes and technologies) instead of the thin 2-sentence
         # projection, so it can both SELECT by relevance and DESCRIBE with real metrics.
         # Contact details are restored from base_cv after generation, so the model never needs them.
-        llm_cv = {**base_cv, "contact": {},
-                  "projects": _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))}
+        # Which projects is decided first, on its own (project_picks), and the writer sees only those. When that can't
+        # be done it chooses from them all, as below.
+        all_projects = _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))
+        usable = {p["name"] for p in _drop_employer_projects({**base_cv, "projects": all_projects})}
+        in_profile_order = [p for p in _persona_projects_for_llm(persona) if p["name"] in usable]
+        chosen_projects = (project_picks.as_asked(tool_input.get("projects") or [], in_profile_order)
+                           or await project_picks.choose(job, _ad_text(job), in_profile_order,
+                                                         doc_render.printed_roles(base_cv),
+                                                         persona.get("custom_directives") or ""))
+        picked = [p["name"] for p in (chosen_projects or {}).get("picks") or []]
+        by_name = {p["name"]: p for p in in_profile_order}
+        llm_cv = {**base_cv, "contact": {}, "projects": [by_name[n] for n in picked] if picked else all_projects}
+        which_projects = (
+            "PROJECTS: the projects in the data were already chosen for this job, best first. Write EVERY one, in that "
+            "order, and keep each 'name' exactly as given; each has its problem, quantified 'outcomes' and "
+            "'technologies'/'tech_source'. "
+        ) if picked else (
+            "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
+            "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
+            "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
+            "Never select one that is also an employer in 'experience' (the same product or company): its strongest "
+            "facts go in that role's bullets, and another project takes the place. "
+        )
         if persona.get("custom_directives"):
             llm_cv["candidate_rules"] = persona["custom_directives"]
         own_note = _own_company_note(persona)
@@ -1554,11 +1592,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "schema'), named breakdowns ('macronutrients, micronutrients, and functional health tags'), tools "
                 "and metrics; do NOT generalise them away. "
                 f"{level_guidance} "
-                "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
-                "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
-                "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
-                "Never select one that is also an employer in 'experience' (the same product or company): its strongest "
-                "facts go in that role's bullets, and another project takes the place. "
+                f"{which_projects}"
                 "Write a tailored 'description' as ONE paragraph of 2-3 full sentences (~40-55 words): what the "
                 "project is and what it achieves (include ONE real quantified outcome from its 'outcomes' when "
                 "available — never invent, estimate or round a number), then HOW IT WORKS — its architecture, "
@@ -1620,6 +1654,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # A project turned off for documents never stays in the projects section, whatever the model wrote.
         if cv.get("projects"):
             cv["projects"] = _drop_off_projects(cv["projects"], tool_input.get("persona", {}))
+        if picked:
+            cv["projects"] = _only_picked(cv.get("projects") or [], picked, base_cv["projects"])
         if cv.get("experience") and base_cv.get("experience"):
             cv["experience"] = _restore_role_dates(cv["experience"], base_cv["experience"])
         # Nor does one the experience already covers (after the dates, which decide the roles that are printed).
@@ -1667,7 +1703,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "kept" if review["kept"] else "not kept", revision, credited, base_proj_n, model_proj_n,
             len(cv.get("projects") or []), final_proj_names, (job.get("title") or "")[:60],
         )
-        return {"cv": cv, "template_id": template_id, "review": review}
+        # Why each project is there, and the ones left out, for the user to swap: nothing in the CV itself.
+        return {"cv": cv, "template_id": template_id, "review": review, "project_choice": chosen_projects}
 
     return {"error": f"Unknown tool: {name}"}
 

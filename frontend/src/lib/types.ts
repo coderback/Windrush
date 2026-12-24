@@ -424,6 +424,8 @@ export interface AutopilotRun {
   application_id: string | null;
   /** What the ad requires that the persona doesn't show, for the user only: the letter leaves it out. */
   gaps?: string[];
+  /** Why each project is on the CV, best first. */
+  project_picks?: { name: string; reason: string }[];
   /** Kept screenshots: "form" (filled, before sending) and "confirm" (after). */
   screenshots: ("form" | "confirm")[];
   /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */

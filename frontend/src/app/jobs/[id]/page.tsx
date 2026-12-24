@@ -7,6 +7,7 @@ import { authFetch } from "@/app/api";
 import BrowserView, { BrowserFrame, sendInstruction } from "@/components/BrowserView";
 import SponsorshipPanel, { useSponsorship, VERDICT_TONE, viewVerdict } from "@/components/SponsorshipPanel";
 import DocEditor, { CVDoc, LetterDoc, letterToText } from "@/components/DocEditor";
+import ProjectChoice, { ProjectChoiceData } from "@/components/ProjectChoice";
 import ReviewLayout, { AgentNotes, type LogLine } from "@/components/ReviewLayout";
 import JobDescription from "@/components/JobDescription";
 import ReportReading from "@/components/ReportReading";
@@ -93,6 +94,9 @@ export default function JobDetailPage() {
   const [cvChoice, setCvChoice] = useState<CvChoice>("tailored");
   // What the critique-and-revise pass found and fixed, when its rewrite was kept.
   const [reviewed, setReviewed] = useState<{ cv: string[]; letter: string[] }>({ cv: [], letter: [] });
+
+  // Why each project is on the CV, and the ones it could swap for.
+  const [projectChoice, setProjectChoice] = useState<ProjectChoiceData | null>(null);
 
   // Why the user wants this job, in their own words: kept with the job, so autopilot's letter uses it too.
   const [reason, setReason] = useState("");
@@ -273,17 +277,24 @@ export default function JobDetailPage() {
     setReached((r) => Math.max(r, i));
   };
 
-  const generateCv = async () => {
+  /** Write the CV, with the projects Windrush picks for the job or the ones asked for (a swap). */
+  const generateCv = async (projects: string[] = []) => {
     if (!job) return;
+    // A swap isn't scored again, so the reasons already given go with the projects they were about.
+    const known = new Map([...(projectChoice?.picks ?? []), ...(projectChoice?.others ?? [])].map((p) => [p.name, p.reason]));
     setStreamingCv(true);
     setCvError(null);
     setCvDoc(null);
     setCvDocId(null);
+    setProjectChoice(null);
     let got = false;
     try {
-      await postStream("/api/jobs/tailored-cv", { job }, (ev) => {
+      await postStream("/api/jobs/tailored-cv", { job, projects }, (ev) => {
         if (ev.type === "tailored_cv" && ev.cv) {
           setCvDoc(ev.cv as CVDoc);
+          const choice = ev.project_choice as ProjectChoiceData | null | undefined;
+          const explained = (list: ProjectChoiceData["picks"]) => list.map((p) => ({ ...p, reason: p.reason || known.get(p.name) || "" }));
+          setProjectChoice(choice ? { picks: explained(choice.picks), others: explained(choice.others) } : null);
           setReviewed((r) => ({ ...r, cv: keptIssues(ev.review) }));
           got = true;
         }
@@ -303,7 +314,9 @@ export default function JobDetailPage() {
     setLetterDocId(null);
     let got = false;
     try {
-      await postStream("/api/jobs/cover-letter", { job, reason: reason.trim() }, (ev) => {
+      await postStream("/api/jobs/cover-letter", {
+        job, reason: reason.trim(), projects: (cvDoc?.projects ?? []).map((p) => p.name).filter(Boolean),
+      }, (ev) => {
         if (ev.type === "cover_letter" && ev.letter) {
           setLetterDoc(ev.letter as LetterDoc);
           setLetterGaps(Array.isArray(ev.gaps) ? ev.gaps as string[] : []);
@@ -592,7 +605,7 @@ export default function JobDetailPage() {
     const busy = type === "cv" ? savingCvPdf : savingLetterPdf;
     return (
       <div className="flex items-center gap-2">
-        <button type="button" onClick={type === "cv" ? generateCv : generateLetter} disabled={streaming}
+        <button type="button" onClick={() => (type === "cv" ? generateCv() : generateLetter())} disabled={streaming}
           className={buttonClass("secondary", "sm", "text-[12.5px] font-normal")}>
           <Icon name="refresh" size={14} />Regenerate
         </button>
@@ -662,12 +675,13 @@ export default function JobDetailPage() {
               {docToolbar("cv")}
             </div>
             {cvDoc && !streamingCv && <DocChecks kind="cv" doc={cvDoc} job={job} templateId={templateId} reviewed={reviewed.cv} />}
+            {cvDoc && !streamingCv && projectChoice && <ProjectChoice choice={projectChoice} onSwap={generateCv} />}
             {streamingCv ? docSkeleton("Tailoring your CV for this role…") : cvDoc ? (
               <DocEditor kind="cv" templateId={templateId} cv={cvDoc} onCvChange={(c) => { setCvDoc(c); setCvDocId(null); }} />
             ) : (
               <div className="p-5">
                 <Callout title="No tailored CV yet" action={
-                  <button type="button" onClick={generateCv} className={buttonClass("secondary", "xs", "self-start mt-1")}>Try again</button>
+                  <button type="button" onClick={() => generateCv()} className={buttonClass("secondary", "xs", "self-start mt-1")}>Try again</button>
                 }>{cvError ?? "Generate one for this role."}</Callout>
               </div>
             )}

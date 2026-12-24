@@ -1136,12 +1136,14 @@ def _autopilot_run(row: sqlite3.Row) -> dict:
     run["reasons"] = json.loads(run["reasons"] or "[]")
     run["questions"] = json.loads(run["questions"] or "[]")
     run["receipt"] = json.loads(run.get("receipt") or "[]")
-    # The documents' content stays out (autopilot_documents reads it), but for what the ad requires and the profile
-    # doesn't show, which is for the user to see.
+    # The documents' content stays out (autopilot_documents reads it), but for what is there for the user to see: what
+    # the ad requires and the profile doesn't show, and why each project is on the CV.
     try:
-        run["gaps"] = json.loads(run.pop("documents", None) or "{}").get("gaps") or []
+        docs = json.loads(run.pop("documents", None) or "{}")
+        run["gaps"] = docs.get("gaps") or []
+        run["project_picks"] = (docs.get("project_choice") or {}).get("picks") or []
     except (ValueError, AttributeError):
-        run["gaps"] = []
+        run["gaps"], run["project_picks"] = [], []
     return run
 
 

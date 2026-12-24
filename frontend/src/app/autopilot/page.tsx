@@ -486,7 +486,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
       {run.outcome === "awaiting_code" && <CodeForm runId={run.id} />}
 
       <div className="flex flex-wrap gap-2">
-        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes || !!run.gaps?.length) && (
+        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes || !!run.gaps?.length || !!run.project_picks?.length) && (
           <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={buttonClass("secondary", "xs")}>
             <Icon name={open ? "chevronUp" : "chevronDown"} size={13} />{open ? "Hide details" : "Details"}
           </button>
@@ -543,6 +543,16 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
             <p className="m-0 text-[13px] leading-[1.5] text-ink-2">
               The ad requires {run.gaps.join(", ")}, which your persona doesn&apos;t show. The letter doesn&apos;t point that out.
             </p>
+          )}
+          {!!run.project_picks?.length && (
+            <details className="text-[12.5px] text-ink-2">
+              <summary className="cursor-pointer text-ink-3">Why these projects are on the CV</summary>
+              <ul className="m-0 mt-2 pl-4 flex flex-col gap-1 leading-[1.5]">
+                {run.project_picks.map((p) => (
+                  <li key={p.name}><span className="font-medium">{p.name.split(/[:·]/)[0].trim()}</span>{p.reason && `: ${p.reason}`}</li>
+                ))}
+              </ul>
+            </details>
           )}
           {run.notes && (
             <details className="text-[12.5px] text-ink-2">
