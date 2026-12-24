@@ -124,7 +124,7 @@ _UNASKED = (
      re.compile(r"\bmy\b.{0,25}\bvisa\b|\bI\b.{0,30}\b(?:hold|have|need|require|am on)\b.{0,30}\b(?:visa|sponsorship|work permit)\b|"
                 r"\bwithout (?:visa )?sponsorship\b|\bSkilled Worker\b|\bmy right to work\b", re.I)),
     ("your pay", re.compile(r"salar|pay|compensation|remuneration|rate|bonus", re.I),
-     re.compile(r"\bsalary\b|\bmy (?:pay|rate|compensation)\b|£\s?\d", re.I)),
+     re.compile(r"\bsalary\b|\bmy (?:pay|rate|compensation)\b|£\s?\d{2,3}(?:,\d{3}\b|k\b)", re.I)),
     ("when you can start", re.compile(r"start|notice|availab|when can", re.I),
      re.compile(r"\b(?:can|could|able to|available to) start\b|\bnotice period\b", re.I)),
     ("what you haven't done", re.compile(r"experience|familiar|have you|skill|weak|gap|improve|learn|difficult|fail", re.I),
@@ -210,14 +210,16 @@ _CLAIMS_SYSTEM = (
     "You check one written answer on a job application before the candidate reads it. List every statement in it that "
     "is not backed by the candidate's data or, for what it says about the employer or the job, by the advert: a thing "
     "they did, a number, a result, a role they played, a motive with nothing behind it, a product or fact about the "
-    "employer. Wording that only summarises the sources is backed. Say also if it doesn't answer the question. "
+    "employer. Wording that only summarises the sources is backed, and so is "
+    "what the question itself takes for granted. What the candidate would like to do in this job is theirs to say and needs no "
+    "backing; a past event or feeling given as the reason does. Say also if it doesn't answer the question. "
     'Return ONLY JSON: {"unbacked": [{"quote": str, "why": str}], "answers_question": bool}'
 )
 
 
 async def unbacked_claims(question: str, answer: str, persona: dict, job: dict, cover_letter: str = "") -> list[str]:
     """What in a draft its sources don't back, as lines for the user who reads it. [] also when it couldn't be checked:
-    a draft always waits to be read."""
+    a draft always waits to be read. `question` is everything the form says about it."""
     import json
     user = (f"QUESTION: {question}\nANSWER: {answer}\n\nADVERT ({job.get('title', '')} at {job.get('company', '')}): "
             f"{(job.get('description') or '')[:4000]}\n\n"

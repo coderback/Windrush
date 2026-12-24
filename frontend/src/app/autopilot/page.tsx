@@ -307,7 +307,7 @@ function WaitingOn({ id, title, about, list }: { id: string; title: string; abou
             flags: b.flags ?? [], source: b.kind === "written" && b.draft ? "drafted" : "needs_you",
             details: b.details, after: b.after, partial: b.partial, unclear: b.unclear, suggestion: b.suggestion, required: b.required,
             because: [
-              b.suggestion ? b.because ?? "" : "",
+              b.suggestion || b.kind === "written" && !b.draft ? b.because ?? "" : "",
               `Asked by ${Array.from(new Set(b.jobs.map((j) => j.company))).join(", ")}`,
               b.unlocks > 0 ? `the last thing ${plural(b.unlocks, "form")} ${b.unlocks === 1 ? "needs" : "need"}` : "",
               b.reusable ? "once approved, reused word for word" : "",
@@ -315,7 +315,8 @@ function WaitingOn({ id, title, about, list }: { id: string; title: string; abou
           };
           return (
             <QuestionRow key={`${b.question}|${b.jobs[0].id}`} q={q} company={b.company || b.jobs[0].company} approve="Approve"
-              savedNote={b.kind === "fact" || b.reusable ? "Saved, here and for later forms." : "Approved for this employer."}
+              job={b.jobs.length === 1 ? { id: b.jobs[0].job_id, title: b.jobs[0].title } : undefined}
+              savedNote={b.kind === "fact" || b.reusable ? "Saved, here and for later forms." : "Approved for this job."}
               onSaved={() => {}} />
           );
         })}
@@ -414,9 +415,9 @@ function Blockers({ scheduled }: { scheduled: boolean }) {
     : "Press Run now once you've answered and autopilot carries those forms on.";
   return (
     <>
-      <WaitingOn id="blockers" title="Answer these first" list={list.filter((b) => b.kind === "fact")}
+      <WaitingOn id="blockers" title="Answer these first" list={list.filter((b) => b.kind === "fact" || !b.draft)}
         about={`The questions your held forms are waiting on. ${next}`} />
-      <WaitingOn id="drafts" title="Drafts to read" list={list.filter((b) => b.kind === "written")}
+      <WaitingOn id="drafts" title="Drafts to read" list={list.filter((b) => b.kind === "written" && !!b.draft)}
         about="Written for these forms, and never sent until you've approved them." />
       <Audit />
     </>
@@ -536,7 +537,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           )}
           <Receipt lines={run.receipt ?? []} />
           {run.questions.length > 0 && (
-            <FormQuestions questions={run.questions} company={run.company}
+            <FormQuestions questions={run.questions} company={run.company} job={{ id: run.job_id, title: run.job_title }}
               savedNote={`Saved. Press ${unopened ? "Fill it in now" : "Try again"} and autopilot fills it in, here and on later forms.`} />
           )}
           {!!run.gaps?.length && (

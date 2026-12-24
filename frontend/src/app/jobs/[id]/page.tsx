@@ -906,7 +906,7 @@ export default function JobDetailPage() {
 
         {review}
         {review && (
-          <FormQuestions questions={browserQuestions} company={job.company}
+          <FormQuestions questions={browserQuestions} company={job.company} job={job.id ? { id: job.id, title: job.title } : undefined}
             savedNote={sessionId && !ended ? "Saved for your next form." : "Saved for your next form. Fill it in on the page too, then submit."}
             onFill={sessionId && !ended ? async (answers) => {
               if (!browserInteractive) throw new Error("Wait until the agent has paused on the form, then try again.");

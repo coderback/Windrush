@@ -356,7 +356,8 @@ async def apply(
     _browser_frames[session_id] = fq
 
     # The form's questions are answered from the answer bank as it stands when each page is reached.
-    answer_job = {"title": job_title, "company": company, "location": location, "description": job_description}
+    answer_job = {"title": job_title, "company": company, "location": location, "description": job_description,
+                  "job_id": job_id}
 
     async def answerer(questions: list[dict]) -> list[dict]:
         return await answers.answer_questions(questions, persona, tracker.list_answers(current_user.id),
@@ -1200,12 +1201,13 @@ async def save_answer(body: dict, current_user: Annotated[auth.User, Depends(aut
     """
     Save your answer to a question, replacing any saved for the same question. `kind` is 'fact' or
     'written'; `company` is the job's employer, and the answer is kept for that employer only when the
-    question or the answer names it.
+    question or the answer names it. `job_id` and `job_title` are the job a written answer was approved for.
     """
     try:
         saved = answers.save(current_user.id, body.get("question", ""), body.get("answer", ""),
                              body.get("kind", "fact"), body.get("company", ""),
-                             every_employer=body.get("every_employer") is True)
+                             every_employer=body.get("every_employer") is True,
+                             job_id=body.get("job_id") or "", job_title=body.get("job_title") or "")
         autopilot.nudge(current_user.id)
         return saved
     except ValueError as exc:
@@ -1237,7 +1239,7 @@ async def draft_answers(body: dict, current_user: Annotated[auth.User, Depends(a
     """
     Answers to a job's application questions, as the apply agent gets them: each saved, from your
     profile, drafted (written ones) or needs_you, never guessed. `questions` are strings or
-    {question, options?, max_length?}; `job` is {title, company, location, description}. Nothing is saved.
+    {question, options?, max_length?}; `job` is {title, company, location, description, job_id?}. Nothing is saved.
     """
     questions = body.get("questions")
     if not isinstance(questions, list) or not questions:

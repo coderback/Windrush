@@ -12,14 +12,19 @@ export const SOURCE_LABEL: Record<AnswerSource, string> = {
   profile: "From your persona",
 };
 
+/** The job a form belongs to: its id in the feed, and its title. */
+export interface AnswerJob { id: string; title: string }
+
 const json = (method: string, body: object): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 /** Save your answer to a question; `company` keeps it for that employer only when either names it, unless you say it
-    goes for every employer. */
-export async function saveAnswer(question: string, answer: string, kind: "fact" | "written", company = "", everyEmployer = false) {
+    goes for every employer. A written answer is kept for `job` first, so another job there can have its own. */
+export async function saveAnswer(question: string, answer: string, kind: "fact" | "written", company = "", everyEmployer = false,
+  job?: AnswerJob) {
   const saved = await requestJson<SavedAnswer>(ANSWERS_URL, json("POST", {
     question, answer, kind, company, ...(everyEmployer ? { every_employer: true } : {}),
+    ...(job && kind === "written" ? { job_id: job.id, job_title: job.title } : {}),
   }));
   mutate<SavedAnswer[]>(ANSWERS_URL, (prev) => [saved, ...(prev ?? []).filter((a) => a.id !== saved.id)]);
   return saved;

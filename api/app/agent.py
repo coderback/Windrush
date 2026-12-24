@@ -681,10 +681,27 @@ def _issue_lines(findings: list[dict]) -> str:
                          "specialism and the strongest fact",
                "credit": "say so in a few plain words in that entry, keeping the rest",
                "founder": "say what was built or done there instead, naming the product if it helps",
+               "as_asked": "rewrite it to the length and the parts the question asks for, keeping the strongest facts",
+               "figures": "keep the one or two that matter most and say the rest in words",
                "own_company": "say so once in its first bullet in a few plain words, keeping the rest",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
+
+
+# How the candidate writes, from what they wrote before AI tools: for the cover letter and for the written answers on a
+# form (answers.py), so that the two read as one person.
+VOICE = (
+    "VOICE: this matters most. The candidate writes the way they'd explain their work to someone across a "
+    "table: what they were doing, what happened, and what they did about it, often joined with 'so' or 'but'. "
+    "Everyday words ('looked into', 'went with', 'kept apart'), contractions, mostly sentences under 25 words. "
+    "The reader may be an engineer, so call a tool or method by its usual name, but say what it was for rather "
+    "than listing how it is configured. Sentences lead on from each other; never a run of short unconnected "
+    "facts. Tell the fact and stop: never add a sentence saying what it shows, proves or taught, or "
+    "what habit, discipline or approach they'd bring. When something didn't work, say so plainly. Never "
+    "state a feeling, a motive or a hope the candidate data doesn't state. Full stops and commas, no "
+    "semicolons or dashes. British spelling, active voice. "
+)
 
 
 # Goes with every prompt that writes CV text: the rules are in the candidate data as 'candidate_rules'.
@@ -1395,15 +1412,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "(e.g. 'Computer Science Graduate'); do NOT put the role being applied for. "
             "'gaps' = the languages, tools or fields the ad calls essential or required that the candidate data shows "
             "nothing of, as short names, for the candidate only ([] when there are none). "
-            "VOICE: this matters most. The candidate writes the way they'd explain their work to someone across a "
-            "table: what they were doing, what happened, and what they did about it, often joined with 'so' or 'but'. "
-            "Everyday words ('looked into', 'went with', 'kept apart'), contractions, mostly sentences under 25 words. "
-            "The reader may be an engineer, so call a tool or method by its usual name, but say what it was for rather "
-            "than listing how it is configured. Sentences lead on from each other; never a run of short unconnected "
-            "facts. Tell the fact and stop: never add a sentence saying what it shows, proves or taught, or "
-            "what habit, discipline or approach they'd bring. When something didn't work, say so plainly. Never "
-            "state a feeling, a motive or a hope the candidate data doesn't state. Full stops and commas, no "
-            "semicolons or dashes. British spelling, active voice. "
+            f"{VOICE}"
             "Write EXACTLY 4 paragraphs, 270-310 words in all and never under 250: "
             "(1) WHY THIS JOB, about 70 words, about the job and not a project's story. "
             + (("The candidate has given their OWN REASON for wanting this job. Build the paragraph on it, in their words "

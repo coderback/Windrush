@@ -488,3 +488,8 @@ def test_the_audit_says_what_past_runs_got_wrong(user, client_for):
 ])
 def test_whether_a_question_asks_just_if_theyre_studying(question, asked):
     assert verify.asks_if_studying(question) is asked
+
+
+def test_a_cost_isnt_taken_for_pay():
+    assert verify.unasked("How did you know it worked?", "It fell from £0.035 to £0.0026 a page.") == []
+    assert verify.unasked("Why us?", "I'd want £28,000.") and verify.unasked("Why us?", "I'd want £28k.")

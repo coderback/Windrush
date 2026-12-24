@@ -27,7 +27,9 @@ class FakeModel:
     """Stands in for agent._llm_json: `read` maps a question's text to its reading ({kind, fact_ids,
     answer}); written questions get `drafts` in turn (then `revisions`). Every prompt is kept in `.seen`."""
 
-    def __init__(self, read=None, drafts=(), revisions=(), matches=(), later=None, verdicts=None, unbacked=()):
+    def __init__(self, read=None, drafts=(), revisions=(), matches=(), later=None, verdicts=None, unbacked=(),
+                 plan=()):
+        self.plan = list(plan)
         self.verdicts, self.unbacked = verdicts or {}, list(unbacked)
         self.read, self.drafts, self.revisions = read or {}, list(drafts), list(revisions)
         self.matches, self.later = list(matches), list(later or [])   # later: the readings after the first, in turn
@@ -41,6 +43,8 @@ class FakeModel:
             numbered = re.findall(r"^(\d+)\. (.+)$", user.split("QUESTIONS:\n", 1)[1], re.M)
             read, self.read = self.read, self.later.pop(0) if self.later else self.read
             return {"answers": [{"n": int(n), **read[q]} for n, q in numbered if q in read]}
+        if label == "plan_answers":
+            return {"plan": [{"n": n, **p} for n, p in enumerate(self.plan, 1)]} if self.plan else None
         if label == "write_answer":
             return {"answer": self.drafts.pop(0)} if self.drafts else None
         if label == "second_opinion":
@@ -1066,3 +1070,142 @@ def test_a_spare_field_they_have_an_answer_to_keeps_it(model):
 def test_a_stored_spare_field_is_shown_as_left_blank():
     stored = {**LEGAL, "options": [], "kind": "fact", "source": "needs_you", "answer": "", "because": ""}
     assert answers.presentable([stored])[0]["leave_blank"]
+
+
+# ── Written answers: the whole question, one plan for the form, an answer for each job ─────────────
+
+def wrote(fake, label="write_answer"):
+    return [text for seen, text in fake.seen if seen == label]
+
+
+def planned(evidence="", angle="", asks=(), ask_candidate=False, missing=""):
+    return {"evidence": evidence, "angle": angle, "asks": list(asks), "ask_candidate": ask_candidate, "missing": missing}
+
+
+ABOUT = {"question": "Tell us about yourself", "details": "Say why you want to join Harbourline, in 3-4 sentences."}
+
+
+def test_the_text_a_form_shows_with_a_question_reaches_the_writer_and_the_check(model):
+    fake = model(read={ABOUT["question"]: WRITTEN}, drafts=["I build services. They are tested."])
+    assert ask([ABOUT])[0]["source"] == "drafted"
+    for label in ("plan_answers", "write_answer", "check_claims"):
+        assert wrote(fake, label) and all(ABOUT["details"] in text for text in wrote(fake, label))
+    assert "at most 4 sentences" in wrote(fake)[0]
+
+
+def test_an_answer_longer_than_the_sentences_asked_for_is_revised_then_cut(model):
+    five = "One is here. Two is here. Three is here. Four is here. Five is here."
+    fake = model(read={ABOUT["question"]: WRITTEN}, drafts=[five], revisions=[five])
+    got = ask([ABOUT])[0]
+    assert "it isn't the length the question asks for" in wrote(fake, "revise_answer")[0]
+    assert got["answer"].endswith("Four is here.") and got["flags"] == []
+
+
+@pytest.mark.parametrize("asked, words, chars, rule", [
+    ({"question": "Why us?"}, None, None, "80-150 words"),
+    ({"question": "Briefly, why us?"}, None, None, "50-90 words"),
+    ({"question": "Why us?", "details": "Up to 200 words"}, 200, None, "at most 200 words"),
+    ({"question": "Why us?", "details": "At least 100 words"}, None, None, "80-150 words"),
+    ({"question": "Why us?", "details": "Maximum 500 characters"}, None, 500, "at most 500 characters"),
+])
+def test_length_limits_are_read_from_the_whole_question(asked, words, chars, rule):
+    assert answers._limits(asked) == (words, chars)
+    text = answers.in_full(asked)
+    assert answers._length_rule(words, chars, answers.standing.sentence_limit(text), bool(answers._BRIEF.search(text))).startswith(rule)
+
+
+def test_form_answers_are_written_in_the_letters_voice(model):
+    fake = model(read={"Why us?": WRITTEN}, drafts=["I'd like to build the booking service."])
+    ask([{"question": "Why us?"}])
+    assert agent.VOICE in wrote(fake)[0]
+
+
+def test_a_forms_answers_are_planned_together_and_told_what_the_others_tell(model):
+    name = PERSONA["projects"][0]["name"]
+    first, second = "What are you proud of?", "What was hard?"
+    fake = model(read={first: WRITTEN, second: WRITTEN}, drafts=["First answer.", "Second answer."],
+                 plan=[planned(name, "the first release", ["a thing", "why"]), planned("A Project Nobody Built", "lies")])
+    assert [r["source"] for r in ask([first, second])] == ["drafted", "drafted"]
+    assert len(wrote(fake, "plan_answers")) == 1
+    one, two = wrote(fake)
+    if f"QUESTION: {first}" not in one:
+        one, two = two, one
+    assert f"- tell: {name} (the first release)" in one and "- cover: a thing; why" in one
+    assert f"{first}: tells {name} (the first release)" in two
+    assert "A Project Nobody Built" not in one + two        # not in the candidate's data
+
+
+def test_what_only_the_candidate_can_say_is_asked_not_drafted(model):
+    hobby, work = "What do you know a lot about outside technology?", "What have you built?"
+    fake = model(read={hobby: WRITTEN, work: WRITTEN}, drafts=["I built a tracker."],
+                 plan=[planned(ask_candidate=True, missing="Say what you know a lot about outside work."), planned()])
+    left, drafted = ask([hobby, work])
+    assert (left["source"], left["answer"], left["because"]) == ("needs_you", "", "Say what you know a lot about outside work.")
+    assert drafted["answer"] == "I built a tracker." and len(wrote(fake)) == 1
+
+
+def test_a_form_that_couldnt_be_planned_is_still_drafted(model):
+    model(read={"Why us?": WRITTEN}, drafts=["Because of the ferries."])
+    assert ask([{"question": "Why us?"}])[0]["answer"] == "Because of the ferries."
+
+
+@pytest.mark.parametrize("question, answer, kinds", [
+    ("Why us?", "It took 3 days, 40 tests, 5 people, 12 calls and 9 forms.", {"figures"}),
+    ("What results did it get?", "It took 3 days, 40 tests, 5 people, 12 calls and 9 forms.", set()),
+    ("Why us?", "I haven't used Go.", {"gap"}), ("Have you used Go?", "I haven't used Go.", set()),
+    ("Why us?", "The hardest part was time.", {"stock"}), ("What was your hardest project?", "The hardest part was time.", set()),
+])
+def test_the_letters_style_checks_apply_unless_the_question_asks_for_it(question, answer, kinds):
+    found = answers._findings(answer, PERSONA, JOB, answer, {"question": question})
+    assert {f["kind"] for f in found} & {"figures", "gap", "stock"} == kinds
+
+
+def test_two_jobs_at_one_employer_keep_their_own_answers(user):
+    proud = "What are you proudest of at Harbourline or before?"
+    back = answers.save(user, proud, "The API.", "written", "Harbourline", job_id="j1", job_title="Back End")
+    front = answers.save(user, proud, "The screens.", "written", "Harbourline", job_id="j2", job_title="Front End")
+    assert back["id"] != front["id"] and back["job_title"] == "Back End"
+    assert answers.save(user, proud, "The API, live.", "written", "Harbourline", job_id="j1")["id"] == back["id"]
+    bank = tracker.list_answers(user)
+
+    def match(job_id, company="Harbourline"):
+        return (answers._saved_match({"question": proud}, bank, company, job_id) or {}).get("answer")
+    assert match("j1") == "The API, live." and match("j2") == "The screens."
+    assert match("j3") in ("The API, live.", "The screens.") and match("j3", "Acme") is None
+
+
+def test_an_answer_about_one_job_isnt_reused_for_another(user):
+    answers.save(user, "Why this role?", "The ferries.", "written", "Harbourline", job_id="j1")
+    answers.save(user, "Do you drive?", "Yes", "fact", "Harbourline", job_id="j1")
+    bank = tracker.list_answers(user)
+    assert answers._saved_match({"question": "Why this role?"}, bank, "Harbourline", "j1")["answer"] == "The ferries."
+    assert answers._saved_match({"question": "Why this role?"}, bank, "Harbourline", "j2") is None
+    assert answers._saved_match({"question": "Do you drive?"}, bank, "Acme", "j2")["job_id"] == ""     # a fact is about them
+
+
+def test_a_question_read_longer_the_next_time_still_finds_that_jobs_answer(user):
+    short = "Give an example of something you built that shows at least one of these four competencies"
+    answers.save(user, short, "The evaluation suite.", "written", "Harbourline", job_id="j1")
+    bank, longer = tracker.list_answers(user), {"question": short + " (i) security (ii) data science"}
+    assert answers._saved_match(longer, bank, "Harbourline", "j1")["answer"] == "The evaluation suite."
+    assert answers._saved_match(longer, bank, "Harbourline", "j2") is None
+
+
+def test_the_api_keeps_the_job_an_answer_was_approved_for(client):
+    body = {"question": "Why us?", "answer": "Ferries.", "kind": "written", "company": "Harbourline", "job_id": "j1", "job_title": "Back End"}
+    saved = client.post("/answers", json=body).json()
+    assert (saved["job_id"], saved["job_title"]) == ("j1", "Back End")
+
+
+def test_a_draft_the_model_turned_away_is_tried_again(model, monkeypatch):
+    fake = model(read={"Why us?": WRITTEN}, drafts=["Because of the ferries."])
+    turned_away = []
+
+    async def busy(system, user, max_tokens=2048, label=""):
+        if label == "write_answer" and not turned_away:
+            turned_away.append(label)
+            raise RuntimeError("429")
+        return await fake(system, user, max_tokens, label)
+    monkeypatch.setattr(agent, "_llm_json", busy)
+    monkeypatch.setattr(answers, "_DRAFT_PAUSES_S", (0,))
+    assert ask([{"question": "Why us?"}])[0]["answer"] == "Because of the ferries." and turned_away
