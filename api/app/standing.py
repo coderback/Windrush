@@ -8,10 +8,11 @@ import re
 # future_contact - may the employer contact them about other jobs. ai_notes - may an AI take notes of, or transcribe,
 # their interviews. heard - where to say they found a job that autopilot found for them. equality - what to do with an equality question neither their answers nor their profile answers.
 RULES: dict[str, tuple[str, ...]] = {"future_contact": ("yes", "no"), "ai_notes": ("yes", "no"),
-                                     "equality": ("prefer_not",), "heard": ("job_board", "company_site")}
+                                     "equality": ("prefer_not",), "heard": ("linkedin", "job_board", "company_site")}
 _NAMES = {"future_contact": "contact about future jobs", "ai_notes": "AI notes of interviews",
           "equality": "equality questions", "heard": "how you heard of a job"}
-_HEARD_AS = {"job_board": ("Job board", re.compile(r"\bjob\s*(?:board|site|portal)s?\b|\bonline\s+(?:job|advert)", re.I)),
+_HEARD_AS = {"linkedin": ("LinkedIn", re.compile(r"\blinked\s*in\b(?!.{0,15}\bpage\b)", re.I)),       # not the employer's own page there
+             "job_board": ("Job board", re.compile(r"\bjob\s*(?:board|site|portal)s?\b|\bonline\s+(?:job|advert)", re.I)),
              "company_site": ("Company website", re.compile(r"\b(?:company|our|corporate|careers?)\b.{0,15}\b(?:web\s*site|site|page)\b|^\W*careers?\W*$", re.I))}
 # The employer's own site, named ("Palantir Website"); and a page that is somebody else's ("Company LinkedIn page").
 _OWN_SITE = re.compile(r"\b(?:web\s*site|site|page|careers)\b", re.I)

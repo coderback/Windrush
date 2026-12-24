@@ -48,6 +48,10 @@ def test_where_they_heard_of_one_employer_isnt_where_they_heard_of_another(user,
 @pytest.mark.parametrize("options, rule, answer", [
     (["LinkedIn", "Job Board (Indeed, Monster, etc.)", "Friend"], "job_board", "Job Board (Indeed, Monster, etc.)"),
     (["LinkedIn", "Company website", "Friend"], "company_site", "Company website"),
+    (["LinkedIn", "Company website", "Friend"], "linkedin", "LinkedIn"), ([], "linkedin", "LinkedIn"),
+    (["Social media (LinkedIn, Instagram, X etc)", "Friend"], "linkedin", "Social media (LinkedIn, Instagram, X etc)"),
+    (["LinkedIn - advertised role", "LinkedIn - company post"], "linkedin", ""),      # which of them is the user's to say
+    (["Our LinkedIn page", "Friend"], "linkedin", ""), (["Job board", "Friend"], "linkedin", ""),
     (["LinkedIn", "Friend"], "job_board", ""), ([], "job_board", "Job board"),
     (["LinkedIn", "Harbourline Blog", "Harbourline Event", "Harbourline Website"], "company_site", "Harbourline Website"),  # Palantir's
     (["Harbourline Careers Page", "Careers Fair", "LinkedIn"], "company_site", "Harbourline Careers Page"),                # Starling's

@@ -79,7 +79,7 @@ function lastRunLine(last: AutopilotStatus["last"]): string | null {
 const RULES: { name: keyof AutopilotRules; label: string; choices: [string, string][] }[] = [
   { name: "future_contact", label: "Employers contacting you about other jobs", choices: [["yes", "Yes, they can"], ["no", "No"]] },
   { name: "ai_notes", label: "AI taking notes in your interviews", choices: [["yes", "Yes, I agree"], ["no", "No"]] },
-  { name: "heard", label: "How you heard of a job autopilot found", choices: [["job_board", "Job board"], ["company_site", "Company website"]] },
+  { name: "heard", label: "How you heard of a job autopilot found", choices: [["linkedin", "LinkedIn"], ["job_board", "Job board"], ["company_site", "Company website"]] },
   { name: "equality", label: "Equality questions you haven't answered", choices: [["prefer_not", "Prefer not to say, or left blank"]] },
 ];
 
