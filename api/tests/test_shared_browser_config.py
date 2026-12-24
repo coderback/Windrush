@@ -1,4 +1,7 @@
 """The shared-browser settings that don't need a browser (the real-browser tests are in tests/browser)."""
+import asyncio
+import json
+
 import pytest
 from browser_use.utils import match_url_with_domain_pattern
 
@@ -151,3 +154,37 @@ def test_the_status_endpoint(client, monkeypatch):
     assert client.get("/browser/status").json()["connected"] is True
     monkeypatch.delenv(shared_browser.ENV)
     assert client.get("/browser/status").json()["mode"] == "hidden"
+
+
+def _browser_closing_slowly(monkeypatch, lists_until_gone: int) -> list[str]:
+    """A browser that says "Target is closing" at once but lists the tab for a while longer; returns what it's asked."""
+    asked: list[str] = []
+
+    def http(cdp, path):
+        asked.append(path)
+        if path.startswith("/json/close/"):
+            return b"Target is closing"
+        tabs = ["users"] + (["agents"] if asked.count("/json/list") <= lists_until_gone else [])
+        return json.dumps([{"id": t, "type": "page"} for t in tabs]).encode()
+
+    monkeypatch.setattr(ba, "_devtools_http", http)
+    return asked
+
+
+def test_closing_the_agents_tab_waits_until_it_has_gone(monkeypatch):
+    asked = _browser_closing_slowly(monkeypatch, lists_until_gone=3)
+    asyncio.run(ba._close_tabs("http://127.0.0.1:9222", {"agents"}))
+    assert asked == ["/json/close/agents"] + ["/json/list"] * 4      # never the user's tab, and not after it's gone
+
+
+def test_a_tab_that_wont_close_doesnt_hold_the_run_up(monkeypatch, caplog):
+    monkeypatch.setattr(ba, "_TAB_CLOSE_S", 0.2)
+    _browser_closing_slowly(monkeypatch, lists_until_gone=10_000)
+    asyncio.run(asyncio.wait_for(ba._close_tabs("http://127.0.0.1:9222", {"agents"}), 5))
+    assert "still open" in caplog.text
+
+
+def test_with_no_tab_to_close_the_browser_isnt_asked(monkeypatch):
+    asked = _browser_closing_slowly(monkeypatch, lists_until_gone=0)
+    asyncio.run(ba._close_tabs("http://127.0.0.1:9222", set()))
+    assert asked == []

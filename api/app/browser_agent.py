@@ -303,15 +303,28 @@ async def _agent_tabs(browser_session, before: set[str], seen: set[str]) -> set[
     return mine
 
 
+_TAB_CLOSE_S = 5.0   # how long to wait for the agent's closed tabs to go
+
+
 async def _close_tabs(cdp: str, tabs: set[str]) -> None:
     """Closes `tabs` in the shared browser over its DevTools HTTP endpoint, which works without the run's CDP
     connection: close them after letting go of the browser, as a session still connected when its tab closes opens a
-    blank one in its place."""
+    blank one in its place. The browser answers "Target is closing" before a tab has gone (measured: up to 0.6 s), so
+    this waits until they have, for up to `_TAB_CLOSE_S`: a page can hold its tab open by asking "Leave site?"."""
+    closing = set()
     for target_id in tabs:
         try:
             await asyncio.to_thread(_devtools_http, cdp, f"/json/close/{target_id}")
+            closing.add(target_id)
         except Exception as exc:
             logger.debug("couldn't close the agent's tab: %s", exc)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TAB_CLOSE_S
+    while closing and (closing := closing & await asyncio.to_thread(_page_targets, cdp)):
+        if loop.time() > deadline:
+            logger.warning("%d of the agent's tabs still open %.0f s after closing them", len(closing), _TAB_CLOSE_S)
+            return
+        await asyncio.sleep(0.05)
 
 
 def _redact(text: str, secret: str) -> str:
