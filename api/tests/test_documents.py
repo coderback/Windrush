@@ -428,7 +428,7 @@ def _founder() -> dict:
 def test_the_cv_writer_is_told_where_an_own_company_belongs(llm):
     llm.prompts.clear()
     _tailored_cv(_founder())
-    assert "OWN COMPANY: the candidate founded Brightwave" in llm.prompts[0]
+    assert "OWN COMPANY: the candidate founded Brightwave" in llm.prompts[0] and "'for my own product'" in llm.prompts[0]
     llm.prompts.clear()
     _tailored_cv(GRADUATE)
     assert not any("OWN COMPANY" in p for p in llm.prompts)
@@ -438,8 +438,24 @@ def test_a_role_at_an_own_company_says_so_even_when_the_model_doesnt(llm):
     llm.reply = _reply_with("A meal planner.", "Built a FastAPI service")
     assert _tailored_cv(_founder())["experience"][0]["bullets"] == [
         "Built a FastAPI service. Brightwave Analytics is a self-founded company."]
-    llm.reply = _reply_with("A meal planner.", "Built a FastAPI service for own product")
-    assert _tailored_cv(_founder())["experience"][0]["bullets"] == ["Built a FastAPI service for own product"]
+    llm.reply = _reply_with("A meal planner.", "Built a FastAPI service for my own product")
+    assert _tailored_cv(_founder())["experience"][0]["bullets"] == ["Built a FastAPI service for my own product"]
+
+
+@pytest.mark.parametrize("written, printed", [
+    ("Built the auditor for own product, with tests", "Built the auditor for my own product, with tests"),
+    ("Shipped a platform as an own product", "Shipped a platform as my own product"),
+    ("Shipped own web compliance product", "Shipped my own web compliance product"),
+    ("Ran releases for own web compliance product", "Ran releases for my own web compliance product"),
+    ("Built the auditor for my own product", "Built the auditor for my own product"),
+    ("Let teams host it on their own platform", "Let teams host it on their own platform"),
+    ("Moved each customer to own database", "Moved each customer to own database"),
+])
+def test_an_own_product_is_called_my_own(llm, written, printed):
+    llm.reply = _reply_with("A meal planner.", written)
+    assert _tailored_cv(_founder())["experience"][0]["bullets"][0].startswith(printed)
+    llm.reply = _reply_with("A meal planner.", written)
+    assert _tailored_cv(GRADUATE)["experience"][0]["bullets"] == [written]      # a job, not a company of their own
 
 
 @pytest.mark.parametrize("project, employer, kept", [

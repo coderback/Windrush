@@ -441,9 +441,9 @@ def test_an_own_company_is_told_from_a_job(entry, own):
 
 
 @pytest.mark.parametrize("summary, bullet, kinds", [
-    ("Engineer building maps.", "Built a map renderer for own product.", []),
+    ("Engineer building maps.", "Built a map renderer for my own product.", []),
     ("Engineer building maps.", "Founded and built a mapping service.", []),
-    ("Solo founder of Northgate Labs.", "Built a map renderer for own mapping product.", ["founder"]),
+    ("Solo founder of Northgate Labs.", "Built a map renderer for my own mapping product.", ["founder"]),
     ("Engineer building maps.", "Built a map renderer.", ["own_company"]),
     ("Founded Northgate Labs.", "Took ownership of the renderer.", ["founder", "own_company"]),
 ])
