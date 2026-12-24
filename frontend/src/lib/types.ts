@@ -123,6 +123,9 @@ export interface SavedAnswer {
   kind: "fact" | "written";
   /** Set when the answer is about one employer: only that employer's forms reuse it. */
   company: string;
+  /** The job a written answer was approved for ("" when it wasn't for one): that job gets it first. */
+  job_id: string;
+  job_title: string;
   created_at: string;
   updated_at: string;
 }
@@ -452,7 +455,7 @@ export interface AutopilotBlocker {
   /** The employer asking; "" when several do. */
   company: string;
   names_employer: boolean;
-  jobs: { id: string; title: string; company: string }[];
+  jobs: { id: string; job_id: string; title: string; company: string }[];
   /** How many of those forms wait on nothing else. */
   unlocks: number;
   details?: string;

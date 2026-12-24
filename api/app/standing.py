@@ -195,18 +195,35 @@ def only_their_own_names(answer: str, theirs: str) -> bool:
     return all(n in _COMMON or n.lower() in known for n in _NAME.findall(answer))
 
 
-_SENTENCES = re.compile(r"\b(one|a\s+single|1|two|a\s+couple(?:\s+of)?|2|1-2|three|3|2-3|a\s+few)\s+(?:short\s+)?sentences?\b", re.I)
-_SENTENCE_COUNT = {"one": 1, "a single": 1, "1": 1, "two": 2, "a couple of": 2, "a couple": 2, "2": 2, "1-2": 2, "three": 3,
-                   "3": 3, "2-3": 3, "a few": 4}
+_COUNT = r"one|two|three|four|five|six|[1-9]|10"
+_SENTENCES = re.compile(
+    rf"\b(?:(?:{_COUNT})\s*(?:-|–|—|to|or)\s*)?(a\s+single|a\s+couple(?:\s+of)?|a\s+few|{_COUNT})\s+(?:(?:short|brief|clear|full)\s+)?"
+    r"sentences?\b(?!\s+or\s+more)", re.I)
+_SENTENCE_COUNT = {"one": 1, "a single": 1, "two": 2, "a couple of": 2, "a couple": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                   "a few": 4}
+AT_LEAST = re.compile(r"\b(?:at\s+least|minimum(?:\s+of)?|min\.?|no\s+(?:less|fewer)\s+than|more\s+than|over)\s*$", re.I)
+
+
+def sentence_limit(question: str) -> int | None:
+    """The most sentences the question's own words allow ("in 3-4 sentences" is 4); None when they don't say."""
+    if re.search(r"\b(?:a|one)\s+sentence\s+or\s+two\b", question or "", re.I):
+        return 2
+    for found in _SENTENCES.finditer(question or ""):
+        if not AT_LEAST.search(question[:found.start()]):
+            said = " ".join(found.group(1).lower().split())
+            return _SENTENCE_COUNT.get(said) or int(said)
+    return None
+
+
+def sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if s]
 
 
 def fits_as_asked(question: str, answer: str) -> bool:
     """Whether a whole answer keeps to what the question says about its length in sentences, and the link it asks for."""
-    found = _SENTENCES.search(question)
-    if found:
-        allowed = _SENTENCE_COUNT[" ".join(found.group(1).lower().split())]
-        if len([s for s in re.split(r"(?<=[.!?])\s+", answer.strip()) if s]) > allowed:
-            return False
+    allowed = sentence_limit(question)
+    if allowed and len(sentences(answer)) > allowed:
+        return False
     if re.search(r"\b(?:links?|urls?)\b", question, re.I) and not re.search(r"https?://|www\.|\b[\w-]+\.(?:com|org|io|dev|net|co)\b", answer):
         return False
     return True

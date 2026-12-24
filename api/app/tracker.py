@@ -100,7 +100,8 @@ LETTER_REASON_CHARS = 500
 
 # The answer bank: the user's own answers to application-form questions, reused on later forms (see
 # answers.py). question_key is the question as answers.question_key() normalises it, for exact matches;
-# company is set when the answer is about one employer, so only that employer's forms reuse it.
+# company is set when the answer is about one employer, so only that employer's forms reuse it. job_id (jobs.db) is the job a
+# written answer was approved for: two jobs at one employer can ask the same question and get different answers.
 _CREATE_ANSWER_BANK_TABLE = """
 CREATE TABLE IF NOT EXISTS answer_bank (
     id           TEXT PRIMARY KEY,
@@ -111,7 +112,9 @@ CREATE TABLE IF NOT EXISTS answer_bank (
     kind         TEXT NOT NULL,
     company      TEXT NOT NULL DEFAULT '',
     created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL
+    updated_at   TEXT NOT NULL,
+    job_id       TEXT NOT NULL DEFAULT '',
+    job_title    TEXT NOT NULL DEFAULT ''
 );
 """
 ANSWER_KINDS = ("fact", "written")
@@ -220,6 +223,8 @@ def init_db(db_path: str = "") -> None:
             "ALTER TABLE autopilot_runs ADD COLUMN level_match TEXT",
             "ALTER TABLE autopilot_runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE autopilot_runs ADD COLUMN hold TEXT",
+            "ALTER TABLE answer_bank ADD COLUMN job_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE answer_bank ADD COLUMN job_title TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE autopilot_runs ADD COLUMN profile_key TEXT",
             "ALTER TABLE autopilot_runs ADD COLUMN submit_clicked_at TEXT",
             # What each field of the filled form held when it was read back (verify.read_back).
@@ -1015,7 +1020,7 @@ def set_application_questions(app_id: str, questions: list[dict], *, user_id: st
 
 # ── The answer bank ───────────────────────────────────────────────────────────
 
-_ANSWER_COLUMNS = "id, question, question_key, answer, kind, company, created_at, updated_at"
+_ANSWER_COLUMNS = "id, question, question_key, answer, kind, company, created_at, updated_at, job_id, job_title"
 
 
 def answers_changed_at(user_id: str) -> str:
@@ -1045,23 +1050,24 @@ def get_answer(user_id: str, answer_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def save_answer(user_id: str, question: str, question_key: str, answer: str, kind: str, company: str = "") -> dict:
-    """Save an answer, replacing the one already saved for the same question (and employer, if any)."""
+def save_answer(user_id: str, question: str, question_key: str, answer: str, kind: str, company: str = "",
+                job_id: str = "", job_title: str = "") -> dict:
+    """Save an answer, replacing the one already saved for the same question (and employer and job, if any)."""
     if kind not in ANSWER_KINDS:
         raise ValueError(f"kind must be one of {ANSWER_KINDS}")
     now = _now()
     con = sqlite3.connect(_DB_PATH)
     with con:
-        row = con.execute("SELECT id FROM answer_bank WHERE user_id=? AND question_key=? AND lower(company)=lower(?)",
-                          (user_id, question_key, company)).fetchone()
+        row = con.execute("SELECT id FROM answer_bank WHERE user_id=? AND question_key=? AND lower(company)=lower(?) "
+                          "AND job_id=?", (user_id, question_key, company, job_id)).fetchone()
         if row:
             answer_id = row[0]
-            con.execute("UPDATE answer_bank SET question=?, answer=?, kind=?, company=?, updated_at=? WHERE id=?",
-                        (question, answer, kind, company, now, answer_id))
+            con.execute("UPDATE answer_bank SET question=?, answer=?, kind=?, company=?, updated_at=?, job_title=? WHERE id=?",
+                        (question, answer, kind, company, now, job_title, answer_id))
         else:
             answer_id = uuid.uuid4().hex
-            con.execute(f"INSERT INTO answer_bank ({_ANSWER_COLUMNS}, user_id) VALUES (?,?,?,?,?,?,?,?,?)",
-                        (answer_id, question, question_key, answer, kind, company, now, now, user_id))
+            con.execute(f"INSERT INTO answer_bank ({_ANSWER_COLUMNS}, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (answer_id, question, question_key, answer, kind, company, now, now, job_id, job_title, user_id))
     con.close()
     return get_answer(user_id, answer_id)
 

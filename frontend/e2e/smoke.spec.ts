@@ -775,7 +775,7 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   const ask = "Do you agree to let Acme contact you about other jobs?";
   const used = "Where have you used Python? Select all that apply.";
   const hard = "What's the hardest technical challenge you've faced?";
-  const job = (id: string, company: string) => ({ id, title: `Engineer ${id}`, company });
+  const job = (id: string, company: string) => ({ id, job_id: `j${id}`, title: `Engineer ${id}`, company });
   const saved: object[] = [];
   let running = false;
   let stopped = 0;
@@ -803,6 +803,9 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
         company: "Beta", names_employer: false, reusable: false, jobs: [job("2", "Beta")], unlocks: 0,
         after: { question: "Any offer deadlines?", answer: "Yes" }, details: "Pick the nearest", suggestion: "August",
         because: "Not trusted: nothing says which" },
+      { question: "What do you know about outside technology?", options: [], kind: "written", multi: false, draft: "", flags: [],
+        company: "Beta", names_employer: false, reusable: false, jobs: [job("2", "Beta")], unlocks: 0,
+        because: "Say what you know a lot about outside work." },
       { question: "School", options: Array.from({ length: 100 }, (_, i) => `A${i} University`), kind: "fact", multi: false, draft: "",
         flags: [], company: "Beta", names_employer: false, reusable: false, jobs: [job("2", "Beta")], unlocks: 0, partial: true },
       { question: hard, options: [], kind: "written", multi: false, draft: "Moving a live database.", flags: [], company: "Beta",
@@ -846,6 +849,9 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   await first.getByRole("button", { name: "Save answer" }).last().click();
   await expect.poll(() => saved[3]).toMatchObject({ question: "School", answer: "Zephyr University" });
 
+  // A written question only you can answer says what to tell
+  await expect(first).toContainText("Say what you know a lot about outside work.");
+
   // What today's checks say about past runs
   const audit = page.getByRole("region", { name: "Past runs, checked again" });
   await expect(audit).toContainText("None of these was sent");
@@ -857,7 +863,8 @@ test("autopilot: the questions holding forms up, and stopping a run", async ({ p
   await expect(drafts).toContainText("once approved, reused word for word");
   await expect(first).not.toContainText(hard);
   await drafts.getByRole("button", { name: "Approve" }).click();
-  await expect.poll(() => saved[4]).toEqual({ question: hard, answer: "Moving a live database.", kind: "written", company: "Beta" });
+  await expect.poll(() => saved[4]).toEqual({ question: hard, answer: "Moving a live database.", kind: "written", company: "Beta",
+    job_id: "j2", job_title: "Engineer 2" });
 
   const queue = page.getByRole("tabpanel");
   await expect(queue).toContainText("Not filled in yet");

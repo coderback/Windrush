@@ -422,13 +422,13 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
     bank = tracker.list_answers(user_id)
     job = jobs_db.get_job(row["job_id"]) or {}
     about = {"title": row["job_title"], "company": row["company"], "location": row["location"] or "",
-             "description": job.get("description") or ""}
+             "description": job.get("description") or "", "job_id": row["job_id"]}
     questions = [dict(q) for q in row["questions"]]
     blank, drafted, other = open_questions(questions, skip_optional)
     unread = []
     for q in drafted + other:
         # Read and saved by the user, or still theirs to read: never drafted again here.
-        saved = answers._saved_match(q, bank, row["company"])
+        saved = answers._saved_match(q, bank, row["company"], row["job_id"])
         answer = answers.pick_answer(q, saved["answer"]) if saved and q.get("kind") == "fact" else (saved or {}).get("answer")
         if saved and answer:
             q.update(source="saved", answer=answer, because=f"Saved answer to “{saved['question']}”",
@@ -446,7 +446,7 @@ async def _answered_since(user_id: str, row: dict, persona: dict, skip_optional:
         for q in unread:
             q.update(approved.get(answers.question_key(q["question"]), {}))
     asked = [q for q in blank if q.get("kind") != "written"] + [
-        q for q in blank if q.get("kind") == "written" and answers._saved_match(q, bank, row["company"])]
+        q for q in blank if q.get("kind") == "written" and answers._saved_match(q, bank, row["company"], row["job_id"])]
     if asked:
         try:
             results = await answers.answer_questions(asked, persona, bank, about, unattended=rules,
@@ -566,9 +566,11 @@ async def _preflight(user_id: str, job: dict, persona: dict, preview: form_previ
     if not asked:
         return [], []
     about = {"title": job.get("title", ""), "company": job.get("company", ""), "location": job.get("location", ""),
-             "description": job.get("description", "")}
+             "description": job.get("description", ""), "job_id": str(job.get("id", ""))}
+    earlier = tracker.autopilot_documents(user_id, about["job_id"])
     try:
-        results = await answers.answer_questions(asked, persona, tracker.list_answers(user_id), about, unattended=rules,
+        results = await answers.answer_questions(asked, persona, tracker.list_answers(user_id), about,
+                                                 letter_text(earlier["letter"]) if earlier else "", unattended=rules,
                                                  extra_facts=answers.history_facts(user_id, about["company"]))
     except Exception as exc:
         logger.warning("autopilot: answering a previewed form failed: %s", exc)
@@ -760,7 +762,8 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
 
         text = letter_text(letter)
         answer_job = {"title": job.get("title", ""), "company": job.get("company", ""),
-                      "location": job.get("location", ""), "description": job.get("description", "")}
+                      "location": job.get("location", ""), "description": job.get("description", ""),
+                      "job_id": str(job.get("id", ""))}
 
         history = answers.history_facts(user_id, job.get("company", ""))
 
@@ -1192,7 +1195,7 @@ async def shown_blockers(user_id: str) -> list[dict]:
 def blockers(user_id: str) -> list[dict]:
     """
     The questions held forms are waiting on, most useful first: {question, options, kind, multi, company, jobs, unlocks,
-    draft, flags, reusable}. `jobs` are the forms that ask it ([{id, title, company}]), `unlocks` how many of them wait on nothing
+    draft, flags, reusable}. `jobs` are the forms that ask it ([{id, job_id, title, company}]), `unlocks` how many of them wait on nothing
     else. One question asked under several employers' names is one entry (company "" then), answered for all of them.
     """
     cfg, bank = settings(user_id), tracker.list_answers(user_id)
@@ -1207,7 +1210,7 @@ def blockers(user_id: str) -> list[dict]:
         blank, drafted, other = open_questions(row["questions"], skip_optional)
         # One answered since is waiting on autopilot's next run, not on the user.
         waiting = [q for q in blank + drafted + other
-                   if not answers._saved_match(q, bank, row["company"]) and standing.settle(q, cfg["rules"]) is None
+                   if not answers._saved_match(q, bank, row["company"], row["job_id"]) and standing.settle(q, cfg["rules"]) is None
                    and not (q in blank and standing.settle_equality(q, cfg["rules"])) and not standing.catch_all(q)
                    and not (q in drafted and answers.ruled_out(row["questions"], row["questions"].index(q)))]
         others = set((row.get("hold") or "").split(",")) & {"form", "documents", "code"}
@@ -1226,7 +1229,7 @@ def blockers(user_id: str) -> list[dict]:
                                            **{k: q[k] for k in ("details", "after", "partial", "unclear", "suggestion", "because",
                                                                 "required") if q.get(k)},
                                            "names_employer": general != q["question"], "company": row["company"]})
-            entry["jobs"].append({"id": row["id"], "title": row["job_title"], "company": row["company"]})
+            entry["jobs"].append({"id": row["id"], "job_id": row["job_id"], "title": row["job_title"], "company": row["company"]})
             entry["unlocks"] += int(len(waiting) == 1 and not others)
     for entry in found.values():
         if len({j["company"] for j in entry["jobs"]}) > 1:
