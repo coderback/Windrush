@@ -29,12 +29,14 @@ const app = (id: string, status: string, extra: object = {}) => ({
 });
 
 /** What every signed-in page asks for: the sidebar reads the persona, the applications, autopilot's runs, the inbox
-    and the profile suggestions; Applications asks for jobs tracked twice, and a job page whether it's been applied to. */
+    and the profile suggestions; Applications asks for jobs tracked twice, and a job page whether it's been applied to.
+    Job pages and Autopilot say which browser the agent works in. */
 const NO_SUGGESTIONS = { suggestions: [], reading: "", sources: { github: { address: "" }, website: { address: "" },
                                                                  linkedin: { address: "" } } };
 const SHELL = { "GET /api/persona": PERSONA, "GET /api/applications": [], "GET /api/autopilot/runs": [],
                 "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS,
-                "GET /api/applications/duplicates": { groups: [] }, "POST /api/applications/match": { match: null } };
+                "GET /api/applications/duplicates": { groups: [] }, "POST /api/applications/match": { match: null },
+                "GET /api/browser/status": { mode: "hidden", connected: true, browser: "", detail: "" } };
 
 test("a signed-out visitor is sent to the login page", async ({ page }) => {
   const api = await mockApi(page, {});
@@ -1453,4 +1455,28 @@ test("Home shows no assessments card when there is nothing to do or report", asy
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "AI exposure" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Assessments to do" })).toHaveCount(0);
+});
+
+test("autopilot can't be started while your Windrush browser is closed, and can once it's back", async ({ page }) => {
+  await signIn(page);
+  let connected = false;
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/autopilot/blockers": [],
+    "GET /api/autopilot/audit": [],
+    "GET /api/autopilot": { settings: { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false, rules: {} },
+                            running: false, step: "", job: "", started_at: null, sent_last_day: 0, last_run_at: null,
+                            next_run_at: null, last: null },
+    "GET /api/browser/status": () => connected
+      ? { mode: "shared", connected: true, browser: "Chrome/147.0.7727.117", detail: "" }
+      : { mode: "shared", connected: false, browser: "", detail: "Nothing answered at its address." },
+  });
+  await page.goto("/autopilot");
+  await expect(page.getByText("Your Windrush browser isn't open")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run now" })).toBeDisabled();
+
+  connected = true;                                               // it's rechecked every few seconds by itself
+  await expect(page.getByText("Your Windrush browser · Connected")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "Run now" })).toBeEnabled();
+  api.expectAllMocked();
 });
