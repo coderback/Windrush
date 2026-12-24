@@ -388,7 +388,7 @@ export interface AutopilotSettings {
   rules: AutopilotRules;
 }
 
-export interface AutopilotRules { future_contact?: "yes" | "no"; ai_notes?: "yes" | "no"; equality?: "prefer_not"; heard?: "job_board" | "company_site" }
+export interface AutopilotRules { future_contact?: "yes" | "no"; ai_notes?: "yes" | "no"; equality?: "prefer_not"; heard?: "linkedin" | "job_board" | "company_site" }
 
 export interface AutopilotStatus {
   settings: AutopilotSettings;
