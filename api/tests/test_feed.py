@@ -260,12 +260,44 @@ def test_page_one_says_how_many_match_and_what_is_hidden(sponsored_user, ollama)
                             status="Applied")
     body = _call("get", "/jobs").json()
     assert [j["company"] for j in body["jobs"]] == ["Open Co"]
-    assert body["total"] == 1 and body["hidden"] == {"sponsorship": 1, "dealt_with": 1}
+    assert body["total"] == 1 and body["hidden"] == {"sponsorship": 1, "dealt_with": 1, "graduation": 0}
     assert body["collection"] is None  # nothing collected yet
 
     # With the sponsorship filter off, nothing is hidden by it; later pages don't recount.
     assert _call("get", "/jobs", params={"sponsorship": "any"}).json()["hidden"]["sponsorship"] == 0
     assert "total" not in _call("get", "/jobs", params={"page": 2}).json()
+
+
+def test_a_job_that_may_be_applied_to_already_is_shown_and_says_so(sponsored_user, ollama):
+    jobs_db.add_jobs([make_job(1, "Data Engineer", "Open Co", "London, UK", "pipelines"),
+                      make_job(2, "Data Engineer", "Close Co", "London, UK", "pipelines"),
+                      make_job(3, "Data Engineer", "Passed Co", "London, UK", "pipelines")])
+    for company, status in (("Close Co", "Applied"), ("Passed Co", "Discarded")):
+        tracker.add_application(sponsored_user, {"job_id": company, "title": "Junior Data Engineer", "company": company},
+                                {}, "", {}, status=status, at="2026-12-13")
+    jobs = {j["company"]: j["maybe_applied"] for j in _call("get", "/jobs").json()["jobs"]}
+    assert jobs["Open Co"] is None and jobs["Passed Co"] is None        # discarding one isn't applying to it
+    assert (jobs["Close Co"]["title"], jobs["Close Co"]["status"]) == ("Junior Data Engineer", "Applied")
+
+
+def test_the_feed_leaves_out_ads_for_other_graduation_years_until_asked(sponsored_user, ollama):
+    jobs_db.add_jobs([make_job(1, "Data Engineer", "Open Co", "London, UK", "pipelines"),
+                      make_job(2, "Data Intern", "Student Co", "London, UK", "pipelines")])
+    intern = next(j["id"] for j in jobs_db.get_jobs()[0] if j["company"] == "Student Co")
+    jobs_db.store_study([(intern, {"students_only": 1, "grad_from": "", "grad_to": "", "grad_within": None,
+                                   "study_evidence": "current students only please"})])
+    # Nothing is hidden while the profile doesn't say when they graduated.
+    assert _call("get", "/jobs").json()["hidden"]["graduation"] == 0
+
+    persona = tracker.get_user_persona(sponsored_user)
+    persona["education"] = [{"institution": "A University", "degree": "BSc Computing", "end_date": "07/2024"}]
+    tracker.update_user_persona(sponsored_user, persona)
+    body = _call("get", "/jobs").json()
+    assert [(j["company"], j["open_to_you"]) for j in body["jobs"]] == [("Open Co", True)]
+    assert (body["total"], body["hidden"]["graduation"]) == (1, 1)
+    everything = _call("get", "/jobs", params={"all_graduation_years": True}).json()
+    assert {j["company"]: j["open_to_you"] for j in everything["jobs"]} == {"Open Co": True, "Student Co": False}
+    assert (everything["total"], everything["hidden"]["graduation"]) == (2, 0)
 
 
 def test_the_feed_says_when_it_was_last_refreshed(sponsored_user, ollama):

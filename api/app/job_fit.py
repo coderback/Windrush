@@ -92,7 +92,7 @@ def waiting(jobs: list[dict], fits: dict[str, dict], key: str) -> list[dict]:
 async def _feed(user_id: str, persona: dict) -> list[dict]:
     """The user's default feed (their places and sponsorship needs, nothing they've applied to or discarded), best
     text match first, _DEPTH deep, with each ad's text."""
-    from . import jobs_db, semantic, tracker
+    from . import eligibility, jobs_db, semantic, tracker
     from .agent import career_stage
     prefs = persona.get("preferences") or {}
     needs_sponsorship = (persona.get("core_info") or {}).get("require_sponsorship") is True
@@ -104,7 +104,8 @@ async def _feed(user_id: str, persona: dict) -> list[dict]:
         jobs_db.get_jobs, location=[l for l in prefs.get("preferred_locations") or [] if l], persona_vector=vector,
         limit=_DEPTH, exclude=lambda job: dealt_with.find(job, certain_only=True) is not None,
         sponsorship="possible" if needs_sponsorship else "any", marks=tracker.get_job_marks(user_id),
-        career_stage=career_stage(persona), needs_sponsorship=needs_sponsorship)
+        career_stage=career_stage(persona), needs_sponsorship=needs_sponsorship,
+        graduation=eligibility.graduation(persona))
     return jobs
 
 

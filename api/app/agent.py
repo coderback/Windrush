@@ -5,13 +5,14 @@ import logging
 import os
 import re
 import time
+import zlib
 from contextlib import aclosing
 from html.parser import HTMLParser
 from typing import AsyncGenerator
 
 from openai import AsyncOpenAI, BadRequestError
 
-from . import azure_config, doc_check, doc_render
+from . import azure_config, doc_check, doc_render, project_picks
 from .company_names import normalise_company_name as _normalise_company_name
 from . import http_client
 from . import tracker
@@ -183,6 +184,15 @@ _PROJ_FIRST_PERSON_RE = re.compile(
 # "How it works:" introduces step-by-step scaffolding (numbered lists) we don't want as
 # CV prose. (We deliberately do NOT cut on "N)" — it false-matches citation years like "2023)".)
 _PROJ_SCAFFOLD_RE = re.compile(r"(?i)\bhow it works\b")
+
+
+# Of a job ad, for writing a document from. The feed stores up to 8,000 characters, so this only bounds a pasted page.
+# The old 2,500 stopped before the requirements of many ads: a third name some of their technologies only after it.
+_AD_CHARS = 12000
+
+
+def _ad_text(job: dict) -> str:
+    return (job.get("description") or "")[:_AD_CHARS]
 
 
 def _strip_markup(text: str) -> str:
@@ -476,6 +486,30 @@ def _drop_off_projects(cv_projects: list, persona: dict) -> list:
     return [p for p in cv_projects or [] if not (_project_keys(p.get("name", "")) & off)]
 
 
+def _only_picked(cv_projects: list, names: list[str], base_projects: list) -> list:
+    """The CV's projects held to the ones chosen for the job, in that order: one the model added goes, and one it left
+    out comes back with the profile's own description."""
+    out = []
+    for name in names:
+        keys = _project_keys(name)
+        mine = next((p for p in cv_projects or [] if _project_keys(p.get("name", "")) & keys), None)
+        mine = mine or next((p for p in base_projects or [] if p.get("name") == name), None)
+        if mine:
+            out.append(mine)
+    return out
+
+
+def _drop_employer_projects(cv: dict) -> list:
+    """The CV's projects without any that is an employer in its experience too: a candidate's own product is often in
+    the profile as both ('RootLayer' and 'Rootlayer Ltd'), and a one-page CV shouldn't spend two entries on it."""
+    def key(name: str) -> str:
+        short = re.sub(r"\W+(?:ltd|limited|llp|plc|inc|llc)\W*$", "", doc_check._short_name(name), flags=re.I)
+        return re.sub(r"[^a-z0-9]", "", short.lower())
+
+    employers = {key(r.get("employer", "")) for r in doc_render.printed_roles(cv) if r.get("bullets")} - {""}
+    return [p for p in cv.get("projects") or [] if key(p.get("name", "")) not in employers]
+
+
 def opening_names_barred_project(letter: dict, persona: dict) -> list[str]:
     """Projects the candidate keeps out of a letter's opening (Project.not_in_opening) that its first paragraph names."""
     first = next(iter(letter.get("paragraphs") or []), "")
@@ -485,10 +519,12 @@ def opening_names_barred_project(letter: dict, persona: dict) -> list[str]:
 
 def _letter_findings(letter: dict, persona: dict, job: dict, research: str, hook: str,
                      off_names: list[str] = ()) -> list[dict]:
-    """What the letter's one targeted revision has to fix: unbacked claims, machine-sounding words, a barred opening,
-    a project the candidate turned off for documents."""
+    """What the letter's one targeted revision has to fix: unbacked claims, machine-sounding words, stock phrases, a gap
+    told as a lack, a barred opening, a project the candidate turned off for documents."""
     return (doc_check.check_facts("cover_letter", letter, persona, job, research)
             + doc_check.check_style("cover_letter", letter)
+            + doc_check.check_stock(letter)
+            + doc_check.check_gap_talk(letter)
             + doc_check.check_off_projects("cover_letter", letter, list(off_names))
             + [{"kind": "opening", "field": "paragraphs.0", "label": "First paragraph", "value": name,
                 "message": f"it names {name}, which the candidate keeps out of the opening"
@@ -637,10 +673,83 @@ def _issue_lines(findings: list[dict]) -> str:
     lines = []
     for f in findings:
         fix = {"word": "use plain wording instead",
+               "stock": "say plainly what happened or what was done instead, or drop the sentence if it only sums up",
+               "gap": "cut it; only where the ad calls that skill essential, say instead what they have used that is close "
+                      "and that they'd learn it on the job, with no negative and not in the first or last paragraph",
                "opening": "tell the paragraph's story from that project, using only what the candidate data states",
+               "length": f"rewrite it as 2 sentences of at most {doc_render.SUMMARY_CHARS} characters in all, keeping the "
+                         "specialism and the strongest fact",
+               "credit": "say so in a few plain words in that entry, keeping the rest",
+               "founder": "say what was built or done there instead, naming the product if it helps",
+               "own_company": "say so once in its first bullet in a few plain words, keeping the rest",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
+
+
+# Goes with every prompt that writes CV text: the rules are in the candidate data as 'candidate_rules'.
+_CV_RULES_NOTE = (
+    "CANDIDATE'S RULES: 'candidate_rules' in the candidate data, when present, holds the candidate's own rules on what "
+    "may be claimed. They outrank every other instruction except the JSON shape. Apply each one that touches something "
+    "the CV mentions; never copy a rule out or mention one that doesn't apply. Where a rule gives first-person wording "
+    "('our engine', 'I led the testing'), put it in CV style ('the team's engine', 'led the testing'). Work done with "
+    "others, or set as an exercise or brief by someone else, says so in a few words in its own entry. "
+)
+
+
+def _own_company_note(persona: dict) -> str:
+    """What the prompts that write CV text say of a company the candidate founded; "" when there's none."""
+    names = ", ".join(doc_check.own_companies(persona))
+    return (f"OWN COMPANY: the candidate founded {names}. Keep that out of the summary: there, never write 'founder', "
+            "'founded' or 'own company'; say what was built or done, naming the product if it helps. In the experience "
+            "section its first bullet says once, in a few plain words, that it is the candidate's own (such as "
+            "'for my own product', with the 'my'), and nowhere else. ") if names else ""
+
+
+# "for own product", "as an own product", "Shipped own product": CV style leaves out "my", which these can't do without.
+_BARE_OWN = re.compile(r"\b(for|of|as|in|on|to|with|from|behind|around|across|into|by|inside|within|\w+ed|built|ran|led) "
+                       r"(?:an )?own (?=(?:[\w-]+ ){0,3}(?:company|business|start-?up|product|platform|venture|service|saas)\b)", re.I)
+
+
+def _say_my_own(cv: dict, persona: dict) -> dict:
+    """The CV with "my own product" where a role at the candidate's own company says "own product" alone."""
+    own = {doc_check._norm(n) for n in doc_check.own_companies(persona)}
+    if not own:
+        return cv
+    return {**cv, "experience": [
+        {**role, "bullets": [_BARE_OWN.sub(r"\1 my own ", b) for b in role.get("bullets") or []]}
+        if doc_check._norm(doc_check._short_name(role.get("employer", ""))) in own else role
+        for role in cv.get("experience") or []]}
+
+
+def _cv_findings(cv: dict, persona: dict, job: dict, off_names: list[str] = ()) -> list[dict]:
+    """What the CV's one targeted revision has to fix: unbacked claims, shared or set work not credited, a summary too
+    long to print, machine-sounding words, a project the candidate turned off for documents, a founder mention in the
+    summary, a company of their own the experience doesn't say is theirs."""
+    return (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_credit(cv, persona)
+            + doc_check.check_founder(cv, persona) + doc_check.check_summary(cv) + doc_check.check_style("cv", cv)
+            + doc_check.check_off_projects("cv", cv, list(off_names)))
+
+
+def _add_credits(cv: dict, persona: dict) -> tuple[dict, int]:
+    """The CV with a plain sentence on each entry that still doesn't credit shared or set work, or say a company is the
+    candidate's own, and how many it took: the candidate's honesty doesn't depend on the model."""
+    findings = doc_check.check_credit(cv, persona) + [f for f in doc_check.check_founder(cv, persona) if f.get("credit")]
+    if not findings:
+        return cv, 0
+    cv = copy.deepcopy(cv)
+    for f in findings:
+        section, i, *_ = f["field"].split(".")
+        entry = cv[section][int(i)]
+        if section == "projects":
+            entry["description"] = f"{(entry.get('description') or '').strip()} {f['credit']}".strip()
+        else:
+            entry["bullets"] = [*(entry.get("bullets") or [])]
+            if entry["bullets"]:
+                entry["bullets"][0] = f"{entry['bullets'][0].strip().rstrip('.')}. {f['credit']}"
+            else:
+                entry["bullets"] = [f["credit"]]
+    return cv, len(findings)
 
 
 _CV_TEXT_SHAPE = ('{"summary": str, "experience": [{"title", "employer", "bullets": [str]}], '
@@ -662,7 +771,7 @@ def _word_count(value) -> int:
     return sum(len(s.split()) for s in doc_check._flatten(value))
 
 
-async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: dict) -> dict | None:
+async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: dict, note: str = "") -> dict | None:
     """
     One targeted pass over the CV's free text to fix what the document check flagged: claims the
     candidate data doesn't back, and machine-sounding words. Returns the CV with the revised summary,
@@ -673,7 +782,7 @@ async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: 
             "You check a tailored CV against the candidate's own data. Fix ONLY the listed issues and leave "
             "every other word as it is. A number, technology, employer or project the candidate data doesn't "
             "state must be removed or replaced by one it does state — never invent, estimate or round one. "
-            "Keep each bullet's meaning and length. Return ONLY JSON in exactly the shape you were given: "
+            f"Keep each bullet's meaning and length. {_CV_RULES_NOTE}{note}Return ONLY JSON in exactly the shape you were given: "
             f"{_CV_TEXT_SHAPE}, same roles and projects in the same order."
         ),
         user=(f"ISSUES TO FIX:\n{_issue_lines(findings)}\n\nCV TEXT (JSON):\n{json.dumps(_cv_text(cv), ensure_ascii=False)}\n\n"
@@ -697,20 +806,67 @@ _CV_RUBRIC = (
 )
 
 _LETTER_RUBRIC = (
-    "The letter follows the candidate's own structure; judge each part against it, never reshape it into another. "
-    "1. HOOK: opens on a specific challenge from one of the candidate's own projects and what it shows about how "
-    "they work, tied to the exact role and one concrete fact about this employer, and says why that fact draws "
-    "the candidate through their own data (not a bare 'this is relevant'); it passes the swap test (another "
-    "employer's name couldn't replace theirs); never 'I am writing to apply'. 2. EVIDENCE: two named projects, the "
-    "first in precise detail with a real number matched to a requirement in the ad, the second a judgement call, "
-    "joined by the discipline both show; neither is the hook's project when the candidate has three or more, and "
-    "no detail is told twice. 3. THIRD PARAGRAPH: a third piece of evidence, matched to another requirement in "
-    "the ad; only when the ad calls something essential (required, must have, minimum) that the candidate data "
-    "doesn't show is it an honest gap instead, stated plainly with what they do have and how they'd close it. A "
-    "gap about a nice-to-have ('a plus', 'desirable', 'bonus') or one the ad doesn't name is a fault; so is "
-    "self-deprecation. 4. CLOSE: short; no perks or salary. 5. VOICE: first "
-    "person, direct and specific, no hedging filler or clichés."
+    "The letter is in the candidate's own plain voice; judge it as that, never make it more formal or reshape it. "
+    "1. WHY THIS JOB (first paragraph): it is about this job from its first sentence, names the employer in the first "
+    "two sentences, says which part of the work they'd like to do, and ties it to one thing they've done in a sentence "
+    "or two. Starting with a fact about what the employer or team does is right, and so is naming that past work here. A "
+    "fault: telling a project's story here, praise, the employer's own slogan, or a fact so general that another employer's "
+    "name could replace theirs, or a claim that a past project made them want this job, unless the candidate gave that "
+    "reason. 2. PROOF (the two middle paragraphs): each tells one thing the candidate built or did "
+    "that is close to what the ad asks for: what the problem was, what they did and what came of it. The first is about the work paragraph 1 named: if one changes, so does the "
+    "other. Exactly two "
+    "proofs, of two different kinds of thing the ad asks for, no detail told twice. 3. GAPS: the letter doesn't bring "
+    "up what the candidate lacks. The one exception is a skill the ad calls essential, and then only as one positive "
+    "sentence beside the closest thing they have used; never in the first or last paragraph. 4. CLOSE: one sentence "
+    "naming what they'd like to talk about, then the thanks; no perks or salary. 5. VOICE: first person, everyday "
+    "words, mostly short sentences that lead on from each other. A fault: a sentence that explains what the story "
+    "shows about the candidate ('both show the same discipline', 'that is the approach I'd bring'), a list of "
+    "settings or tools, a feeling or motive the candidate data doesn't state, more than about four figures in the "
+    "whole letter, semicolons, clichés."
 )
+
+# The ways a letter's first sentence can start, each on the job itself. The code picks one for each job, because a
+# model left to choose starts every letter the same way; the same job always gets the same one, so writing its letter
+# again doesn't change its shape.
+_LETTER_OPENINGS = {
+    "building": "The first sentence says what this employer or team is building or changing: ONE concrete fact from "
+                "the ad or the COMPANY RESEARCH.",
+    "work": "The first sentence says what the team this role joins does day to day and what that is for, as the ad "
+            "describes it, naming the employer.",
+    "problem": "The first sentence says, in plain words, what problem this employer's product or team deals with, and "
+               "for whom.",
+}
+
+
+# And the ways its last paragraph can: left to choose, the model wrote "I'd welcome a conversation" in every one.
+_LETTER_CLOSES = (
+    "one plain sentence naming one thing about this work they'd like to ask the team, starting 'I'd like to ask'",
+    "one plain sentence naming one thing about this work they'd be happy to talk through, starting with that thing or "
+    "with 'If'",
+    "one plain sentence saying they'd like to hear how this team handles one part of the work, naming it",
+)
+
+
+def _job_number(job: dict) -> int:
+    return zlib.crc32(f"{job.get('company', '')}|{job.get('title', '')}".casefold().encode())
+
+
+def _letter_opening(job: dict) -> str:
+    """Which of _LETTER_OPENINGS this job's letter uses."""
+    return list(_LETTER_OPENINGS)[_job_number(job) % len(_LETTER_OPENINGS)]
+
+
+def _letter_close(job: dict) -> str:
+    return _LETTER_CLOSES[_job_number(job) // len(_LETTER_OPENINGS) % len(_LETTER_CLOSES)]
+
+
+def _letter_gaps(names, persona: dict) -> list[str]:
+    """The skills the model says the ad calls essential and the profile doesn't show, for telling the candidate (the
+    letter doesn't). One the profile does name is dropped: the model missed it."""
+    known = f" {doc_check._norm(doc_check.persona_text(persona))} "
+    out = [str(n).strip() for n in names if isinstance(n, str) and n.strip()] if isinstance(names, list) else []
+    return [n for n in dict.fromkeys(out) if len(n) <= 60 and f" {doc_check._norm(n)} " not in known][:4]
+
 
 # How the candidate ends every letter.
 _CLOSING_LINE = "Thank you for your time and consideration and I hope to hear from you soon."
@@ -720,11 +876,11 @@ def _with_closing_line(paragraphs: list[str]) -> list[str]:
     """The letter's last paragraph ending on the candidate's closing line, in place of the thanks the model wrote."""
     if not paragraphs or _CLOSING_LINE in paragraphs[-1]:
         return paragraphs
-    last = re.sub(r"(\s*(?:Thank you|I hope|I look forward)\b[^.!]*[.!])+\s*$", "", paragraphs[-1].strip())
+    last = re.sub(r"(\s*(?:Thank you|Thanks|I hope|I look forward)\b[^.!]*[.!])+\s*$", "", paragraphs[-1].strip())
     return paragraphs[:-1] + [f"{last} {_CLOSING_LINE}".strip()]
 
 
-async def _critique_cv_text(cv: dict, candidate: dict, job: dict) -> tuple[dict | None, list[str]]:
+async def _critique_cv_text(cv: dict, candidate: dict, job: dict, note: str = "") -> tuple[dict | None, list[str]]:
     """
     A critique-and-revise pass on writing quality: the model reviews the CV text against _CV_RUBRIC
     and the ad, lists what falls short, and rewrites only those parts. Returns (revised CV or None,
@@ -738,11 +894,11 @@ async def _critique_cv_text(cv: dict, candidate: dict, job: dict) -> tuple[dict 
             "with an issue in 'revised'; copy everything else exactly. STRICT: use only facts the candidate data "
             "states — never add a number, technology, employer or project it doesn't, and never estimate one. Keep "
             "names, the same roles and projects in the same order, and about the same length (the CV must still "
-            "fit one page). If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
+            f"fit one page). {_CV_RULES_NOTE}{note}If nothing falls short, return an empty 'issues' list. Return ONLY JSON: "
             f'{{"issues": [str], "revised": {_CV_TEXT_SHAPE}}}.'
         ),
         user=(f"TARGET JOB: {job.get('title', '')} at {job.get('company', '')}\n"
-              f"JOB DESCRIPTION:\n{job.get('description', '')[:2500]}\n\n"
+              f"JOB DESCRIPTION:\n{_ad_text(job)}\n\n"
               f"CV TEXT (JSON):\n{json.dumps(_cv_text(cv), ensure_ascii=False)}\n\n"
               f"CANDIDATE DATA (JSON):\n{json.dumps(candidate, ensure_ascii=False)}"),
         max_tokens=3000,
@@ -763,15 +919,19 @@ async def _critique_letter_text(letter: dict, persona: dict, job: dict, research
             "You are a demanding recruiter reviewing a cover letter for one job. Judge it against this rubric: "
             f"{_LETTER_RUBRIC} "
             "List each real shortfall in 'issues' (short, specific: which paragraph and what). Then rewrite ONLY "
-            "the paragraphs with an issue; copy the others exactly. STRICT: use only facts from the candidate "
+            "the paragraphs with an issue; copy the others exactly. Keep the plain wording: never swap an everyday "
+            "word for a grander one or add a sentence that sums up. The closing thanks are the candidate's own and not "
+            "an issue; nor is saying in the first paragraph that they'd like to do this work. If the candidate gave "
+            "their own reason for wanting the job, keep it as they put it. STRICT: use only facts from the candidate "
             "data, the job ad and the company research — never add a number or technology none of them states. "
-            "Keep the same number of paragraphs and about the same length (one page). If nothing falls short, "
+            "Keep the same number of paragraphs and the same length: a rewrite is never shorter by more than a few words. If nothing falls short, "
             'return an empty \'issues\' list. Return ONLY JSON: {"issues": [str], "paragraphs": [str]}.'
         ),
         user=(f"JOB: {job.get('title', '')} at {job.get('company', '')}\n"
-              f"DESCRIPTION: {job.get('description', '')[:2500]}\n\n"
+              f"DESCRIPTION: {_ad_text(job)}\n\n"
               f"LETTER (JSON):\n{json.dumps({'paragraphs': letter.get('paragraphs', [])}, ensure_ascii=False)}\n\n"
               f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona), ensure_ascii=False)}"
+              + (f"\n\nCANDIDATE'S OWN REASON FOR WANTING THIS JOB: {letter['reason']}" if letter.get("reason") else "")
               + (f"\n\nCOMPANY RESEARCH:\n{research}" if research else "")),
         max_tokens=1500,
         label="critique_letter",
@@ -826,7 +986,7 @@ async def _revise_letter_text(letter: dict, findings: list[dict], persona: dict,
         ),
         user=(f"ISSUES TO FIX:\n{_issue_lines(findings)}\n\n"
               f"LETTER (JSON):\n{json.dumps({'paragraphs': letter.get('paragraphs', [])}, ensure_ascii=False)}\n\n"
-              f"JOB: {job.get('title', '')} at {job.get('company', '')}\nDESCRIPTION: {job.get('description', '')[:2500]}\n\n"
+              f"JOB: {job.get('title', '')} at {job.get('company', '')}\nDESCRIPTION: {_ad_text(job)}\n\n"
               f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona), ensure_ascii=False)}"),
         max_tokens=1024,
         label="revise_letter",
@@ -851,7 +1011,8 @@ def _critique_holds(doc_type: str, before: dict, after: dict, persona: dict, job
     """A quality rewrite is kept only if the document check finds nothing new in it and it hasn't grown
     past _CRITIQUE_GROWTH."""
     def found(doc):
-        return doc_check.check_facts(doc_type, doc, persona, job, research) + doc_check.check_style(doc_type, doc)
+        return (doc_check.check_facts(doc_type, doc, persona, job, research) + doc_check.check_style(doc_type, doc)
+                + (doc_check.check_stock(doc) + doc_check.check_gap_talk(doc) if doc_type == "cover_letter" else []))
     text = (lambda d: d.get("paragraphs")) if doc_type == "cover_letter" else _cv_text
     return (_finding_keys(found(after)) <= _finding_keys(found(before))
             and _word_count(text(after)) <= _CRITIQUE_GROWTH * max(1, _word_count(text(before))))
@@ -1179,10 +1340,16 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         core = persona.get("core_info", {})
         full_name = f"{core.get('first_name', '')} {core.get('last_name', '')}".strip()
         level = _seniority(persona)
-        # The most domain-relevant projects, named by role: the model opens on whichever project it's told to (with the
-        # top three in reverse, every letter opened on the third), so the code picks the hook, never one the candidate
+        # The candidate's own reason for wanting this job, when they gave one: the one thing a model can't know.
+        reason = " ".join(str(tool_input.get("reason") or "").split())[:tracker.LETTER_REASON_CHARS]
+        # The most domain-relevant projects, named by role: the model uses whichever project it's told to (with the
+        # top three in reverse, every letter opened on the third), so the code picks the first, never one the candidate
         # keeps out of openings (Project.not_in_opening); those can still be evidence.
         ranked_projects = _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))
+        # The projects its CV shows, when it has one, come first: the two documents should make the same case.
+        on_cv = [_project_keys(str(n)) for n in tool_input.get("projects") or []]
+        ranked_projects.sort(key=lambda p: next((i for i, keys in enumerate(on_cv) if keys & _project_keys(p["name"])),
+                                                len(on_cv)))
         barred = {p.get("name") for p in persona.get("projects") or [] if p.get("not_in_opening")}
         hook_project = next((p["name"] for p in ranked_projects if p["name"] not in barred), "")
         evidence_projects = [p["name"] for p in ranked_projects if p["name"] != hook_project][:2]
@@ -1209,53 +1376,62 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "paragraphs": [],
             "signoff": "Kind Regards,",
             "archetype": archetype,
+            "subject": doc_render.letter_subject(job.get("title", ""), job.get("location", "")),
+            "reason": reason,
         }
 
-        # The structure and voice of the candidate's own letters (their Jump Trading letter): a hook story from one
-        # of their projects, two projects as evidence, a third piece of evidence (an honest gap only where the ad
-        # makes something essential that the candidate lacks), a short close. Described, not quoted: a
-        # sample letter's facts would leak into other letters.
+        opening = _letter_opening(job)
+
+        # The candidate's own voice, from what they wrote before AI tools (a gap-year essay, job emails): what happened
+        # and what they did about it, in everyday words. Described, not quoted: a sample letter's facts would leak into
+        # other letters. The shape is what UK careers services agree on: a concrete reason for wanting this job first,
+        # one or two proofs, a short close, and nothing about what the candidate lacks.
         system = (
             f"Write a UK-English cover letter in the candidate's own voice for a {level} candidate. "
             f"Archetype: {archetype}. {archetype_guidance} "
             'Return ONLY a JSON object (no prose, no code fences) with this shape: '
-            '{"headline":str,"salutation":str,"paragraphs":[str,...],"signoff":str}. '
+            '{"headline":str,"salutation":str,"paragraphs":[str,...],"signoff":str,"gaps":[str,...]}. '
             "'headline' = the candidate's concise professional identity in 2-4 words "
             "(e.g. 'Computer Science Graduate'); do NOT put the role being applied for. "
-            "Write EXACTLY 4 paragraphs, one page total (~320-380 words), in this order: "
-            "(1) HOOK ~90 words — open on a specific moment from the PROJECT FOR THE HOOK named below: the hardest "
-            "technical challenge in it and what actually made it hard (the shape 'the hardest challenge wasn't X, "
-            "but Y'), told only from what that project's data says. Say what it shows about how the candidate works "
-            "(an instinct or habit), then tie that same instinct to the EXACT role and ONE concrete, specific fact "
-            "about this employer from the COMPANY RESEARCH or the ad (what they build, or how they work). Then say "
-            "why that fact draws THIS candidate, through something in their data (a project, a subject they have "
-            "worked on, a stated goal), never just that it is 'relevant'; end on why this is the place to start "
-            "their career. NEVER begin with 'I am writing'. It MUST fail the "
-            "'swap-the-company-name' test: if another employer's name could replace theirs, it is too generic. "
-            "Whenever the data has three or more projects, the hook's project is a different one from the two in "
-            "EVIDENCE, so no project or detail is told twice. "
-            "(2) EVIDENCE ~110 words — start 'Two projects demonstrate the <quality this role needs> I'd bring to "
-            "your <team/work>.' First, one named project in precise technical detail with a real number from the "
-            "candidate data, matched to a requirement in the ad (use the ad's own terms). Then 'Separately, ...' a "
-            "second named project that shows a judgement call (a trade-off chosen, and why). End with one sentence "
-            "naming the discipline both show. "
-            "(3) THIRD PARAGRAPH ~90 words — normally a third piece of evidence: another requirement from the ad, in "
-            "the ad's own terms, met by something specific in the candidate data (a role, project or result not "
-            "already told). ONLY when the ad states a requirement as essential (required, must have, minimum, "
-            "'you will have') and the candidate data shows none of it, write an honest gap here instead: name that "
-            "one requirement plainly and briefly, say exactly what related experience the data DOES show, then the "
-            "strengths from the data that let them close it quickly. Never write a gap about something the ad "
-            "calls a plus, desirable, preferred or a bonus, or about anything the ad doesn't name, and never "
-            "apologise or run the candidate down. "
-            "(4) CLOSE ~35 words — 'I'd welcome the opportunity to discuss how <the approach the letter showed> "
-            f"could contribute to your <team>.' then end with this sentence, word for word: '{_CLOSING_LINE}' No "
-            "perks, benefits, salary or working hours. "
-            "VOICE: first person, direct and specific, like an engineer explaining their own work; semicolons and "
-            "colons are fine; contractions are fine (I'd, I'll); British spelling; active voice; no hedging filler "
-            "('I feel that', 'I believe I could'). Quantify ONLY with numbers present in the candidate data, the ad "
-            "or the company research — never invent, estimate or round. No clichés or buzzwords. Do NOT use any of "
+            "'gaps' = the languages, tools or fields the ad calls essential or required that the candidate data shows "
+            "nothing of, as short names, for the candidate only ([] when there are none). "
+            "VOICE: this matters most. The candidate writes the way they'd explain their work to someone across a "
+            "table: what they were doing, what happened, and what they did about it, often joined with 'so' or 'but'. "
+            "Everyday words ('looked into', 'went with', 'kept apart'), contractions, mostly sentences under 25 words. "
+            "The reader may be an engineer, so call a tool or method by its usual name, but say what it was for rather "
+            "than listing how it is configured. Sentences lead on from each other; never a run of short unconnected "
+            "facts. Tell the fact and stop: never add a sentence saying what it shows, proves or taught, or "
+            "what habit, discipline or approach they'd bring. When something didn't work, say so plainly. Never "
+            "state a feeling, a motive or a hope the candidate data doesn't state. Full stops and commas, no "
+            "semicolons or dashes. British spelling, active voice. "
+            "Write EXACTLY 4 paragraphs, 270-310 words in all and never under 250: "
+            "(1) WHY THIS JOB, about 70 words, about the job and not a project's story. "
+            + (("The candidate has given their OWN REASON for wanting this job. Build the paragraph on it, in their words "
+                "as nearly as the grammar allows, and add no other reason or feeling. ") if reason
+               else f"{_LETTER_OPENINGS[opening]} ") +
+            "Then ONE sentence, the only one in this paragraph with 'I'd like to', says which part of that work the candidate would like to do. "
+            "Then one or two sentences name the closest thing they've already built or worked on, what it is in a few "
+            "words, and what it has in common with this work, close enough that the reader sees the point at once. State "
+            "it as a likeness in your own words, never as a cause ('because I built', 'which made me want to') and never with "
+            "the phrase 'the closest thing'. Name the employer in the first two sentences. No praise, and don't repeat the "
+            "employer's slogan. It MUST fail the 'swap-the-company-name' test: if another employer's name could "
+            "replace theirs, it is too generic. NEVER begin with 'I am writing' or say what was hard or hardest. "
+            "(2) FIRST PROOF, about 95 words: the story of that closest thing, not repeating what paragraph 1 said. Say in "
+            "a few words what it is and who it was for, what the problem was, what they did about it and what came of "
+            "it. (3) SECOND PROOF, about 85 words, told the same way but starting differently: ONE other thing, for a "
+            "different need in the ad. Use a job, an internship or work for a team here when one fits. In one of the "
+            "two include something that went wrong or didn't work, when the candidate data has it. Use the ad's own "
+            "word for a skill where the candidate has it, and at most two figures a paragraph. "
+            "GAPS: say nothing in the letter about what the candidate hasn't done or used, never 'I haven't'. The one "
+            "exception: a skill the ad calls essential, where the candidate data shows something close. Then ONE "
+            "positive sentence in paragraph 2 or 3 says what they've used and that they'd learn the other on the job. "
+            f"(4) CLOSE, about 40 words: {_letter_close(job)}, no "
+            f"other thanks, then this sentence, word for word: '{_CLOSING_LINE}' No perks, benefits, salary or working "
+            "hours. "
+            "FACTS: figures ONLY from the candidate data, the ad or the company research; never invent, estimate or "
+            "round one, and never claim more than the data says. No clichés or buzzwords. Do NOT use any of "
             "these words: delve, testament, tapestry, landscape, foster, underscore, beacon, synergy, pivotal, "
-            "intricate, unleash, elevate, seamless, robust, leverage. No placeholders, no invented facts. "
+            "intricate, unleash, elevate, seamless, robust, leverage. No placeholders. "
             "Salutation: 'Dear Hiring Manager' (no comma) unless a named contact is provided. Sign-off: "
             "'Kind Regards,'."
             + (f"\n\nDirectives from user: {directives}" if directives else "")
@@ -1265,14 +1441,15 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             user=(
                 f"CANDIDATE PERSONA (JSON): {json.dumps(_llm_persona(persona))}\n\n"
                 f"JOB: {job.get('title')} at {job.get('company')}\n"
-                f"DESCRIPTION: {job.get('description', '')[:2500]}"
-                + (f"\n\nPROJECT FOR THE HOOK: {hook_project}" if hook_project else "")
-                + (f"\nPROJECTS FOR THE EVIDENCE, in priority order: {', '.join(evidence_projects)}"
+                f"DESCRIPTION: {_ad_text(job)}"
+                + (f"\n\nCANDIDATE'S OWN REASON FOR WANTING THIS JOB: {reason}" if reason else "")
+                + (f"\n\nCLOSEST PROJECT, for paragraph 1 and the first proof (a job of theirs instead, if one is clearly closer): {hook_project}" if hook_project else "")
+                + (f"\nOTHER PROJECTS CLOSE TO THE AD, for the second proof: {', '.join(evidence_projects)}"
                    if evidence_projects else "")
                 + (f"\nDo NOT name {', '.join(_project_short_name(b) for b in sorted(barred))} in the first paragraph."
                    if barred else "")
-                + (f"\n\nCOMPANY RESEARCH (take the hook's fact about the employer from this and tie it to the "
-                   f"candidate — do NOT restate it):\n{company_research}" if company_research else "")
+                + (f"\n\nCOMPANY RESEARCH (it may include other companies with a similar name: ignore "
+                   f"those, and prefer the ad):\n{company_research}" if company_research else "")
             ),
             max_tokens=1024,
             label="cover_letter",
@@ -1331,9 +1508,9 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             letter["paragraphs"] = _with_closing_line(letter["paragraphs"])
 
         (logger.warning if data is None else logger.info)(
-            "cover_letter: llm_used=%s, paragraphs=%d, archetype=%s, level=%s, critique=%d issues %s, revision=%s "
+            "cover_letter: llm_used=%s, paragraphs=%d, opening=%s, archetype=%s, level=%s, critique=%d issues %s, revision=%s "
             "| job=%r",
-            data is not None, len(letter["paragraphs"]), archetype, level, len(review["issues"]),
+            data is not None, len(letter["paragraphs"]), "reason" if reason else opening, archetype, level, len(review["issues"]),
             "kept" if review["kept"] else "not kept", revision, (job.get("title") or "")[:60],
         )
 
@@ -1345,6 +1522,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "letter": letter,
             "archetype": archetype,
             "review": review,
+            # For the candidate, not the employer: what the ad requires that their profile doesn't show.
+            "gaps": _letter_gaps((data or {}).get("gaps"), persona),
             # What the letter may say about the company beyond the ad: its fact check needs it.
             "research": company_research,
         }
@@ -1365,8 +1544,32 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # quantified outcomes and technologies) instead of the thin 2-sentence
         # projection, so it can both SELECT by relevance and DESCRIBE with real metrics.
         # Contact details are restored from base_cv after generation, so the model never needs them.
-        llm_cv = {**base_cv, "contact": {},
-                  "projects": _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))}
+        # Which projects is decided first, on its own (project_picks), and the writer sees only those. When that can't
+        # be done it chooses from them all, as below.
+        all_projects = _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))
+        usable = {p["name"] for p in _drop_employer_projects({**base_cv, "projects": all_projects})}
+        in_profile_order = [p for p in _persona_projects_for_llm(persona) if p["name"] in usable]
+        chosen_projects = (project_picks.as_asked(tool_input.get("projects") or [], in_profile_order)
+                           or await project_picks.choose(job, _ad_text(job), in_profile_order,
+                                                         doc_render.printed_roles(base_cv),
+                                                         persona.get("custom_directives") or ""))
+        picked = [p["name"] for p in (chosen_projects or {}).get("picks") or []]
+        by_name = {p["name"]: p for p in in_profile_order}
+        llm_cv = {**base_cv, "contact": {}, "projects": [by_name[n] for n in picked] if picked else all_projects}
+        which_projects = (
+            "PROJECTS: the projects in the data were already chosen for this job, best first. Write EVERY one, in that "
+            "order, and keep each 'name' exactly as given; each has its problem, quantified 'outcomes' and "
+            "'technologies'/'tech_source'. "
+        ) if picked else (
+            "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
+            "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
+            "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
+            "Never select one that is also an employer in 'experience' (the same product or company): its strongest "
+            "facts go in that role's bullets, and another project takes the place. "
+        )
+        if persona.get("custom_directives"):
+            llm_cv["candidate_rules"] = persona["custom_directives"]
+        own_note = _own_company_note(persona)
         level = _seniority(persona)
         if level == "junior":
             level_guidance = (
@@ -1375,13 +1578,11 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "experience, reframing duties as transferable competencies (stakeholder management, data "
                 "analysis, operational delivery, working under pressure)."
             )
-            summary_rule = "summary = 3 sentences (~50-60 words)"
         else:
             level_guidance = (
                 "This is an experienced candidate. Lead with scope of ownership, leadership and measurable "
                 "business impact. The CV should fit 1-2 pages."
             )
-            summary_rule = "summary = 3 sentences"
 
         cv = await _llm_json(
             system=(
@@ -1407,9 +1608,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "schema'), named breakdowns ('macronutrients, micronutrients, and functional health tags'), tools "
                 "and metrics; do NOT generalise them away. "
                 f"{level_guidance} "
-                "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
-                "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
-                "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
+                f"{which_projects}"
                 "Write a tailored 'description' as ONE paragraph of 2-3 full sentences (~40-55 words): what the "
                 "project is and what it achieves (include ONE real quantified outcome from its 'outcomes' when "
                 "available — never invent, estimate or round a number), then HOW IT WORKS — its architecture, "
@@ -1417,7 +1616,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "names (languages, frameworks, datastores, key libraries) drawn from that project's "
                 "'technologies'/'tech_source', omitting evaluation metrics and verbose phrases and normalising to "
                 "the common name (e.g. 'PostgreSQL', 'FastAPI', 'Next.js'). "
-                f"SUMMARY: {summary_rule} leading with a specific specialism + domain + ONE concrete strength "
+                f"SUMMARY: exactly 2 sentences, 35-50 words and at most {doc_render.SUMMARY_CHARS} characters in all, "
+                "leading with a specific specialism + domain + ONE concrete strength "
                 "drawn from the candidate data. Write it in an implied-subject style with NO pronouns at all — "
                 "no 'I', 'me', 'my', 'we', and no 'he', 'she', 'they' (e.g. 'Computer Science graduate "
                 "specialising in…'). Do NOT open with a generic cliché ('Highly motivated', "
@@ -1437,12 +1637,13 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "elevate, foster, underscore, tapestry, landscape. "
                 "Leave 'headline' EMPTY — do not add a title line or echo the target job's role under the "
                 "candidate's name. "
+                f"{_CV_RULES_NOTE}{own_note}"
                 "Use ONLY facts present in the provided candidate data — do NOT invent employers, dates, "
                 "metrics or skills. Leave 'contact' empty — it is filled in separately."
             ),
             user=(
                 f"TARGET JOB: {job.get('title','')} at {job.get('company','')}\n"
-                f"JOB DESCRIPTION:\n{job.get('description','')[:2500]}\n\n"
+                f"JOB DESCRIPTION:\n{_ad_text(job)}\n\n"
                 f"CANDIDATE DATA (JSON):\n{json.dumps(llm_cv, ensure_ascii=False)}"
             ),
             max_tokens=2048,
@@ -1469,8 +1670,12 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # A project turned off for documents never stays in the projects section, whatever the model wrote.
         if cv.get("projects"):
             cv["projects"] = _drop_off_projects(cv["projects"], tool_input.get("persona", {}))
+        if picked:
+            cv["projects"] = _only_picked(cv.get("projects") or [], picked, base_cv["projects"])
         if cv.get("experience") and base_cv.get("experience"):
             cv["experience"] = _restore_role_dates(cv["experience"], base_cv["experience"])
+        # Nor does one the experience already covers (after the dates, which decide the roles that are printed).
+        cv["projects"] = _drop_employer_projects(cv)
         if not cv.get("name"):
             cv["name"] = base_cv["name"]
         # The ad's terms the candidate lists as skills but the model left out go into the skills rows.
@@ -1481,7 +1686,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # stays about the same length (the page fit is measured on the final text).
         review: dict = {"issues": [], "kept": False}
         if not used_fallback and "cv" in _DOC_CRITIQUE:
-            revised, review["issues"] = await _critique_cv_text(cv, llm_cv, job)
+            revised, review["issues"] = await _critique_cv_text(cv, llm_cv, job, own_note)
             if revised is not None:
                 review["kept"] = _critique_holds("cv", cv, revised, persona, job)
                 if review["kept"]:
@@ -1489,20 +1694,20 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # Check the text against the candidate's data; one targeted revision when it flags something.
         revision = "fallback"
         if not used_fallback:
-            findings = (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_style("cv", cv)
-                        + doc_check.check_off_projects("cv", cv, off_names))
+            findings = _cv_findings(cv, persona, job, off_names)
             revision = "clean"
             if findings:
-                revised = await _revise_cv_text(cv, findings, llm_cv, job)
+                revised = await _revise_cv_text(cv, findings, llm_cv, job, own_note)
                 if revised is None:
                     revision = f"{len(findings)} found, bad reply"
                 else:
-                    after = (doc_check.check_facts("cv", revised, persona, job) + doc_check.check_style("cv", revised)
-                             + doc_check.check_off_projects("cv", revised, off_names))
+                    after = _cv_findings(revised, persona, job, off_names)
                     kept = _better(findings, after)
                     revision = f"{len(findings)}->{len(after)} {'kept' if kept else 'rejected'}"
                     if kept:
                         cv = revised
+        cv, credited = _add_credits(cv, persona)
+        cv = _say_my_own(cv, persona)
         cv["seniority"] = level  # drives section order in the renderer
 
         # Diagnostic: confirms how often the bad-JSON fallback fires AND whether the
@@ -1510,12 +1715,13 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         final_proj_names = [(p.get("name") or "")[:40] for p in (cv.get("projects") or [])][:5]
         (logger.warning if used_fallback else logger.info)(
             "tailored_cv: fallback=%s, level=%s, skills chosen=%s, added=%s, critique=%d issues %s, revision=%s, "
-            "projects base=%d model=%d final=%d %s | job=%r",
+            "credits added=%d, projects base=%d model=%d final=%d %s | job=%r",
             used_fallback, level, chosen is not None, added_skills, len(review["issues"]),
-            "kept" if review["kept"] else "not kept", revision, base_proj_n, model_proj_n,
+            "kept" if review["kept"] else "not kept", revision, credited, base_proj_n, model_proj_n,
             len(cv.get("projects") or []), final_proj_names, (job.get("title") or "")[:60],
         )
-        return {"cv": cv, "template_id": template_id, "review": review}
+        # Why each project is there, and the ones left out, for the user to swap: nothing in the CV itself.
+        return {"cv": cv, "template_id": template_id, "review": review, "project_choice": chosen_projects}
 
     return {"error": f"Unknown tool: {name}"}
 

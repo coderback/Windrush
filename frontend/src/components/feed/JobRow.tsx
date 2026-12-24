@@ -1,13 +1,28 @@
 "use client";
 
 import { Chip, CompanyMark, cx, FitRing } from "@/components/ui/kit";
-import { jobSalary, levelLabel, shortAgo } from "@/lib/format";
+import { jobSalary, levelLabel, shortAgo, shortDate } from "@/lib/format";
 import { sponsorshipBadges, type Badge } from "@/lib/sponsorship";
 import type { Job } from "@/lib/types";
 
-/** The chips under a job: sponsorship and clearance first, then level, experience and degree. */
+/** Shown when the job may be one already applied to, which application in its tooltip. */
+export function maybeAppliedBadge(job: Job): Badge | null {
+  const app = job.maybe_applied;
+  if (!app) return null;
+  const when = shortDate(app.date);
+  return { label: "You may have applied for this", tone: "warn",
+           title: `You applied for "${app.title}" at this employer${when ? ` on ${when}` : ""}. It's ${app.status} now.` };
+}
+
+/** The chips under a job: whether it may be applied to already, sponsorship and clearance first, then level, experience and degree. */
 export function jobChips(job: Job): Badge[] {
   const chips = sponsorshipBadges(job).slice(0, 3);
+  if (job.open_to_you === false) {
+    chips.unshift({ label: job.students_only ? "Current students only" : "Other graduation years only", tone: "danger",
+                    title: job.study_evidence ? `From the ad: "${job.study_evidence}"` : undefined });
+  }
+  const applied = maybeAppliedBadge(job);
+  if (applied) chips.unshift(applied);
   const level = levelLabel(job.level);
   if (level) chips.push({ label: level, tone: "neutral" });
   if (job.years_min != null) {

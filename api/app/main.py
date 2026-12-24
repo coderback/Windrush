@@ -35,6 +35,7 @@ from . import seniority
 from . import sponsor_register
 from . import job_attributes
 from . import job_skills
+from . import eligibility
 from . import ad_match
 from . import market
 from .models import Persona
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
     background = [asyncio.create_task(sponsor_register.keep_fresh()),
                   asyncio.create_task(job_attributes.keep_extracting()),
                   asyncio.create_task(job_skills.keep_reading()),
+                  asyncio.create_task(eligibility.keep_reading()),
                   asyncio.create_task(ad_match.keep_linking()),
                   asyncio.create_task(discovery.keep_collecting()),
                   asyncio.create_task(autopilot.keep_running()),
@@ -657,6 +659,16 @@ _FEED_EMBED_TIMEOUT_S = 20.0
 _HIDE_STATUSES = job_fit.HIDDEN_STATUSES
 
 
+def _maybe_applied(applications, job: dict) -> dict | None:
+    """The application this feed job may already be: a similar title at the same employer, or the same one long ago.
+    It isn't certain (those are left out of the feed), so the job is shown and labelled."""
+    match = next((m for m in applications.matches(job) if m.application["status"] != "Discarded"), None)
+    if not match:
+        return None
+    app = match.application
+    return {"title": app["job_title"], "status": app["status"], "date": app.get("date_applied") or app.get("created_at")}
+
+
 def _distinct(items) -> list[str]:
     """Stripped, non-empty items without case/whitespace duplicates (first spelling kept). The
     profile stores raw comma-split text, e.g. "London, london , LONDON"."""
@@ -681,6 +693,7 @@ async def get_jobs(
     sponsorship: str = Query(default=""),
     max_years: Optional[int] = Query(default=None, ge=0, le=40),
     no_degree: bool = Query(default=False),
+    all_graduation_years: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     current_user: Annotated[auth.User, Depends(auth.get_current_user)] = None,
@@ -688,7 +701,8 @@ async def get_jobs(
     """
     Job feed. Explicit filters (query, tags, category, level, location, remote, sponsorship,
     max_years, no_degree) are applied in SQL; the persona only *ranks* (semantic similarity) and
-    supplies a default location and sponsorship filter. If page 1 comes back thin, live discovery
+    supplies a default location and sponsorship filter, and hides jobs open only to current students or other
+    graduation dates than the user's (all_graduation_years shows them). If page 1 comes back thin, live discovery
     starts in the background and `discovering` tells the client to re-poll — the request itself
     never waits on scraping or embedding.
     """
@@ -719,6 +733,7 @@ async def get_jobs(
     if sponsorship not in jobs_db.SPONSORSHIP_FILTERS:
         sponsorship = "possible" if needs_sponsorship else "any"
     marks = tracker.get_job_marks(current_user.id)
+    graduation = eligibility.graduation(persona_data)
     # The model's fit with each job, where it's been read (see job_fit): it ranks a scored job.
     fits = await asyncio.to_thread(tracker.job_fits, current_user.id)
 
@@ -728,11 +743,15 @@ async def get_jobs(
         tags=tag_list, persona_vector=persona_vector, limit=limit, offset=(page - 1) * limit,
         exclude=hidden, sponsorship=sponsorship, marks=marks, max_years=max_years, no_degree=no_degree,
         career_stage=career_stage(persona_data), needs_sponsorship=needs_sponsorship, fits=fits,
+        graduation=None if all_graduation_years else graduation,
     )
     for job in jobs:
+        job["open_to_you"] = graduation is None or eligibility.open_to(
+            graduation, job["students_only"], job["grad_from"], job["grad_to"], job["grad_within"])
         match = tracked.find(job, certain_only=True)
         if match:
             job["tracker_status"] = match.application["status"]
+        job["maybe_applied"] = _maybe_applied(dealt_with, job)
         job["sponsorship_mark"] = marks.get(job["id"], "")
 
     # Page 1 also says how many match, what the sponsorship filter and the jobs already dealt with hide,
@@ -741,13 +760,17 @@ async def get_jobs(
     if page == 1:
         filters = dict(query=query, location=effective_location, level=level, category=category, remote=remote,
                        tags=tag_list, marks=marks, max_years=max_years, no_degree=no_degree)
+        everyone = (await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship=sponsorship, **filters)
+                    if graduation and not all_graduation_years else None)
+        filters["graduation"] = None if all_graduation_years else graduation
         total = await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship=sponsorship, **filters)
         by_sponsorship = (await asyncio.to_thread(jobs_db.count_jobs, exclude=hidden, sponsorship="any", **filters)
                           if sponsorship != "any" else total)
         with_dealt = await asyncio.to_thread(jobs_db.count_jobs, exclude=None, sponsorship=sponsorship, **filters)
         summary = {
             "total": total,
-            "hidden": {"sponsorship": by_sponsorship - total, "dealt_with": with_dealt - total},
+            "hidden": {"sponsorship": by_sponsorship - total, "dealt_with": with_dealt - total,
+                       "graduation": everyone - total if everyone is not None else 0},
             "collection": await asyncio.to_thread(discovery.collection_status),
         }
 
@@ -825,6 +848,18 @@ async def mark_job_sponsorship(
         raise HTTPException(status_code=404, detail="Job not found")
     tracker.set_job_mark(current_user.id, job_db_id, mark or None)
     return _sponsorship_view(job, mark or "")
+
+
+@app.get("/jobs/{job_db_id}/letter-reason")
+async def get_letter_reason(job_db_id: str, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Why the user wants this job, in their own words: its cover letter is built on it, here and in autopilot."""
+    return {"reason": tracker.letter_reason(current_user.id, job_db_id)}
+
+
+@app.put("/jobs/{job_db_id}/letter-reason")
+async def put_letter_reason(job_db_id: str, body: dict,
+                            current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    return {"reason": tracker.set_letter_reason(current_user.id, job_db_id, str(body.get("reason") or ""))}
 
 
 # ── Per-job agent endpoints (SSE) ─────────────────────────────────────────────
@@ -963,6 +998,11 @@ async def analyze_job(
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _names(value) -> list[str]:
+    """Project names from a request: a short list of strings, whatever was sent."""
+    return [n for n in value if isinstance(n, str)][:10] if isinstance(value, list) else []
+
+
 @app.post("/jobs/cover-letter")
 async def generate_cover_letter_endpoint(
     body: dict,
@@ -975,7 +1015,9 @@ async def generate_cover_letter_endpoint(
 
     async def gen():
         yield _sse_json("start", {"message": "Writing cover letter…"})
-        result = await execute_tool("generate_cover_letter", {"job": job, "persona": persona, "tone": tone})
+        result = await execute_tool("generate_cover_letter", {"job": job, "persona": persona, "tone": tone,
+                                                                "reason": str(body.get("reason") or ""),
+                                                                "projects": _names(body.get("projects"))})
         yield _sse_json("cover_letter", result)
         yield _sse_json("done", {"message": "Cover letter ready"})
 
@@ -988,13 +1030,15 @@ async def generate_tailored_cv_endpoint(
     body: dict,
     current_user: Annotated[auth.User, Depends(auth.get_current_user)],
 ):
-    """SSE: generate a tailored CV (Markdown) for a specific job."""
+    """SSE: generate a tailored CV for a specific job. `projects` names the ones to use (a swap); without it they are
+    chosen for the job, and the result says why."""
     job = await jobs_db.ensure_full_description(body.get("job", {}))
     persona = tracker.get_user_persona(current_user.id)
 
     async def gen():
         yield _sse_json("start", {"message": "Tailoring your CV…"})
-        result = await execute_tool("generate_tailored_cv", {"job": job, "persona": persona})
+        result = await execute_tool("generate_tailored_cv", {"job": job, "persona": persona,
+                                                               "projects": _names(body.get("projects"))})
         yield _sse_json("tailored_cv", result)
         yield _sse_json("done", {"message": "CV ready"})
 

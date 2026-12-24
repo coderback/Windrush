@@ -36,12 +36,13 @@ const OUTCOME: Record<AutopilotOutcome, { label: string; tone: ChipTone }> = {
   skipped: { label: "Skipped", tone: "neutral" },
   failed: { label: "Didn't work", tone: "danger" },
   dismissed: { label: "Dismissed", tone: "neutral" },
+  applied: { label: "You applied", tone: "positive" },
 };
 
 const TAB_OF: Record<AutopilotOutcome, Tab> = {
   needs_you: "queue", unconfirmed: "queue", running: "queue", awaiting_code: "queue", your_turn: "queue",
   submitted: "sent", ready: "practice",
-  skipped: "other", failed: "other", dismissed: "other",
+  skipped: "other", failed: "other", dismissed: "other", applied: "other",
 };
 const RETRYABLE = new Set<AutopilotOutcome>(["needs_you", "failed", "skipped", "ready", "dismissed"]);
 const DISMISSABLE = new Set<AutopilotOutcome>(["needs_you", "failed", "skipped", "ready", "unconfirmed"]);
@@ -520,7 +521,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
       {run.outcome === "your_turn" && <TurnButtons runId={run.id} />}
 
       <div className="flex flex-wrap gap-2">
-        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes) && (
+        {(run.questions.length > 0 || run.screenshots.length > 0 || run.notes || !!run.gaps?.length || !!run.project_picks?.length) && (
           <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={buttonClass("secondary", "xs")}>
             <Icon name={open ? "chevronUp" : "chevronDown"} size={13} />{open ? "Hide details" : "Details"}
           </button>
@@ -532,7 +533,7 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
             {unopened ? "Fill it in now" : run.outcome === "needs_you" && blank > 0 ? "Try again with my answers" : "Try again"}
           </button>
         )}
-        {run.outcome !== "submitted" && run.job_url && (
+        {run.outcome !== "submitted" && run.outcome !== "applied" && run.job_url && (
           <Link href={jobHref(jobKey(job))} onClick={() => rememberJob(job)} className={buttonClass("secondary", "xs")}>
             <Icon name="arrowRight" size={13} />Apply myself
           </Link>
@@ -572,6 +573,21 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           {run.questions.length > 0 && (
             <FormQuestions questions={run.questions} company={run.company}
               savedNote={`Saved. Press ${unopened ? "Fill it in now" : "Try again"} and autopilot fills it in, here and on later forms.`} />
+          )}
+          {!!run.gaps?.length && (
+            <p className="m-0 text-[13px] leading-[1.5] text-ink-2">
+              The ad requires {run.gaps.join(", ")}, which your persona doesn&apos;t show. The letter doesn&apos;t point that out.
+            </p>
+          )}
+          {!!run.project_picks?.length && (
+            <details className="text-[12.5px] text-ink-2">
+              <summary className="cursor-pointer text-ink-3">Why these projects are on the CV</summary>
+              <ul className="m-0 mt-2 pl-4 flex flex-col gap-1 leading-[1.5]">
+                {run.project_picks.map((p) => (
+                  <li key={p.name}><span className="font-medium">{p.name.split(/[:·]/)[0].trim()}</span>{p.reason && `: ${p.reason}`}</li>
+                ))}
+              </ul>
+            </details>
           )}
           {run.notes && (
             <details className="text-[12.5px] text-ink-2">
@@ -644,7 +660,7 @@ export default function AutopilotPage() {
     queue: "Nothing is waiting for you. Forms autopilot holds back show up here with the reasons.",
     sent: settings?.live ? "Nothing sent yet." : "Nothing is sent in practice mode. Switch to Send applications when you're ready.",
     practice: "Practice runs show here: forms that passed every check and would have been sent.",
-    other: "Jobs autopilot skipped (fit too low, a stretch, closed since) or couldn't fill show here.",
+    other: "Jobs autopilot skipped (fit too low, a stretch, closed since) or couldn't fill, and ones you've applied to yourself, show here.",
   };
 
   return (

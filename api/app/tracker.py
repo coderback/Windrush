@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS job_marks (
 """
 JOB_MARKS = ("offered", "not_offered")
 
+# Why the user wants a job, in their own words, for its cover letter (see agent's generate_cover_letter).
+_CREATE_LETTER_REASONS_TABLE = """
+CREATE TABLE IF NOT EXISTS letter_reasons (
+    user_id    TEXT NOT NULL,
+    job_id     TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, job_id)
+);
+"""
+LETTER_REASON_CHARS = 500
+
 # The answer bank: the user's own answers to application-form questions, reused on later forms (see
 # answers.py). question_key is the question as answers.question_key() normalises it, for exact matches;
 # company is set when the answer is about one employer, so only that employer's forms reuse it.
@@ -176,6 +188,7 @@ def init_db(db_path: str = "") -> None:
         con.execute("CREATE INDEX IF NOT EXISTS idx_answer_bank_user ON answer_bank(user_id)")
         con.execute(_CREATE_AUTOPILOT_SETTINGS_TABLE)
         con.execute(_CREATE_AUTOPILOT_RUNS_TABLE)
+        con.execute(_CREATE_LETTER_REASONS_TABLE)
         _gmail_tables(con)
         _suggestion_tables(con)
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_job ON autopilot_runs(user_id, job_id)")
@@ -746,6 +759,25 @@ def same_application(user_id: str, job: dict, *, certain_only: bool = True) -> s
     return application_index(user_id).find(job, certain_only=certain_only)
 
 
+def remove_email_application(user_id: str, app_id: str, gmail_id: str) -> bool:
+    """Take out an application this email added by itself. False, and nothing removed, once anything else has
+    happened to it: another status, another email, documents, an ad or answers."""
+    con = sqlite3.connect(_DB_PATH)
+    try:
+        with con:
+            gone = con.execute(
+                "DELETE FROM applications WHERE id=? AND user_id=? AND job_id=? AND status='Applied' "
+                "AND coalesce(tailored_cv, '')='' AND coalesce(cover_letter, '')='' AND coalesce(ad_link, '')='' "
+                "AND coalesce(questions, '') IN ('', '[]') AND NOT EXISTS (SELECT 1 FROM email_events e "
+                "WHERE e.user_id=? AND e.application_id=applications.id AND e.gmail_id != ?)",
+                (app_id, user_id, f"email:{gmail_id}", user_id, gmail_id)).rowcount == 1
+            if gone:
+                con.execute("DELETE FROM status_history WHERE user_id=? AND application_id=?", (user_id, app_id))
+    finally:
+        con.close()
+    return gone
+
+
 # ── Duplicate applications ────────────────────────────────────────────────────
 # Applications made before Windrush compared jobs this way (or tracked from emails naming the role differently) can
 # be one job twice. The user sees them grouped, picks the one to keep, and the others are merged into it.
@@ -944,6 +976,27 @@ def set_job_mark(user_id: str, job_id: str, sponsorship: str | None) -> None:
     con.close()
 
 
+def set_letter_reason(user_id: str, job_id: str, reason: str) -> str:
+    """Keep why the user wants this job, or clear it (""). Returns what was kept."""
+    reason = " ".join((reason or "").split())[:LETTER_REASON_CHARS]
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        if reason:
+            con.execute("INSERT OR REPLACE INTO letter_reasons (user_id, job_id, reason, updated_at) VALUES (?, ?, ?, ?)",
+                        (user_id, job_id, reason, _now()))
+        else:
+            con.execute("DELETE FROM letter_reasons WHERE user_id = ? AND job_id = ?", (user_id, job_id))
+    con.close()
+    return reason
+
+
+def letter_reason(user_id: str, job_id: str) -> str:
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute("SELECT reason FROM letter_reasons WHERE user_id = ? AND job_id = ?", (user_id, job_id)).fetchone()
+    con.close()
+    return row[0] if row else ""
+
+
 def get_job_marks(user_id: str) -> dict[str, str]:
     """{job id: 'offered' | 'not_offered'} for the jobs the user has marked."""
     con = sqlite3.connect(_DB_PATH)
@@ -1085,7 +1138,14 @@ def _autopilot_run(row: sqlite3.Row) -> dict:
     run["reasons"] = json.loads(run["reasons"] or "[]")
     run["questions"] = json.loads(run["questions"] or "[]")
     run["receipt"] = json.loads(run.get("receipt") or "[]")
-    run.pop("documents", None)   # the documents' content: autopilot_documents reads it
+    # The documents' content stays out (autopilot_documents reads it), but for what is there for the user to see: what
+    # the ad requires and the profile doesn't show, and why each project is on the CV.
+    try:
+        docs = json.loads(run.pop("documents", None) or "{}")
+        run["gaps"] = docs.get("gaps") or []
+        run["project_picks"] = (docs.get("project_choice") or {}).get("picks") or []
+    except (ValueError, AttributeError):
+        run["gaps"], run["project_picks"] = [], []
     return run
 
 

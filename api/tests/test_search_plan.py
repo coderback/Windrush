@@ -94,7 +94,37 @@ def test_a_failed_suggestion_is_tried_again_and_off_means_no_call(user, monkeypa
     assert discovery.collection_plan()[0] == ["ML Engineer"]
 
 
+def test_a_collection_searches_twenty_one_titles_targets_first(user, monkeypatch):
+    monkeypatch.setenv("RELATED_TITLES", "1")
+    targets = [f"Target Role {n} Engineer" for n in range(18)]
+    related = ["Backend Developer", "Python Developer", "API Developer", "Platform Engineer"]
+    tracker.update_user_persona(user, _persona(targets, ["Python"]))
+
+    async def model(system, prompt, **kw):
+        return {"titles": related}
+    monkeypatch.setattr(agent, "_llm_json", model)
+
+    assert asyncio.run(search_plan.refresh_related()) == 1
+    assert discovery.collection_plan()[0] == targets + related[:3]     # the 22nd is left out
+
+
 @pytest.mark.parametrize("title", ["Graduate Java Engineer", "Java Developer"])
 def test_a_java_role_is_collected_for_a_profile_with_java(title):
     skip = search_plan.skip_words([_persona(["Software Engineer"], ["Java"])])
     assert _keeps(skip, title, "Software Engineer")
+
+
+@pytest.mark.parametrize("role, theirs", [
+    ("Software Engineering Graduate Programme - Glasgow", True), ("Jr AI Engineer", True), ("Data Science Graduate", True),
+    ("Kitchen Assistant", False), ("Chef de Partie", False), ("Retail Associate", False), ("Graduate Trainee", False)])
+def test_a_role_is_in_their_field_when_it_shares_the_kind_of_work(monkeypatch, role, theirs):
+    monkeypatch.setattr(tracker, "get_user_persona", lambda u: {"preferences": {
+        "target_titles": ["Graduate Software Engineer", "AI Engineer", "KTP Associate", "Data Scientist"]}})
+    monkeypatch.setattr(tracker, "search_titles", lambda u: None)
+    assert search_plan.in_their_field("u", role) is theirs
+
+
+def test_no_role_is_in_the_field_of_a_profile_without_titles(monkeypatch):
+    monkeypatch.setattr(tracker, "get_user_persona", lambda u: {})
+    monkeypatch.setattr(tracker, "search_titles", lambda u: None)
+    assert search_plan.in_their_field("u", "Software Engineer") is False

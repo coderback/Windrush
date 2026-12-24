@@ -256,12 +256,16 @@ function EventRow({ event, apps }: { event: EmailEvent; apps: Application[] }) {
 
       {(event.decision === "applied" || event.decision === "confirmed") && (
         <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-2">
-          <span>Moved from</span>{event.status_before && <StatusChip status={event.status_before} size="sm" />}
-          <span>to</span>{event.proposed && <StatusChip status={event.proposed} size="sm" />}
-          <button type="button" onClick={() => act("undo", () => undoEmail(event.id))} disabled={busy !== null}
-            className={buttonClass("quiet", "xs")}>
-            {busy === "undo" ? <Spinner /> : <Icon name="refresh" size={12} />}Undo
-          </button>
+          {event.status_before
+            ? <><span>Moved from</span><StatusChip status={event.status_before} size="sm" /><span>to</span></>
+            : <span>{event.decision === "applied" ? "Added to your applications as" : "Linked to your application as"}</span>}
+          {event.proposed && <StatusChip status={event.proposed} size="sm" />}
+          {(event.status_before || event.decision === "applied") && (
+            <button type="button" onClick={() => act("undo", () => undoEmail(event.id))} disabled={busy !== null}
+              className={buttonClass("quiet", "xs")}>
+              {busy === "undo" ? <Spinner /> : <Icon name="refresh" size={12} />}Undo
+            </button>
+          )}
         </div>
       )}
 

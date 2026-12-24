@@ -11,6 +11,7 @@ import { useResource } from "@/lib/store";
 import { daysSince, greeting, longAgo, pct, shortAgo } from "@/lib/format";
 import { firstName } from "@/lib/persona";
 import { FOLLOW_UP_DAYS, followUpDue, REPLIED, SENT, statusMeta, stageOf } from "@/lib/status";
+import { maybeAppliedBadge } from "@/components/feed/JobRow";
 import { sponsorshipBadges } from "@/lib/sponsorship";
 import { levelLabel } from "@/lib/format";
 import { jobHref, rememberFeed } from "@/lib/jobs";
@@ -328,7 +329,7 @@ export default function DashboardPage() {
             </div>
           ) : matches.map((j) => {
             const id = j.id ?? j.job_id ?? "";
-            const badge = sponsorshipBadges(j)[0];
+            const badge = maybeAppliedBadge(j) ?? sponsorshipBadges(j)[0];
             const level = levelLabel(j.level);
             const match = j.semantic_score != null ? Math.round(j.semantic_score * 100) : null;
             const fit = j.fit_score ?? null;

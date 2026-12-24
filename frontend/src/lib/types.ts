@@ -23,6 +23,8 @@ export interface Job {
   posted_at?: string;
   created_at?: string;
   tracker_status?: string;
+  /** An application this may be: a similar title at the same employer, or the same one long ago. */
+  maybe_applied?: { title: string; status: string; date?: string | null } | null;
   sponsorship?: string;            // "offered" | "not_offered" | "" (the ad doesn't say)
   sponsorship_evidence?: string;
   clearance?: string;              // "DV" | "SC" | "NPPV" | "unspecified" | ""
@@ -30,6 +32,9 @@ export interface Job {
   sponsorship_mark?: string;       // the user's own call, which wins
   years_min?: number | null;       // minimum years of experience the ad asks for (LLM-read)
   degree?: string;                 // "required" | "preferred" | "not_mentioned" | ""
+  students_only?: number | null;   // 1 when only current students may apply (LLM-read)
+  study_evidence?: string;         // the ad's words that limit who may apply by when they study or graduate
+  open_to_you?: boolean;           // false when those limits leave this user out
 }
 
 export interface StatusStep {
@@ -395,7 +400,9 @@ export interface AutopilotStatus {
 
 export type AutopilotOutcome =
   | "running" | "submitted" | "unconfirmed" | "ready" | "needs_you" | "awaiting_code" | "your_turn" | "skipped"
-  | "failed" | "dismissed";
+  | "failed" | "dismissed"
+  /** Was waiting, and the user has applied to the job since: worked out by the API when the runs are read. */
+  | "applied";
 
 export interface AutopilotRun {
   id: string;
@@ -415,6 +422,10 @@ export interface AutopilotRun {
   cv_doc_id: string | null;
   letter_doc_id: string | null;
   application_id: string | null;
+  /** What the ad requires that the persona doesn't show, for the user only: the letter leaves it out. */
+  gaps?: string[];
+  /** Why each project is on the CV, best first. */
+  project_picks?: { name: string; reason: string }[];
   /** Kept screenshots: "form" (filled, before sending) and "confirm" (after). */
   screenshots: ("form" | "confirm")[];
   /** What kept the form back, comma-joined: questions, form, documents, cap, off, code, unopened. */
@@ -585,6 +596,6 @@ export interface FeedCollection {
 /** What GET /jobs adds on page 1: how many match, what the filters hide, and when the feed was refreshed. */
 export interface FeedSummary {
   total: number;
-  hidden: { sponsorship: number; dealt_with: number };
+  hidden: { sponsorship: number; dealt_with: number; graduation?: number };
   collection: FeedCollection | null;
 }

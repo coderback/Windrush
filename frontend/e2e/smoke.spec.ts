@@ -172,6 +172,43 @@ test("the feed says how many match, what the filters hide and when it was refres
   api.expectAllMocked();
 });
 
+test("roles for students or other graduation years are hidden until asked for, then say why", async ({ page }) => {
+  await signIn(page);
+  const closed = { ...JOBS[0], id: "closed", job_id: "closed", title: "Data Intern", open_to_you: false, students_only: 1,
+                   study_evidence: "You must be a penultimate-year student" };
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs": (request) => {
+      const all = new URL(request.url()).searchParams.get("all_graduation_years") === "true";
+      return { jobs: all ? [closed, ...JOBS] : JOBS, has_more: false, discovering: false, sponsorship: "any",
+               total: all ? 3 : 2, hidden: { sponsorship: 0, dealt_with: 0, graduation: all ? 0 : 1 }, collection: null };
+    },
+  });
+  await page.goto("/jobs");
+  await expect(page.getByText(/1 role is hidden because the ad is only for current\s+students/)).toBeVisible();
+  await expect(page.getByText("Current students only")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Show this role" }).click();
+  await expect(page.getByText("Current students only")).toBeVisible();
+  await expect(page.getByTitle(/You must be a penultimate-year student/)).toBeVisible();
+  await expect(page.getByText(/hidden because the ad is only/)).toHaveCount(0);
+  api.expectAllMocked();
+});
+
+test("a role you may have applied for already says which application", async ({ page }) => {
+  await signIn(page);
+  const maybe = { ...JOBS[0], maybe_applied: { title: "Software Engineer, Early Careers", status: "Applied", date: "2026-12-13" } };
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs": { jobs: [maybe, JOBS[1]], has_more: false, discovering: false, sponsorship: "any", total: 2,
+                       hidden: { sponsorship: 0, dealt_with: 0, graduation: 0 }, collection: null },
+  });
+  await page.goto("/jobs");
+  await expect(page.getByText("You may have applied for this")).toHaveCount(1);
+  await expect(page.getByTitle(/You applied for "Software Engineer, Early Careers" at this employer on 13 Dec/)).toBeVisible();
+  api.expectAllMocked();
+});
+
 test("an expired session sends you back to the login page", async ({ page }) => {
   const expired = { status: 401, json: { detail: "Could not validate credentials" } };
   const api = await mockApi(page, {
@@ -244,6 +281,7 @@ test("a job whose ad can't be read isn't scored, and the reading can be reported
   let reported: { job: { title: string; url: string }; note: string } | null = null;
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/77/letter-reason": { reason: "" },
     "GET /api/jobs/77/sponsorship": { sponsorship: "not_stated", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "no_text", message: "Windrush couldn't read this ad's text, so it can't judge the fit." },
                                       { type: "done" }] },
@@ -439,6 +477,7 @@ test("the job workspace tailors a CV and checks it against the persona", async (
   const checked: unknown[] = [];
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: ["Kubernetes"], reasoning: "Strong backend overlap." }] }] },
@@ -476,6 +515,58 @@ test("the job workspace tailors a CV and checks it against the persona", async (
   const saved = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download PDF" }).first().click();
   expect((await saved).suggestedFilename()).toBe("Sam_Okafor_CV_Acme_Robotics.pdf");
+  api.expectAllMocked();
+});
+
+test("the CV step says why each project is there and swaps one", async ({ page }) => {
+  await signIn(page);
+  const job = { ...JOBS[0], description: "Python and FastAPI services on PostgreSQL." };
+  await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
+  const cv = { name: "Sam Okafor", contact: {}, summary: "Graduate.", skills: [], experience: [], education: [],
+    projects: [{ name: "Ledger: Accounts tool" }, { name: "Pantry: Meal planner" }], certifications: [] };
+  const pick = (name: string, reason: string) => ({ name, reason });
+  const asked: { projects: string[] }[] = [];
+  const letters: { projects: string[] }[] = [];
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
+    "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
+      matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
+    "POST /api/jobs/tailored-cv": (request) => {
+      asked.push(request.postDataJSON());
+      const swapped = asked.length > 1;
+      return { sse: [{ type: "tailored_cv", cv, project_choice: swapped
+        ? { picks: [pick("Ledger: Accounts tool", ""), pick("Chess: Engine", "")], others: [pick("Pantry: Meal planner", "")] }
+        : { picks: [pick("Ledger: Accounts tool", "Queues writes to Postgres, as this role does."),
+                    pick("Pantry: Meal planner", "A tested FastAPI service.")],
+            others: [pick("Chess: Engine", "Speeds up slow Python.")] } }] };
+    },
+    "POST /api/jobs/cover-letter": (request) => {
+      letters.push(request.postDataJSON());
+      return { sse: [{ type: "cover_letter", letter: { candidate_name: "Sam", salutation: "Dear", paragraphs: ["Hi"], signoff: "Bye" }, gaps: [] }] };
+    },
+    "POST /api/documents/preview": { html: "<html><body>CV</body></html>" },
+    "POST /api/documents/check": { keywords: { matched: [], missing_have: [], gaps: [], in_ad: 0, score: null }, facts: [], style: [], ats: null },
+  });
+  await page.goto("/jobs/1");
+  await page.getByRole("button", { name: "Continue to tailored CV" }).click();
+  const why = page.getByRole("button", { name: /^Why these projects/ });
+  await expect(why).toContainText("Ledger, Pantry");
+  await why.click();
+  await expect(page.getByText("Queues writes to Postgres, as this role does.")).toBeVisible();
+  const again = page.getByRole("button", { name: "Write the CV with these" });
+  await expect(again).toBeDisabled();
+  await page.getByLabel("Project 2").selectOption({ label: "Chess" });
+  await expect(page.getByText("edits you've made to it are lost")).toBeVisible();
+  await again.click();
+  await expect(why).toContainText("Ledger, Chess");
+  await why.click();
+  await expect(page.getByText("Speeds up slow Python.")).toBeVisible();       // the reason stays with its project
+  expect(asked.map((a) => a.projects)).toEqual([[], ["Ledger: Accounts tool", "Chess: Engine"]]);
+
+  await page.getByRole("button", { name: /write the cover letter/ }).click();
+  await expect.poll(() => letters.map((l) => l.projects)).toEqual([["Ledger: Accounts tool", "Pantry: Meal planner"]]);
   api.expectAllMocked();
 });
 
@@ -581,6 +672,7 @@ test("an answer given in the live review is put on the form by the agent", async
   const saved: unknown[] = [];
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
@@ -635,6 +727,46 @@ test("an answer given in the live review is put on the form by the agent", async
   }, blank);
   await expect(panel).toContainText("Your answer in this review");
   await expect(panel.getByRole("button", { name: /Fill it in on the form/ })).toHaveCount(0);
+  api.expectAllMocked();
+});
+
+test("your reason for wanting a job is kept and used in its letter, and gaps are shown to you only", async ({ page }) => {
+  await signIn(page);
+  const job = { ...JOBS[0], description: "Python and Kafka services." };
+  await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
+  const cv = { name: "Sam Okafor", contact: {}, summary: "Graduate.", skills: [], experience: [], education: [],
+               projects: [], certifications: [] };
+  const letter = { candidate_name: "Sam Okafor", salutation: "Dear Hiring Manager", subject: "Application for Engineer",
+                   paragraphs: ["I build services."], signoff: "Kind Regards," };
+  const kept: unknown[] = [];
+  const asked: { reason?: string }[] = [];
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "I saw your talk" },
+    "PUT /api/jobs/1/letter-reason": (request) => { kept.push(request.postDataJSON()); return request.postDataJSON(); },
+    "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
+      matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
+    "POST /api/jobs/tailored-cv": { sse: [{ type: "tailored_cv", cv }] },
+    "POST /api/jobs/cover-letter": (request) => {
+      asked.push(request.postDataJSON());
+      return { sse: [{ type: "cover_letter", letter, gaps: ["Kafka"] }] };
+    },
+    "POST /api/documents/preview": { html: "<html><body>Doc</body></html>" },
+    "POST /api/documents/check": { keywords: { matched: [], missing_have: [], gaps: [], in_ad: 0, score: null }, facts: [], style: [], ats: null },
+  });
+  await page.goto("/jobs/1");
+  await page.getByRole("button", { name: "Continue to tailored CV" }).click();
+  const box = page.getByLabel("Why do you want this job?");
+  await expect(box).toHaveValue("I saw your talk");
+  await box.fill("I use your app every week");
+  await page.getByRole("button", { name: /write the cover letter/ }).click();
+
+  await expect(page.getByLabel("Subject line")).toHaveValue("Application for Engineer");
+  await expect(page.getByText(/The ad requires Kafka, which your persona doesn't show/)).toBeVisible();
+  expect(kept).toEqual([{ reason: "I use your app every week" }]);
+  expect(asked[0].reason).toBe("I use your app every week");
+  await expect(box).toHaveValue("I use your app every week");
   api.expectAllMocked();
 });
 
@@ -758,6 +890,7 @@ test("autopilot: practice runs, the queue, answering a held question and turning
     run("4", "awaiting_code", { reasons: ["The job site emailed you a code: “A verification code was sent to "
                                           + "sam@example.com.” Type it in here within 10 minutes and Windrush will "
                                           + "enter it and send the application."] }),
+    run("5", "applied", { practice: true }),
   ];
   let settings = { enabled: false, live: false, min_fit: 75, daily_cap: 3, skip_optional: false, rules: {} };
   const puts: object[] = [];
@@ -826,6 +959,10 @@ test("autopilot: practice runs, the queue, answering a held question and turning
   await expect(page.getByRole("tabpanel")).toContainText("Would have sent");
   await page.getByRole("tab", { name: /Skipped/ }).click();
   await expect(page.getByRole("tabpanel")).toContainText("under your threshold");
+  // One you've since applied to is here, out of the queue and the practice list, with nothing left to do.
+  const applied = page.getByRole("listitem").filter({ hasText: "Graduate Engineer 5" });
+  await expect(applied).toContainText("You applied");
+  await expect(applied.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
 
   // Sending asks first.
   await page.getByRole("button", { name: "Send applications" }).click();
@@ -871,6 +1008,7 @@ test("inbox: setup steps when not configured, then email updates you can confirm
       event("2", "unmatched", { application_id: null, app_title: null, app_company: null, app_status: null,
                                 kind: "rejected", proposed: "Rejected", company: "Globex" }),
       event("3", "applied", { proposed: "Interview" }),
+      event("4", "applied", { proposed: "Applied", status_before: null, kind: "received" }),
     ],
     "POST /api/gmail/events/1/confirm": record("confirm 1"),
     "POST /api/gmail/events/2/confirm": record("confirm 2"),
@@ -909,7 +1047,8 @@ test("inbox: setup steps when not configured, then email updates you can confirm
   await expect(panel.getByText("Added 1 application from 1 emails.")).toBeVisible();
 
   await page.getByRole("tab", { name: /Updated/ }).click();
-  await page.getByRole("tabpanel").getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("Added to your applications as")).toBeVisible();      // the one an email added
+  await page.getByRole("tabpanel").getByRole("button", { name: "Undo" }).first().click();
   await expect.poll(() => posts.at(-1)?.path).toBe("undo 3");
   api.expectAllMocked();
 });
@@ -1148,6 +1287,7 @@ test("a job page never shows the old placeholder score", async ({ page }) => {
   await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: [], reasoning: "Strong backend overlap." }] }] },
@@ -1169,6 +1309,7 @@ test("coming back from a job's posting asks whether you applied, and yes tracks 
   let opened = 0;
   const api = await mockApi(page, {
     ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
     "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
     "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong",
       matched_skills: ["Python"], skill_gaps: ["Go"], reasoning: "Strong backend overlap." }] }] },

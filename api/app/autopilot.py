@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from . import (agent, answers, browser_agent, doc_check, doc_render, form_preview, jobs_db, pdf_generator, semantic,
+from . import (agent, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, semantic,
                standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
@@ -223,6 +223,10 @@ def document_problems(cv: dict, letter: dict, persona: dict, job: dict, research
             messages = list(dict.fromkeys(f["message"] for f in findings))
             out.append(f"{name} says something your profile doesn't back: " + "; ".join(messages[:3])
                        + (f" and {len(messages) - 3} more" if len(messages) > 3 else ""))
+    uncredited = doc_check.check_credit(cv or {}, persona or {})
+    if uncredited:
+        out.append("The tailored CV leaves out something your profile is clear about: "
+                   + "; ".join(f["message"] for f in uncredited) + ".")
     barred = agent.opening_names_barred_project(letter or {}, persona or {})
     if barred:
         out.append(f"The cover letter opens on {', '.join(barred)}, which you keep out of openings.")
@@ -231,7 +235,7 @@ def document_problems(cv: dict, letter: dict, persona: dict, job: dict, research
 
 def letter_text(letter: dict) -> str:
     """The letter as the form's text box takes it (as DocEditor.tsx letterToText does)."""
-    parts = [letter.get("salutation"), *(letter.get("paragraphs") or []), letter.get("signoff"),
+    parts = [letter.get("salutation"), letter.get("subject"), *(letter.get("paragraphs") or []), letter.get("signoff"),
              letter.get("candidate_name")]
     return "\n\n".join(str(p) for p in parts if p)
 
@@ -384,7 +388,8 @@ async def _feed(user_id: str, persona: dict, rows: list[dict], again: set[str]) 
         jobs_db.get_jobs, location=_distinct(prefs.get("preferred_locations")), persona_vector=vector,
         limit=_FEED_DEPTH, exclude=tracked, sponsorship="possible" if needs_sponsorship else "any",
         marks=tracker.get_job_marks(user_id), career_stage=agent.career_stage(persona),
-        needs_sponsorship=needs_sponsorship)
+        needs_sponsorship=needs_sponsorship,
+        graduation=eligibility.graduation(persona))
     key = profile_key(persona)
     old_skips = {r["job_id"] for r in rows if r["outcome"] == "skipped" and r.get("profile_key") != key}
     dealt_with = {r["job_id"] for r in rows} - old_skips | again
@@ -630,20 +635,22 @@ def _earlier_documents(user_id: str, job: dict, persona: dict) -> dict | None:
     return docs
 
 
-async def _write_documents(state: _Run, job: dict, persona: dict) -> dict:
-    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, cv_doc_id,
-    letter_doc_id}."""
+async def _write_documents(state: _Run, job: dict, persona: dict, reason: str = "") -> dict:
+    """A tailored CV and cover letter for the job, rendered: {cv, template_id, letter, research, gaps, project_choice,
+    cv_doc_id, letter_doc_id}. `reason` is why the user wants the job, in their own words."""
     state.step = "Writing the tailored CV"
     cv_result = await agent.execute_tool("generate_tailored_cv", {"job": job, "persona": persona})
     cv, template_id = cv_result.get("cv"), cv_result.get("template_id")
     if not cv:
         raise _Stop("Couldn't write the tailored CV.")
     state.step = "Writing the cover letter"
-    letter_result = await agent.execute_tool("generate_cover_letter", {"job": job, "persona": persona})
+    letter_result = await agent.execute_tool("generate_cover_letter", {
+        "job": job, "persona": persona, "reason": reason, "projects": [p.get("name") for p in cv.get("projects") or []]})
     letter = letter_result.get("letter") or {}
     if not letter.get("paragraphs"):
         raise _Stop("Couldn't write the cover letter.")
     return {"cv": cv, "template_id": template_id, "letter": letter, "research": letter_result.get("research") or "",
+            "gaps": letter_result.get("gaps") or [], "project_choice": cv_result.get("project_choice"),
             "cv_doc_id": await doc_render.render_pdf("cv", cv, template_id),
             "letter_doc_id": await doc_render.render_pdf("cover_letter", letter, template_id)}
 
@@ -685,7 +692,8 @@ def handover_pack(user_id: str, run: dict, persona: dict) -> tuple[str, bytes]:
 def _keep_documents(run_id: str, user_id: str, docs: dict) -> None:
     tracker.update_autopilot_run(run_id, user_id=user_id, cv_doc_id=docs["cv_doc_id"],
                                  letter_doc_id=docs["letter_doc_id"],
-                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research")})
+                                 documents={k: docs.get(k) for k in ("cv", "template_id", "letter", "research", "gaps",
+                                                                     "project_choice")})
 
 
 def _park(user_id: str, job: dict, verdict: dict, live: bool, persona: dict, questions: list[dict],
@@ -755,7 +763,8 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
             state.step = "Using the CV and cover letter from the last run"
             docs = earlier
         else:
-            docs = await asyncio.wait_for(_write_documents(state, job, persona), _DOCUMENTS_S)
+            reason = tracker.letter_reason(user_id, str(job.get("id", "")))
+            docs = await asyncio.wait_for(_write_documents(state, job, persona, reason), _DOCUMENTS_S)
             _keep_documents(run_id, user_id, docs)
         cv, letter = docs["cv"], docs["letter"]
         cv_doc_id, letter_doc_id = docs["cv_doc_id"], docs["letter_doc_id"]
@@ -1117,10 +1126,25 @@ def nudge(user_id: str) -> None:
 
 # ── What's holding applications up ────────────────────────────────────────────────────────────
 
+_APPLIED = tracker.VALID_STATUSES - {*tracker._BEFORE_APPLYING, "Discarded"}
+
+
+def _applied_to(user_id: str, runs: list[dict]) -> set[str]:
+    """The ids of the waiting runs (held, or practice runs that would have gone) whose job the user has applied to since.
+    Worked out each time rather than kept, so it follows their applications: one moved back to Saved waits again."""
+    index = tracker.application_index(user_id, _APPLIED)
+    return {r["id"] for r in runs if r["outcome"] in ("needs_you", "ready")
+            and index.find({"title": r["job_title"], "company": r["company"], "url": r["job_url"]}, certain_only=True)}
+
+
 async def shown_runs(user_id: str) -> list[dict]:
-    """The user's runs as the page shows them: questions with their context, and lists in full on forms still held."""
+    """The user's runs as the page shows them: questions with their context, and lists in full on forms still held. One
+    whose job they've applied to is "applied", an outcome only shown, never kept."""
     runs = tracker.list_autopilot_runs(user_id)
+    applied = _applied_to(user_id, runs)
     for run in runs:
+        if run["id"] in applied:
+            run["outcome"], run["reasons"] = "applied", []
         if run["outcome"] == "needs_you":
             run["questions"] = await _whole_lists(run["questions"], run["job_url"])
         run["questions"] = answers.presentable(run["questions"])
@@ -1204,8 +1228,10 @@ def blockers(user_id: str) -> list[dict]:
     cfg, bank = settings(user_id), tracker.list_answers(user_id)
     skip_optional = cfg["skip_optional"]
     found: dict[tuple, dict] = {}
-    for row in tracker.list_autopilot_runs(user_id, limit=100_000):
-        if row["outcome"] != "needs_you":
+    rows = tracker.list_autopilot_runs(user_id, limit=100_000)
+    applied = _applied_to(user_id, rows)
+    for row in rows:
+        if row["outcome"] != "needs_you" or row["id"] in applied:
             continue
         row["questions"] = answers.presentable(row["questions"])
         blank, drafted, other = open_questions(row["questions"], skip_optional)

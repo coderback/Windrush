@@ -39,6 +39,8 @@ export interface LetterDoc {
   date?: string;
   contact?: { email?: string; phone?: string; location?: string };
   salutation: string;
+  /** The line under the greeting, naming the job. Letters written before it existed have none. */
+  subject?: string;
   paragraphs: string[];
   signoff: string;
   archetype?: string;
@@ -46,7 +48,7 @@ export interface LetterDoc {
 
 /* Flatten a LetterDoc to plain text (used when the browser agent pastes it). */
 export function letterToText(l: LetterDoc): string {
-  return [l.salutation, ...(l.paragraphs || []), l.signoff, l.candidate_name]
+  return [l.salutation, l.subject, ...(l.paragraphs || []), l.signoff, l.candidate_name]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -336,6 +338,7 @@ function LetterForm({ letter, onChange }: { letter: LetterDoc; onChange: (l: Let
       <SectionCard title="Letter" meta={plural(letter.paragraphs.length, "paragraph")}
         open={s.isOpen("body")} onToggle={() => s.toggle("body")}>
         <Field label="Greeting" value={letter.salutation} onChange={(v) => set({ salutation: v })} />
+        <Field label="Subject line" value={letter.subject ?? ""} onChange={(v) => set({ subject: v })} />
         {letter.paragraphs.map((p, i) => (
           <div key={i} className="flex flex-col gap-1">
             <span className="flex justify-between items-baseline">

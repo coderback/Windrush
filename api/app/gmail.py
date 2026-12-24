@@ -26,8 +26,9 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parseaddr
 from urllib.parse import urlencode
 
-from . import agent, http_client, tracker
+from . import agent, http_client, search_plan, tracker
 from .company_names import normalise_company_name
+from .same_job import employer_key
 
 logger = logging.getLogger("windrush.gmail")
 
@@ -518,6 +519,30 @@ async def _message_ids(token: str, query: str, limit: int = _MAX_LISTED) -> list
     return ids
 
 
+def _confirms(email: dict, reading: dict) -> dict | None:
+    """{company, role} when an email plainly confirms an application to a named role at a named employer; else None,
+    and what it's about is the user's to say."""
+    if reading["kind"] != "received" or reading["confidence"] != "high":
+        return None
+    company, role = " ".join(reading["company"].split()), " ".join(reading["role"].split())
+    if _NO_NAME.match(company) or _NO_NAME.match(role) or _key(company) in _JOB_BOARDS:
+        return None
+    # The employer as the email names it: "Harnham" for "Harnham - Data & Analytics Recruitment".
+    if not (names_company(email, company) or names_company(email, employer_key(company))):
+        return None
+    return {"company": company, "role": role}
+
+
+def _add_confirmed(user_id: str, email: dict, named: dict) -> str | None:
+    """Track the application a confirmation is for, so its job leaves the feed. None if it couldn't be."""
+    job = {"job_id": f"email:{email['gmail_id']}", "title": named["role"], "company": named["company"]}
+    app_id = tracker.add_application(user_id, job, {}, "", {}, status="Applied", source="email", at=email["received_at"])
+    if app_id:
+        tracker.update_status(app_id, "Applied", f"Added from your inbox: {email['subject']}"[:300], user_id=user_id,
+                              source="email", at=email["received_at"])
+    return app_id
+
+
 def _apply(user_id: str, email: dict, reading: dict) -> str:
     """Record what an email means, and change the application's status when that is safe. Returns the decision."""
     event = {**{k: email[k] for k in ("gmail_id", "thread_id", "received_at", "sender", "subject")},
@@ -530,6 +555,18 @@ def _apply(user_id: str, email: dict, reading: dict) -> str:
                                           "sender": "", "subject": "", "kind": "unrelated", "decision": "ignored"})
         return "ignored"
     app = reading["application"]
+    named = _confirms(email, reading) if app is None else None
+    if named:
+        event.update(named)
+        tracked = tracker.same_application(user_id, {"title": named["role"], "company": named["company"]})
+        if tracked:     # one they've saved, say: moved on like any other below
+            app = tracked.application
+        elif search_plan.in_their_field(user_id, named["role"]):    # not a weekend job they don't track here
+            app_id = _add_confirmed(user_id, email, named)
+            if app_id:
+                tracker.add_email_event(user_id, {**event, "application_id": app_id, "proposed": "Applied",
+                                                  "decision": "applied"})
+                return "applied"
     if app is None:
         tracker.add_email_event(user_id, {**event, "decision": "unmatched", "proposed": KIND_STATUS.get(reading["kind"])})
         return "unmatched"
@@ -983,10 +1020,16 @@ def dismiss(user_id: str, event_id: str) -> None:
 
 
 def undo(user_id: str, event_id: str) -> dict:
-    """Put the application back to where it was before this email changed it."""
+    """Put the application back to where it was before this email changed it. One the email added is taken out again,
+    and the email waits for the user to say what it's about."""
     event = tracker.get_email_event(user_id, event_id)
     if not event:
         raise LookupError("No such email")
+    if event["decision"] == "applied" and event["application_id"] and not event["status_before"]:
+        if not tracker.remove_email_application(user_id, event["application_id"], event["gmail_id"]):
+            raise GmailError("That application has changed since it was added: change it on the board instead.")
+        tracker.update_email_event(user_id, event_id, decision="unmatched", application_id=None)
+        return tracker.get_email_event(user_id, event_id)
     if event["decision"] not in ("applied", "confirmed") or not event["application_id"] or not event["status_before"]:
         raise GmailError("There's nothing to undo for that email.")
     app = tracker.get_application(user_id, event["application_id"])

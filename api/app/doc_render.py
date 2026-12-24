@@ -44,7 +44,8 @@ _env.filters["unbroken"] = lambda text: str(text).replace("++", "+⁠+")
 
 # ── Length limits ────────────────────────────────────────────────────────────────
 # These bound what any doc can put on the page; fitting a CV to its page target is _fitted_cv_html's job.
-_MAX_SUMMARY_CHARS = 420
+SUMMARY_CHARS = 400            # what the writer is asked for: 2 sentences
+_MAX_SUMMARY_CHARS = 700       # far past that, so a whole summary is printed; only a runaway one is cut
 _MAX_ROLES = 4
 _MAX_BULLETS = 4
 MAX_SKILL_GROUPS = 5           # rows, as in the candidate's CV design; extra groups fold into "Other"
@@ -226,6 +227,11 @@ def _first_sentence(text: str) -> str:
 
 # ── template-data builders (apply trimming/defaults) ────────────────────────────
 
+def printed_roles(cv: dict) -> list[dict]:
+    """The roles a CV has room for, most recent first."""
+    return sorted(cv.get("experience") or [], key=_render_recency, reverse=True)[:_MAX_ROLES]
+
+
 def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
     """Render-ready CV data. `fit` is a step from _FIT_STEPS: the layout classes and trims to apply."""
     cv = cv or {}
@@ -233,7 +239,7 @@ def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
     max_bullets = 3 if "three_bullets" in fit else _MAX_BULLETS
 
     experience = []
-    for role in sorted(cv.get("experience") or [], key=_render_recency, reverse=True)[:_MAX_ROLES]:
+    for role in printed_roles(cv):
         bullets = [b.strip() for b in (role.get("bullets") or []) if b and b.strip()][:max_bullets]
         experience.append({
             "title": (role.get("title") or "").strip(),
@@ -319,6 +325,16 @@ def _letter_contact_lines(contact: dict) -> list[dict]:
     return lines
 
 
+def letter_subject(title: str, location: str = "") -> str:
+    """The letter's subject line: the job's title without the town or work setting a board adds to its end
+    ("Graduate Researcher  - London" -> "Application for Graduate Researcher")."""
+    title = " ".join((title or "").split())
+    town = _letter_town(location)
+    ends = "|".join([*([re.escape(town)] if town else []), "london", "uk", "united kingdom", "remote", "hybrid"])
+    title = re.sub(rf"(?:\s*(?:[-–—|,]\s*|\()(?:{ends})\)?)+$", "", title, flags=re.I).strip(" -–—|,")
+    return f"Application for {title}" if title else ""
+
+
 def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
     """Render-ready letter data. `fit` is a step from _LETTER_FIT_STEPS: layout classes only."""
     letter = letter or {}
@@ -345,6 +361,7 @@ def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
         "recipient_lines": _letter_recipient_lines(company, company_location),
         # A heading in the letter, so no trailing comma ("Dear Hiring Manager").
         "salutation": (letter.get("salutation") or "Dear Hiring Manager").strip().rstrip(","),
+        "subject": (letter.get("subject") or "").strip(),
         "paragraphs": paragraphs,
         "signoff": (letter.get("signoff") or "Kind Regards,").strip(),
     }
@@ -358,6 +375,11 @@ _NOT_THE_TOWN_YET = re.compile(
 _NOT_THE_TOWN_ANY_MORE = re.compile(rf"\s+(?:campus|metropol[a-z]+ area|remote(?: work)?|{_COUNTRY})$", re.I)
 _NOT_A_TOWN = re.compile(rf"^(?:{_COUNTRY}\b|(?:hybrid|remote|on-?site|office|home|multiple locations|various|see listing|telecommute)$)", re.I)
 
+# A job open across a region has no one town, so none of the places listed after it is where the letter goes either
+# ("Remote; Europe; Switzerland; Poland").
+_REGION = re.compile(r"^(?:(?:all )?europe(?:an union)?|eu|emea|apac|amer(?:icas)?|global(?:ly)?|world ?-?wide|anywhere\b.*|"
+                     r"flexible(?: location)?)$", re.I)
+
 
 def _letter_town(location: str) -> str:
     """The first town in a job's location, whichever way the employer's system writes it: no country, work setting or
@@ -368,6 +390,8 @@ def _letter_town(location: str) -> str:
         # What follows it: a street number ("-1 Chapel Qtr", " 10 Mays Meadow"), a site ("London - Shell Centre").
         part = re.split(r"[\s-]+\d|^\d|\s+[-–—]\s+", part.strip())[0]
         part = _NOT_THE_TOWN_ANY_MORE.sub("", part).strip(" -–—")
+        if _REGION.match(part):
+            return ""
         if part and not _NOT_A_TOWN.match(part):
             return part.title() if part.isupper() and len(part) > 3 else part
     return ""
@@ -453,7 +477,7 @@ def _fallback_pdf(doc_type: str, doc: dict) -> str:
         # fpdf2 prints the name as the heading; who it's to opens the text, as in the letter's left column.
         head = ([data["headline"]] if data["headline"] else []) + [c["text"] for c in data["contact_lines"]]
         body = ["\n".join(data["recipient_lines"])] if data["recipient_lines"] else []
-        body += [data["salutation"], *data["paragraphs"], data["signoff"], data["candidate_name"] + "."]
+        body += [data["salutation"], *([data["subject"]] if data["subject"] else []), *data["paragraphs"], data["signoff"], data["candidate_name"] + "."]
         text = "\n".join(head) + "\n\n" + "\n\n".join(body)
         return pdf_generator.generate_pdf("cover_letter", text, {"name": data["candidate_name"]})
     data = build_cv_template_data(doc)

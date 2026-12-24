@@ -440,6 +440,8 @@ def pick_option(value: str, options: list[str]) -> str | None:
     v = _norm(value)
     if not v:
         return None
+    # Greenhouse's city search can list one place twice, word for word: that's one option, not two to choose between.
+    options = list(dict.fromkeys(options))
     normed = [(_norm(o), o) for o in options]
     exact = [o for n, o in normed if n == v]
     if exact:

@@ -895,6 +895,11 @@ def test_pick_option_takes_the_option_that_covers_the_value_and_refuses_lookalik
     cities = ["Little Bristol, England, United Kingdom", "Bristol, England, United Kingdom"]
     assert answers.pick_option("Bristol, United Kingdom", cities) == "Bristol, England, United Kingdom"
     assert answers.pick_option("Bristol", cities + ["Bristol, Connecticut, United States"]) is None
+    # As Greenhouse's city search lists Croydon: the same line twice is one option.
+    towns = ["Croydon, England, United Kingdom", "South Croydon, England, United Kingdom",
+             "Croydon, Pennsylvania, United States", "Croydon, England, United Kingdom"]
+    assert answers.pick_option("Croydon, United Kingdom", towns) == "Croydon, England, United Kingdom"
+    assert answers.pick_option("Croydon", towns) is None      # still two places
     assert answers.pick_option("White", ["White - British", "White - Irish"]) is None
     assert answers.pick_option("Online job search", ["Indeed", "LinkedIn", "Other"]) is None
 
