@@ -406,7 +406,10 @@ _STOCK_RE = re.compile(
     r"\b(?:two|both)(?: of these)? projects (?:demonstrate|show|reflect|taught)\w*|"
     r"\bsame (?:habit|discipline|instinct|approach|rigou?r|care|mindset)\b|"
     r"\b(?:habit|discipline|instinct|approach|rigou?r|care|mindset|checks)\s+I(?:['’]d| would| want to)\s+bring\b|"
-    r"\b(?:do|doing) (?:that|the) same (?:kind of )?work\b|\bmade me want to\b|\bthe closest (?:thing|work|project)\b|\bwelcome (?:a|the) (?:conversation|opportunity)\b|\bdraws me to\b|\bdrawn to\b", re.I)
+    r"\b(?:do|doing) (?:that|the) same (?:kind of )?work\b|\bmade me want to\b|\bthe closest (?:thing|work|project)\b|\bwelcome (?:a|the) (?:conversation|opportunity)\b|\bdraws me to\b|\bdrawn to\b|"
+    # Endings that put a question to the team, or offer a talk, out of nowhere.
+    r"\bI(?:['’]d| would) (?:like|love|be (?:interested|curious|keen)) to (?:ask|hear|talk (?:about|through))\b|"
+    r"\b(?:happy|glad) to talk\b", re.I)
 
 
 # A lack said out loud. Careers services advise against it, and a letter gives no chance to follow it up.
