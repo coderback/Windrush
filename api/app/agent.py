@@ -836,8 +836,9 @@ _LETTER_RUBRIC = (
     "proofs, of two different kinds of thing the ad asks for, no detail told twice. 3. GAPS: the letter doesn't bring "
     "up what the candidate lacks. The one exception is a skill the ad calls essential, and then only as one positive "
     "sentence beside the closest thing they have used; never in the first or last paragraph. 4. CLOSE: one or "
-    "two sentences on what they'd like to do or learn in this job, then the thanks; no perks or salary. A fault: a "
-    "question for the team, or an offer to talk something through. 5. VOICE: first person, everyday "
+    "two short sentences on what they'd like to do or learn in this job, then the thanks; no perks or salary. A fault: a "
+    "question for the team, an offer to talk something through, more than 30 words before the thanks, or a list of "
+    "several parts of the job. 5. VOICE: first person, everyday "
     "words, mostly short sentences that lead on from each other. A fault: a sentence that explains what the story "
     "shows about the candidate ('both show the same discipline', 'that is the approach I'd bring'), a list of "
     "settings or tools, a feeling or motive the candidate data doesn't state, more than about four figures in the "
@@ -858,12 +859,16 @@ _LETTER_OPENINGS = {
 
 
 # What its last paragraph says before the thanks. A question for the team, or an offer to talk something through, read
-# as if it came from nowhere: the candidate said so of their own letter.
+# as if it came from nowhere: the candidate said so of their own letter. Without a length of its own it runs to one
+# long sentence that lists several parts of the job.
 _LETTER_CLOSE = (
-    "one or two plain sentences on what they'd like to do or learn in this job, naming one part of the work the ad "
-    "describes that the letter hasn't named yet, and following on from what the letter has told. It is a statement: "
-    "never a question for the team, never wanting to hear or ask how they do something, never an offer to talk "
-    "something through. No claim about the candidate's past, plans or feelings that the candidate data doesn't state"
+    "one or two short, plain sentences, about 25 words and never over 30, on what they'd like to do or learn in this "
+    "job. Name ONE part of the work the ad describes that the letter hasn't named yet, following on from what the "
+    "letter has told. Say something a person would really want from this job, simply: not a list, no 'including', no "
+    "jargon, no praise, no promise about results. It is a statement: never a question for the team, never wanting to "
+    "hear, ask or learn how the team does something, never an offer to talk something through. Don't assume anything "
+    "about the team or its product that the ad doesn't say. No claim about the candidate's past, plans or feelings "
+    "that the candidate data doesn't state"
 )
 
 
@@ -1433,9 +1438,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "GAPS: say nothing in the letter about what the candidate hasn't done or used, never 'I haven't'. The one "
             "exception: a skill the ad calls essential, where the candidate data shows something close. Then ONE "
             "positive sentence in paragraph 2 or 3 says what they've used and that they'd learn the other on the job. "
-            f"(4) CLOSE, about 50 words: {_LETTER_CLOSE}; no "
-            f"other thanks, then this sentence, word for word: '{_CLOSING_LINE}' No perks, benefits, salary or working "
-            "hours. "
+            f"(4) CLOSE: {_LETTER_CLOSE}. No other thanks, then this sentence, word for word, which those 30 words don't "
+            f"count: '{_CLOSING_LINE}' No perks, benefits, salary or working hours. "
             "FACTS: figures ONLY from the candidate data, the ad or the company research; never invent, estimate or "
             "round one, and never claim more than the data says. No clichés or buzzwords. Do NOT use any of "
             "these words: delve, testament, tapestry, landscape, foster, underscore, beacon, synergy, pivotal, "
