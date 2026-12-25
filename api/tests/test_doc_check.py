@@ -366,6 +366,8 @@ def test_a_letter_ends_on_the_job_not_on_a_question_for_the_team(ending, stock):
 def test_the_letter_is_told_how_to_end(replies):
     asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
     assert agent._LETTER_CLOSE in replies.prompts[0] and "I'd like to ask" not in replies.prompts[0]
+    # The length the candidate approved, and the review holds a draft to it.
+    assert "never over 30" in agent._LETTER_CLOSE and "more than 30 words before the thanks" in agent._LETTER_RUBRIC
 
 
 def test_a_letter_opening_on_a_barred_project_is_revised(replies):
