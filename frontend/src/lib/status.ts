@@ -42,18 +42,18 @@ export const STATUS_CHOICES = ["Saved", "Pending Review", "Applied", "Responded"
 export const SENT = new Set(["Applied", "Responded", "Interview", "Offer", "Rejected"]);
 export const REPLIED = new Set(["Responded", "Interview", "Offer"]);
 
-/* Follow-ups, the same everywhere: a week in Applied with no reply means a nudge is due; after two
-   weeks the application has gone quiet, and nudging it is no longer a to-do. */
-export const FOLLOW_UP_DAYS = 7;
+/* An application with no answer: no reply yet, then gone quiet after two weeks. Neither is something to do. Chasing a
+   submitted application has no evidence behind it and there's rarely anyone to ask; a late result from an interview or
+   a test is different (see ResultsCard). */
 export const QUIET_DAYS = 14;
 
 /** Days the application has sat in Applied, or null when it isn't in Applied. */
 export const appliedDays = (a: { status: string; date_applied?: string | null }) =>
   (a.status === "Applied" ? daysSince(a.date_applied) : null);
 
-export const followUpDue = (a: { status: string; date_applied?: string | null }) => {
+export const noReplyYet = (a: { status: string; date_applied?: string | null }) => {
   const d = appliedDays(a);
-  return d != null && d >= FOLLOW_UP_DAYS && d < QUIET_DAYS;
+  return d != null && d < QUIET_DAYS;
 };
 
 export const goneQuiet = (a: { status: string; date_applied?: string | null }) => {

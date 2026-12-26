@@ -538,6 +538,8 @@ function RunRow({ run, running }: { run: AutopilotRun; running: boolean }) {
           ))}
         </ul>
       )}
+      {/* Held for this, it's already among the reasons above */}
+      {run.too_soon && !run.reasons.includes(run.too_soon) && <Callout tone="warn" title={`Too soon to apply to ${run.company} again`}>{run.too_soon}</Callout>}
       {run.employer && <SameEmployer company={run.company} {...run.employer} />}
       {run.outcome === "awaiting_code" && <CodeForm runId={run.id} />}
       {run.outcome === "your_turn" && <TurnButtons runId={run.id} />}

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from . import (agent, ai_rules, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, same_job, semantic,
+from . import (agent, ai_rules, answers, browser_agent, doc_check, doc_render, eligibility, form_preview, jobs_db, pdf_generator, reapply, same_job, semantic,
                shared_browser, standing, tracker, verify)
 
 logger = logging.getLogger("windrush.autopilot")
@@ -819,6 +819,9 @@ async def _apply(state: _Run, user_id: str, candidate: _Candidate, cfg: dict, pe
                     held.append(f"You've applied to this job already: it's {maybe.application['status']} in your "
                                 f"applications.")
                     kinds.append("form")
+                elif not candidate.chosen and (again := reapply.at(user_id, job.get("company", ""))) and again["early"]:
+                    held.append(reapply.warning(again))
+                    kinds.append("employer")
                 elif not candidate.chosen and (there := _employers(
                         user_id, tracker.list_autopilot_runs(user_id, limit=100_000)).get(str(job.get("id", "")))):
                     # An employer may take only so many from one person, and turn the rest away unread.
@@ -1195,9 +1198,12 @@ async def shown_runs(user_id: str) -> list[dict]:
         if run["id"] in applied:
             run["outcome"], run["reasons"] = "applied", []
     there = _employers(user_id, [r for r in tracker.list_autopilot_runs(user_id, limit=100_000) if r["id"] not in applied])
+    can_reapply = reapply.lookup(user_id)
     for run in runs:
         if run["outcome"] in ("ready", "needs_you") and run["job_id"] in there:
             run["employer"] = there[run["job_id"]]
+        if run["outcome"] in ("ready", "needs_you") and (again := can_reapply(run["company"])) and again["early"]:
+            run["too_soon"] = reapply.warning(again)
         if run["outcome"] == "needs_you":
             run["questions"] = await _whole_lists(run["questions"], run["job_url"])
         run["questions"] = answers.presentable(run["questions"])

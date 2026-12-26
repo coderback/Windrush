@@ -36,7 +36,8 @@ const NO_SUGGESTIONS = { suggestions: [], reading: "", sources: { github: { addr
 const SHELL = { "GET /api/persona": PERSONA, "GET /api/applications": [], "GET /api/autopilot/runs": [],
                 "GET /api/gmail/events": [], "GET /api/profile/suggestions": NO_SUGGESTIONS,
                 "GET /api/applications/duplicates": { groups: [] }, "POST /api/applications/match": { match: null },
-                "GET /api/browser/status": { mode: "hidden", connected: true, browser: "", detail: "" } };
+                "GET /api/browser/status": { mode: "hidden", connected: true, browser: "", detail: "" },
+                "GET /api/results": { overdue: [], waiting: [], record: { sent: 0, answered: 0 } }, "GET /api/reapply": { found: null } };
 
 test("a signed-out visitor is sent to the login page", async ({ page }) => {
   const api = await mockApi(page, {});
@@ -1476,6 +1477,131 @@ test("Home lists assessments by deadline, and marking one done can be undone", a
   await card.getByRole("button", { name: "Undo" }).click();
   await expect(card.getByRole("listitem")).toHaveCount(2);
   expect(marks.at(-1)).toEqual({ key: "app:1", state: "open" });
+  api.expectAllMocked();
+});
+
+const HOME = {
+  ...SHELL,
+  "GET /api/careers/exposure": { roles: [], evidence: null },
+  "GET /api/jobs": { jobs: [], has_more: false, discovering: false, sponsorship: "any" },
+  "GET /api/assessments": { open: [], record: { done: 0, moved_on: 0, not_passed: 0, waiting: 0, missed: 0 } },
+};
+
+test("Home brings up an overdue result once, with a message to copy and who to send it to", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await signIn(page);
+  const late = { key: "a1", stage: "interview", company: "Acme Robotics", role: "Graduate Engineer", since: "2026-11-09", happened_on: null,
+    expected_on: null, remind_on: "2026-11-23", days_over: 3, contact: { name: "Dana Reed", email: "dana@example.com", gmail_id: "abc" },
+    job_url: "", message: "Hello Dana,\n\nIs there any update?" };
+  const early = { ...late, key: "a2", stage: "test", company: "Beta Systems", remind_on: "2030-01-08", days_over: -5, contact: null };
+  const record = { sent: 0, answered: 0 };
+  const posts: unknown[] = [];
+  let current: object = { overdue: [late], waiting: [early], record };
+  const api = await mockApi(page, {
+    ...HOME,
+    "GET /api/results": () => current,
+    "POST /api/results/dates": (request) => {
+      posts.push(request.postDataJSON());
+      current = { overdue: [{ ...late, happened_on: "2026-11-16", expected_on: "2026-11-20" }], waiting: [early], record };
+      return current;
+    },
+    "POST /api/results/mark": (request) => {
+      const body = request.postDataJSON();
+      posts.push(body);
+      current = body.state === "open" ? { overdue: [late], waiting: [early], record } : { overdue: [], waiting: [early], record: { sent: 1, answered: 0 } };
+      return current;
+    },
+  });
+  await page.goto("/dashboard");
+
+  const card = page.getByRole("region", { name: "Result overdue" });
+  await expect(card.getByText("No answer since your interview")).toBeVisible();
+  await expect(card.getByText("Reply to Dana Reed, dana@example.com.")).toBeVisible();
+  await expect(card.getByRole("link", { name: "Open their email" })).toHaveAttribute("href", /#all\/abc$/);
+  await expect(card.getByText(/test done, reminder on 8 Jan 2030/)).toBeVisible();
+  await card.getByRole("button", { name: "Copy message" }).click();
+  await expect(card.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r/g, "")).toBe(late.message);
+
+  await card.getByText("When did they say you'd hear?").first().click();
+  await card.getByLabel("Date of the interview").fill("2026-11-16");
+  await card.getByLabel("They said you'd hear by").first().fill("2026-11-20");
+  await card.getByRole("button", { name: "Save dates" }).first().click();
+  await expect(card.getByText(/They said you'd hear by 20 Nov/)).toBeVisible();
+  expect(posts.at(-1)).toEqual({ key: "a1", stage: "interview", happened_on: "2026-11-16", expected_on: "2026-11-20" });
+
+  await card.getByRole("button", { name: "I sent a message about the Acme Robotics interview" }).click();
+  const after = page.getByRole("region", { name: "Waiting for a result" });
+  await expect(after.getByText(/Acme Robotics marked as sent/)).toBeVisible();
+  await expect(after.getByText("1 asked about · 0 answered")).toBeVisible();
+  await after.getByRole("button", { name: "Undo" }).click();
+  await expect(card.getByText("No answer since your interview")).toBeVisible();
+  expect(posts.at(-1)).toEqual({ key: "a1", stage: "interview", state: "open" });
+  api.expectAllMocked();
+});
+
+test("an application with no answer yet is only labelled, never a follow-up to do", async ({ page }) => {
+  await signIn(page);
+  const ago = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
+  const api = await mockApi(page, { ...HOME, "GET /api/applications": [
+    app("1", "Applied", { date_applied: ago(2) }), app("2", "Applied", { date_applied: ago(9) }), app("3", "Applied", { date_applied: ago(20) })] });
+  await page.goto("/dashboard");
+  await expect(page.getByRole("heading", { name: "Application pipeline" })).toBeVisible();
+  await expect(page.getByText(/follow.?up/i)).toHaveCount(0);
+  await page.goto("/applications");
+  await page.getByRole("button", { name: /^No reply yet/ }).click();
+  await expect(page.getByText("Company 1").first()).toBeVisible();
+  await expect(page.getByText("Company 2").first()).toBeVisible();
+  await expect(page.getByText("Company 3")).toHaveCount(0);
+  await expect(page.getByText(/follow.?up/i)).toHaveCount(0);
+  api.expectAllMocked();
+});
+
+const REAPPLY = { company: "Acme Robotics", rejected_on: "2026-09-22", date: "2030-05-22", from: "employer", url: "https://example.com/rule", early: true,
+  rule: { date: "2030-05-22", says: "Acme asks for 8 months between applications.", url: "https://example.com/rule", checked: "2026-12-25" } };
+
+test("a rejected application says when you can reapply, and the date can be yours", async ({ page }) => {
+  await signIn(page);
+  const saved: unknown[] = [];
+  let found: object = REAPPLY;
+  const api = await mockApi(page, { ...HOME,
+    "GET /api/applications": [app("1", "Rejected", { company: "Acme Robotics", date_applied: new Date().toISOString() })],
+    "GET /api/reapply": () => ({ found }),
+    "POST /api/reapply": (request) => {
+      saved.push(request.postDataJSON());
+      found = { ...REAPPLY, date: "2031-01-31", from: "you", url: "" };
+      return { found };
+    },
+  });
+  await page.goto("/applications");
+  await page.getByRole("button", { name: "Show closed (1)" }).click();
+  await page.getByRole("button", { name: /Role 1/ }).first().click();
+  const box = page.getByRole("region", { name: "When you can reapply" });
+  await expect(box.getByText("You can reapply from 22 May 2030")).toBeVisible();
+  await expect(box.getByRole("link", { name: /Acme Robotics's rule/ })).toHaveAttribute("href", "https://example.com/rule");
+  await box.getByText("Change the date").click();
+  await box.getByLabel("You can reapply from").fill("2031-01-31");
+  await box.getByLabel(/Link to the employer's own page/).fill("");
+  await box.getByRole("button", { name: "Save date" }).click();
+  await expect(box.getByText("You can reapply from 31 Jan 2031").first()).toBeVisible();
+  expect(saved).toEqual([{ company: "Acme Robotics", date: "2031-01-31", url: "" }]);
+  api.expectAllMocked();
+});
+
+test("a job at an employer that turned you down too recently says so", async ({ page }) => {
+  await signIn(page);
+  await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), { ...JOBS[0], description: "Python services." });
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/1/letter-reason": { reason: "" },
+    "GET /api/jobs/1/sponsorship": { sponsorship: "offered", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": { sse: [{ type: "job_fit", ranked_jobs: [{ fit_score: 84, level_match: "strong", matched_skills: ["Python"], skill_gaps: [], reasoning: "Fits." }] }] },
+    "GET /api/reapply": { found: REAPPLY },
+  });
+  await page.goto("/jobs/1");
+  await expect(page.getByText("Too soon to apply to Acme Robotics again")).toBeVisible();
+  await expect(page.getByText(/You can reapply from 22 May 2030/)).toBeVisible();
+  expect(api.params("/api/reapply")[0].get("company")).toBe("Acme Robotics");
   api.expectAllMocked();
 });
 
