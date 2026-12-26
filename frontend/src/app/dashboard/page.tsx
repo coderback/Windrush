@@ -5,18 +5,19 @@ import { useMemo } from "react";
 import Icon from "@/components/ui/Icon";
 import TopBar, { AnalyseLinkButton, Page } from "@/components/ui/TopBar";
 import {
-  buttonClass, Callout, Card, Chip, CompanyMark, cx, DateTile, FitRing, RiskBar, SectionTitle, Skeleton, TextLink,
+  buttonClass, Callout, Card, Chip, CompanyMark, cx, FitRing, RiskBar, SectionTitle, Skeleton, TextLink,
 } from "@/components/ui/kit";
 import { useResource } from "@/lib/store";
-import { daysSince, greeting, longAgo, pct, shortAgo } from "@/lib/format";
+import { greeting, longAgo, pct, shortAgo } from "@/lib/format";
 import { firstName } from "@/lib/persona";
-import { FOLLOW_UP_DAYS, followUpDue, REPLIED, SENT, statusMeta, stageOf } from "@/lib/status";
+import { REPLIED, SENT, statusMeta, stageOf } from "@/lib/status";
 import { maybeAppliedBadge } from "@/components/feed/JobRow";
 import { sponsorshipBadges } from "@/lib/sponsorship";
 import { levelLabel } from "@/lib/format";
 import { jobHref, rememberFeed } from "@/lib/jobs";
 import type { Application, CareerExposure, Job, Persona } from "@/lib/types";
 import AssessmentsCard from "@/components/home/AssessmentsCard";
+import ResultsCard from "@/components/home/ResultsCard";
 
 interface JobsPage { jobs: Job[]; sponsorship?: string }
 
@@ -108,29 +109,20 @@ export default function DashboardPage() {
       { key: "Offer", count: list.filter((a) => a.status === "Offer").length },
     ];
     const closed = list.filter((a) => a.status === "Rejected" || a.status === "Discarded").length;
-    // Same rule as the Applications page: one to two weeks in Applied with no reply. Older ones have
-    // gone quiet and aren't a to-do for this week.
-    const followUps = list
-      .filter(followUpDue)
-      .map((a) => ({ app: a, due: new Date(new Date(a.date_applied!).getTime() + FOLLOW_UP_DAYS * 86400000) }))
-      .sort((x, y) => x.due.getTime() - y.due.getTime());
     return {
       thisWeek, lastWeek, sent: sent.length, replied: replied.length, interviews: interviews.length, avgFit, fits: fits.length,
       appliedBars: weekly(list, (a) => a.date_applied),
       replyBars: weekly(replied, (a) => a.date_applied),
       interviewBars: weekly(interviews, (a) => a.date_applied),
-      fitBars: fitWeeks, stages, closed, active: list.length - closed, followUps,
+      fitBars: fitWeeks, stages, closed, active: list.length - closed,
     };
   }, [list]);
 
   const name = firstName(persona.data);
   const delta = stats.thisWeek - stats.lastWeek;
-  const summary = [
-    waiting.length
-      ? `${waiting.length} ${waiting.length === 1 ? "application is" : "applications are"} waiting for your review.`
-      : "Nothing is waiting for your review.",
-    stats.followUps.length ? `${stats.followUps.length} follow-up${stats.followUps.length === 1 ? " is" : "s are"} due.` : "",
-  ].filter(Boolean).join(" ");
+  const summary = waiting.length
+    ? `${waiting.length} ${waiting.length === 1 ? "application is" : "applications are"} waiting for your review.`
+    : "Nothing is waiting for your review.";
 
   const allRoles = exposure.data?.roles ?? [];
   const targetRoles = allRoles.filter((r) => r.kind === "target");
@@ -193,28 +185,7 @@ export default function DashboardPage() {
 
         <AssessmentsCard />
 
-        {stats.followUps.length > 0 && (
-          <section aria-labelledby="week" className="bg-surface border border-border rounded-card px-5 pt-[18px] pb-2 flex flex-col">
-            <div className="flex justify-between items-center pb-[14px]">
-              <SectionTitle id="week">This week</SectionTitle>
-              <span className="text-[13px] text-ink-3">
-                {stats.followUps.length} {stats.followUps.length === 1 ? "thing" : "things"} due
-              </span>
-            </div>
-            {stats.followUps.slice(0, 4).map(({ app, due }) => (
-              <Link key={app.id} href="/applications" className="flex items-center gap-[14px] py-[10px] border-t border-divider text-ink no-underline hover:bg-subtle -mx-2 px-2 rounded-[10px]">
-                <DateTile date={due} tint="sky" />
-                <span className="flex-1 min-w-0 flex flex-col gap-[2px]">
-                  <span className="text-[14px] font-semibold">Follow up with {app.company}</span>
-                  <span className="text-[12.5px] text-ink-3">
-                    {app.job_title} · applied {daysSince(app.date_applied)} days ago, no reply yet
-                  </span>
-                </span>
-                <Chip tone="info">Follow-up</Chip>
-              </Link>
-            ))}
-          </section>
-        )}
+        <ResultsCard />
 
         <div className="grid gap-[14px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))" }}>
           {apps.loading ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-[124px] rounded-[14px]" />) : (
@@ -273,7 +244,6 @@ export default function DashboardPage() {
                   {stats.sent
                     ? `${stats.replied} of ${stats.sent} sent applications got a reply.`
                     : "Nothing sent yet. Applications you submit show up here."}
-                  {stats.followUps.length > 0 && ` ${stats.followUps.length} follow-up${stats.followUps.length === 1 ? " is" : "s are"} due.`}
                 </p>
               </>
             )}

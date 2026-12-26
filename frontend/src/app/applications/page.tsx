@@ -15,14 +15,15 @@ import { setStatus } from "@/lib/actions";
 import { daysSince, longAgo, shortDate } from "@/lib/format";
 import { applicationLink } from "@/lib/jobs";
 import {
-  appliedDays, CLOSED, CLOSED_STAGES, followUpDue, goneQuiet, OPEN_STAGES, QUIET_DAYS, STATUS_CHOICES, stageOf, statusMeta,
+  appliedDays, CLOSED, CLOSED_STAGES, goneQuiet, noReplyYet, OPEN_STAGES, QUIET_DAYS, STATUS_CHOICES, stageOf, statusMeta,
 } from "@/lib/status";
 import type { Application } from "@/lib/types";
 import AdPicker from "@/components/AdPicker";
 import DuplicateApplications from "@/components/DuplicateApplications";
+import ReapplyDate from "@/components/ReapplyDate";
 
 type View = "board" | "table" | "flow";
-type Quick = "review" | "follow" | "quiet";
+type Quick = "review" | "waiting" | "quiet";
 type Range = "6m" | "1y" | "2y" | "all";
 
 const RANGES: { key: Range; label: string; days: number }[] = [
@@ -33,7 +34,7 @@ const SOURCE: Record<string, string> = { autopilot: "by autopilot", email: "from
 
 const QUICK: { key: Quick; label: string; dot: string; test: (a: Application) => boolean }[] = [
   { key: "review", label: "Needs review", dot: "bg-amber", test: (a) => a.status === "Pending Review" },
-  { key: "follow", label: "Follow-up due", dot: "bg-blue", test: followUpDue },
+  { key: "waiting", label: "No reply yet", dot: "bg-blue", test: noReplyYet },
   { key: "quiet", label: `No reply in ${QUIET_DAYS}+ days`, dot: "bg-stone", test: goneQuiet },
 ];
 
@@ -223,7 +224,7 @@ export default function ApplicationsPage() {
         </div>
 
         {view !== "flow" && <div role="group" aria-label="Quick filters" className="flex flex-wrap items-center gap-2">
-          <span className="text-[13px] text-ink-3 mr-[2px]">Needs attention</span>
+          <span className="text-[13px] text-ink-3 mr-[2px]">Show only</span>
           {QUICK.map((q) => {
             const on = quick === q.key;
             const n = all.filter(q.test).length;
@@ -381,6 +382,7 @@ export default function ApplicationsPage() {
                 </div>
               ))}
             </div>
+            {open.status === "Rejected" && <ReapplyDate company={open.company} />}
             <div className="flex flex-col gap-[10px]">
               <span className="text-[13px] font-semibold">Timeline</span>
               <ol className="list-none m-0 p-0 flex flex-col gap-[10px]">

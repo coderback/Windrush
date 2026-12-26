@@ -440,6 +440,8 @@ export interface AutopilotRun {
   receipt?: ReceiptLine[];
   /** Other jobs at this employer: how many wait here, this one included, and which were applied to, latest first. */
   employer?: { waiting: number; applied: { title: string; date: string }[] };
+  /** Why it's too soon to apply to this employer again, when it is. */
+  too_soon?: string;
   /** Set when the submit button may have been clicked. */
   submit_clicked_at?: string | null;
   created_at: string;
@@ -530,6 +532,41 @@ export interface AssessmentRecord {
 export interface Assessments {
   open: OpenAssessment[];
   record: AssessmentRecord;
+}
+
+/** An interview or test the employer hasn't answered about yet. */
+export interface AwaitedResult {
+  key: string;
+  stage: "interview" | "test";
+  company: string;
+  role: string;
+  /** The day of the latest interview email, or the day the test was done. */
+  since: string;
+  happened_on: string | null;
+  expected_on: string | null;
+  remind_on: string;
+  days_over: number;
+  contact: { name: string; email: string; gmail_id: string } | null;
+  job_url: string;
+  message: string;
+}
+
+export interface Results {
+  overdue: AwaitedResult[];
+  waiting: AwaitedResult[];
+  record: { sent: number; answered: number };
+}
+
+/** When the user can apply again to an employer that turned them down. */
+export interface Reapply {
+  company: string;
+  rejected_on: string;
+  date: string | null;
+  /** Whose date it is: the user's own, or worked out from the employer's published rule. */
+  from: "you" | "employer" | null;
+  url: string;
+  rule: { date: string; says: string; url: string; checked: string } | null;
+  early: boolean;
 }
 
 export interface EmailEvent {

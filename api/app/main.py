@@ -19,6 +19,8 @@ from .guardrails import check_cv_for_injection, GuardrailViolation
 from . import tracker
 from . import answers
 from . import assessments
+from . import reapply
+from . import results
 from . import autopilot
 from . import shared_browser
 from . import job_fit
@@ -1526,6 +1528,45 @@ async def mark_assessment(body: dict, current_user: Annotated[auth.User, Depends
         raise HTTPException(status_code=400, detail=str(exc))
     except LookupError:
         raise HTTPException(status_code=404, detail="No such assessment")
+
+
+@app.get("/results")
+async def list_results(current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """Interviews and tests still without an answer: those late enough to ask about, and those in good time."""
+    return results.overview(current_user.id)
+
+
+def _saved(change):
+    """Run a change to a result or reapply date, with its refusals as HTTP errors."""
+    try:
+        return change()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="That isn't in your applications any more. Reload the page.")
+
+
+@app.post("/results/mark")
+async def mark_result(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    return _saved(lambda: results.mark(current_user.id, *(str(body.get(k) or "") for k in ("key", "stage", "state"))))
+
+
+@app.post("/results/dates")
+async def date_result(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    return _saved(lambda: results.set_dates(current_user.id, str(body.get("key") or ""), str(body.get("stage") or ""),
+                                            body.get("happened_on") or None, body.get("expected_on") or None))
+
+
+@app.get("/reapply")
+async def reapply_date(company: str, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    """When the user can apply again to an employer that turned them down; {"found": null} where none did."""
+    return {"found": reapply.at(current_user.id, company)}
+
+
+@app.post("/reapply")
+async def save_reapply_date(body: dict, current_user: Annotated[auth.User, Depends(auth.get_current_user)]):
+    return {"found": _saved(lambda: reapply.save(current_user.id, str(body.get("company") or ""), body.get("date") or None,
+                                                 str(body.get("url") or "")))}
 
 
 def _email_action(fn, *args):

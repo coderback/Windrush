@@ -886,6 +886,9 @@ def merge_applications(user_id: str, keep_id: str, drop_ids: list[str]) -> dict:
                 con.execute("UPDATE OR IGNORE assessment_marks SET key=? WHERE user_id=? AND key=?",
                             (f"app:{keep_id}", user_id, f"app:{drop}"))
                 con.execute("DELETE FROM assessment_marks WHERE user_id=? AND key=?", (user_id, f"app:{drop}"))
+                con.execute("UPDATE OR IGNORE result_notes SET application_id=? WHERE user_id=? AND application_id=?",
+                            (keep_id, user_id, drop))
+                con.execute("DELETE FROM result_notes WHERE user_id=? AND application_id=?", (user_id, drop))
             steps = con.execute("SELECT status, changed_at FROM status_history WHERE user_id=? AND application_id=? "
                                 "ORDER BY changed_at, rowid", (user_id, keep_id)).fetchall()
             sent = [s for s in steps if s["status"] in _SENT]
@@ -1340,6 +1343,28 @@ def _gmail_tables(con: sqlite3.Connection) -> None:
         marked_at TEXT NOT NULL,
         PRIMARY KEY (user_id, key)
     )""")
+    # What the user said about a result they're waiting for (see results.py), and when they can apply again to an
+    # employer that turned them down (see reapply.py)
+    con.execute("""CREATE TABLE IF NOT EXISTS result_notes (
+        user_id        TEXT NOT NULL,
+        application_id TEXT NOT NULL,
+        stage          TEXT NOT NULL,
+        happened_on    TEXT,
+        expected_on    TEXT,
+        dates_at       TEXT,
+        state          TEXT,
+        state_at       TEXT,
+        sent_at        TEXT,
+        PRIMARY KEY (user_id, application_id, stage)
+    )""")
+    con.execute("""CREATE TABLE IF NOT EXISTS reapply_dates (
+        user_id  TEXT NOT NULL,
+        employer TEXT NOT NULL,
+        date     TEXT NOT NULL,
+        url      TEXT NOT NULL DEFAULT '',
+        saved_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, employer)
+    )""")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_email_events_msg ON email_events(user_id, gmail_id)")
     # Jobs the user says Windrush read badly, with what it read then (see add_job_report)
     con.execute("""CREATE TABLE IF NOT EXISTS job_opens (
@@ -1687,6 +1712,95 @@ def set_assessment_mark(user_id: str, key: str, state: str | None) -> None:
             con.execute("INSERT INTO assessment_marks (user_id, key, state, marked_at) VALUES (?,?,?,?) "
                         "ON CONFLICT(user_id, key) DO UPDATE SET state=excluded.state, marked_at=excluded.marked_at",
                         (user_id, key, state, _now()))
+    con.close()
+
+
+def application_emails(user_id: str) -> list[dict]:
+    """Emails linked to one of the user's applications, oldest first, without those they said were wrong."""
+    con = _gmail_con()
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT application_id, gmail_id, received_at, sender, kind FROM email_events WHERE user_id=? AND "
+                       "application_id IS NOT NULL AND kind != 'unrelated' AND decision NOT IN ('ignored', 'dismissed', 'undone') "
+                       "ORDER BY received_at", (user_id,)).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
+
+
+def applications_waiting(user_id: str, statuses: set[str]) -> list[dict]:
+    """The user's applications at these statuses, each with interview_at: when it last moved to Interview, if it did."""
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT a.id, a.company, a.job_title, a.job_url, a.status, (SELECT max(h.changed_at) FROM status_history h "
+                       "WHERE h.application_id = a.id AND h.user_id = a.user_id AND h.status = 'Interview') AS interview_at "
+                       f"FROM applications a WHERE a.user_id=? AND a.status IN ({','.join('?' * len(statuses))})",
+                       (user_id, *sorted(statuses))).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
+
+
+def result_notes(user_id: str) -> dict[tuple[str, str], dict]:
+    """What the user noted about results they're waiting for, by (application id, stage)."""
+    con = _gmail_con()
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT * FROM result_notes WHERE user_id=?", (user_id,)).fetchall()
+    con.close()
+    return {(r["application_id"], r["stage"]): dict(r) for r in rows}
+
+
+def set_result_state(user_id: str, app_id: str, stage: str, state: str | None) -> None:
+    """Record that a chaser was sent, isn't wanted or can wait; None takes that back."""
+    now = _now()
+    con = _gmail_con()
+    with con:
+        con.execute("INSERT INTO result_notes (user_id, application_id, stage, state, state_at, sent_at) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(user_id, application_id, stage) DO UPDATE SET state=excluded.state, state_at=excluded.state_at, "
+                    # Taking back "sent" takes it off the record too; anything else leaves an earlier one there
+                    "sent_at=CASE WHEN excluded.state='sent' THEN excluded.sent_at WHEN excluded.state IS NULL AND state='sent' "
+                    "THEN NULL ELSE sent_at END",
+                    (user_id, app_id, stage, state, now, now if state == "sent" else None))
+    con.close()
+
+
+def set_result_dates(user_id: str, app_id: str, stage: str, happened_on: str | None, expected_on: str | None) -> None:
+    con = _gmail_con()
+    with con:
+        con.execute("INSERT INTO result_notes (user_id, application_id, stage, happened_on, expected_on, dates_at) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(user_id, application_id, stage) DO UPDATE SET happened_on=excluded.happened_on, "
+                    "expected_on=excluded.expected_on, dates_at=excluded.dates_at",
+                    (user_id, app_id, stage, happened_on, expected_on, _now()))
+    con.close()
+
+
+def rejections(user_id: str) -> list[dict]:
+    """{company, applied, on} for each of the user's rejected applications: the days it was applied for (or added, if
+    unknown) and turned down (or applied for, if unknown)."""
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT a.company, substr(coalesce(a.date_applied, a.created_at), 1, 10) AS applied, "
+                       "substr(coalesce((SELECT max(h.changed_at) FROM status_history h WHERE h.application_id = a.id "
+                       "AND h.user_id = a.user_id AND h.status = 'Rejected'), a.date_applied, a.created_at), 1, 10) AS \"on\" "
+                       "FROM applications a WHERE a.user_id=? AND a.status='Rejected'", (user_id,)).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
+
+
+def reapply_dates(user_id: str) -> dict[str, dict]:
+    """{employer: {date, url, saved_at}} for the dates the user saved."""
+    con = _gmail_con()
+    rows = con.execute("SELECT employer, date, url, saved_at FROM reapply_dates WHERE user_id=?", (user_id,)).fetchall()
+    con.close()
+    return {employer: {"date": day, "url": url, "saved_at": at} for employer, day, url, at in rows}
+
+
+def set_reapply_date(user_id: str, employer: str, day: str | None, url: str) -> None:
+    con = _gmail_con()
+    with con:
+        if day is None:
+            con.execute("DELETE FROM reapply_dates WHERE user_id=? AND employer=?", (user_id, employer))
+        else:
+            con.execute("INSERT INTO reapply_dates (user_id, employer, date, url, saved_at) VALUES (?,?,?,?,?) "
+                        "ON CONFLICT(user_id, employer) DO UPDATE SET date=excluded.date, url=excluded.url, saved_at=excluded.saved_at",
+                        (user_id, employer, day, url, _now()))
     con.close()
 
 

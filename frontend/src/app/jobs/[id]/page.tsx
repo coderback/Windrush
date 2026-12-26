@@ -15,6 +15,7 @@ import ReportReading from "@/components/ReportReading";
 import DocChecks from "@/components/DocChecks";
 import LetterReason from "@/components/LetterReason";
 import FormQuestions from "@/components/FormQuestions";
+import { ReapplyWarning } from "@/components/ReapplyDate";
 import Icon from "@/components/ui/Icon";
 import TopBar, { Page } from "@/components/ui/TopBar";
 import StepTracker from "@/components/ui/StepTracker";
@@ -893,6 +894,7 @@ export default function JobDetailPage() {
           </div>
           {actionError && <div className="basis-full"><Callout>{actionError}</Callout></div>}
           {match && <div className="basis-full"><AlreadyTracked match={match} job={job} /></div>}
+          {!applied && <div className="basis-full empty:hidden"><ReapplyWarning company={job.company} /></div>}
           {askApplied && !applied && (
             <div className="basis-full">
               <Callout tone="info" title={`Did you apply on ${job.company}'s site?`}

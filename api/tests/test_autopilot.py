@@ -1236,6 +1236,19 @@ def test_another_job_at_an_employer_already_applied_to_waits_for_them_to_pick_it
     assert _runs(ada)["alpha"]["outcome"] == "submitted"
 
 
+def test_an_employer_that_turned_them_down_too_recently_waits_for_them_to_pick_it(ada, world):
+    tracker.add_application(ada, {"title": "Office Manager", "company": "Alpha Ltd"}, {}, "", {}, status="Rejected")
+    autopilot.reapply.save(ada, "Alpha Ltd", "2099-06-01")
+    _only(world, "alpha")
+    _run(ada, live=True)
+    run = _runs(ada)["alpha"]
+    assert world.decided == {"alpha": False} and run["hold"] == "employer"
+    assert "too soon to apply again until 1 June 2099" in run["reasons"][0]
+    assert asyncio.run(autopilot.shown_runs(ada))[0]["too_soon"] == run["reasons"][0]
+    asyncio.run(autopilot.run(ada, run["job_id"]))      # picked anyway: it goes
+    assert _runs(ada)["alpha"]["outcome"] == "submitted"
+
+
 def test_the_queue_says_how_many_jobs_wait_at_an_employer_and_which_were_applied_to(ada, world):
     for n, (company, title) in enumerate([("Mistral AI", "Data Engineer"), ("Mistral", "Web Engineer"), ("Beta", "Analyst")]):
         tracker.start_autopilot_run(ada, {"id": f"m{n}", "title": title, "company": company, "url": f"https://jobs.lever.co/x/{n}"},
