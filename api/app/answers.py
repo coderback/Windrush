@@ -1668,8 +1668,10 @@ async def _checked(questions: list[dict], results: list[dict], inferred: dict[in
             results[i] = passed_over(results, i)
 
     for i in inferred:
-        if verify.stated(questions[i]["question"], _polarity(results[i]["answer"]), persona,
-                         about_uk(questions[i]["question"], job.get("location", ""))):
+        if (verify.stated(questions[i]["question"], _polarity(results[i]["answer"]), persona,
+                          about_uk(questions[i]["question"], job.get("location", "")))
+                or verify.never_worked_there(f"{questions[i]['question']} {questions[i].get('details') or ''}",
+                                             results[i]["answer"], persona, job.get("company", ""))):
             results[i]["checked"] = True        # the profile's own answer to just this
     asked = [i for i in inferred if results[i]["answer"] and not results[i].get("checked")]
     items = [{**questions[i], "answer": "(private)" if any(f.private for f in inferred[i]) else results[i]["answer"],
