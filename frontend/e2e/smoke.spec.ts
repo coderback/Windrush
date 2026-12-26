@@ -471,6 +471,34 @@ test("the review queue lists paused applications and records one you sent yourse
   api.expectAllMocked();
 });
 
+test("the review queue shows applications the sidebar's request brings in just after it renders", async ({ page }) => {
+  await signIn(page);
+  const api = await mockApi(page, SHELL);
+  // Answer the page's two requests the moment its loading skeletons reach the DOM. That is after React commits the page
+  // but before its effects run, so the data lands while the page isn't listening yet. Both have to land there: either
+  // one arriving later would re-render the page and hide a missed update.
+  await page.addInitScript((replies: Record<string, unknown>) => {
+    let commit = () => {};
+    const committed = new Promise<void>((resolve) => { commit = resolve; });
+    new MutationObserver((_, observer) => {
+      if (!document.querySelector("main .skeleton")) return;
+      observer.disconnect();
+      commit();
+    }).observe(document, { childList: true, subtree: true });
+    const realFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      if (typeof input !== "string" || !(input in replies)) return realFetch(input, init);
+      await committed;
+      return { ok: true, status: 200, json: async () => replies[input] } as Response;
+    };
+  }, { "/api/applications": [app("a1", "Pending Review"), app("a2", "Pending Review")], "/api/autopilot/runs": [] });
+  await page.goto("/review");
+  await expect(page.getByRole("link", { name: /Agent review/ })).toContainText("2");      // sidebar badge
+  await expect(page.getByRole("tab")).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "Role a1 · Company a1" })).toBeVisible();
+  api.expectAllMocked();
+});
+
 test("the theme switch applies dark mode and remembers it", async ({ page }) => {
   await signIn(page);
   const api = await mockApi(page, {
