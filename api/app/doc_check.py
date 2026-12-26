@@ -406,7 +406,7 @@ _STOCK_RE = re.compile(
     r"\b(?:two|both)(?: of these)? projects (?:demonstrate|show|reflect|taught)\w*|"
     r"\bsame (?:habit|discipline|instinct|approach|rigou?r|care|mindset)\b|"
     r"\b(?:habit|discipline|instinct|approach|rigou?r|care|mindset|checks)\s+I(?:['’]d| would| want to)\s+bring\b|"
-    r"\b(?:do|doing) (?:that|the) same (?:kind of )?work\b|\bmade me want to\b|\bthe closest (?:thing|work|project)\b|\bwelcome (?:a|the) (?:conversation|opportunity)\b|\bdraws me to\b|\bdrawn to\b|"
+    r"\b(?:do|doing) (?:that|the) same (?:kind of )?work\b|\b(?:do|doing|on) (?:a )?similar (?:kind of )?(?:work|problems?)\b|\bmade me want to\b|\bthe closest (?:thing|work|project)\b|\bwelcome (?:a|the) (?:conversation|opportunity)\b|\bdraws me to\b|\bdrawn to\b|"
     # Endings that put a question to the team, or offer a talk, out of nowhere.
     r"\bI(?:['’]d| would) (?:like|love|be (?:interested|curious|keen)) to (?:ask|hear|talk (?:about|through))\b|"
     r"\b(?:happy|glad) to talk\b", re.I)
@@ -431,6 +431,51 @@ def check_stock(letter: dict) -> list[dict]:
     return [{"kind": "stock", "field": field, "label": label, "value": m.group(0),
              "message": f"“{m.group(0)}” is a stock phrase"}
             for field, label, text in _letter_fields(letter) for m in _STOCK_RE.finditer(text)]
+
+
+_ME_RE = re.compile(r"\b(?:I|I['’]\w+|me|my|we|our)\b")
+_WISH_RE = re.compile(r"\bI(?:['’]d| would) like to\b", re.I)
+_ECHO_WORDS = 7   # this many words in a row shared with the ad is its wording, not a job title or a team's name
+
+
+def _says_who(paragraph: str, persona: dict) -> bool:
+    """Whether a letter's opening says who is writing: a degree, or an employer or job title of theirs."""
+    names = [r.get(k) for r in persona.get("history") or [] for k in ("title", "employer")]
+    names += [e.get("institution") for e in persona.get("education") or []]
+    text = f" {_norm(paragraph)} "
+    return (bool(re.search(r"\b(?:graduate[ds]?|degree|student|studied|studying|(?:BSc|MSc|BA|MA|MEng|BEng|PhD)\b)", paragraph))
+            or any(n and f" {_norm(str(n))} " in text for n in names))
+
+
+def check_letter_ends(letter: dict, persona: dict, job: dict) -> list[dict]:
+    """What makes a cover letter's opening or ending read as if anyone, or no one, wrote it: one that starts without
+    the candidate in it, no word of who they are, the same wish at both ends, the ad's own wording handed back."""
+    fields = _letter_fields(letter)
+    if not fields:
+        return []
+    out = []
+    def add(kind, i, value, message):
+        out.append({"kind": kind, "field": fields[i][0], "label": fields[i][1], "value": value, "message": message})
+    first = fields[0][2]
+    sentence = re.split(r"(?<=[.?!])\s+", first.strip())[0]
+    if not _ME_RE.search(sentence):
+        add("employer_first", 0, sentence, "its first sentence is about the employer and leaves the candidate out")
+    # With an opening and an ending of its own, the last paragraph is held to the same.
+    ending = re.split(r"(?<=[.?!])\s+", fields[-1][2].strip())[0]
+    if len(fields) > 2 and not _ME_RE.search(ending):
+        add("employer_first", -1, ending, "it starts by telling the employer about itself and leaves the candidate out")
+    if (persona.get("education") or persona.get("history")) and not _says_who(first.replace(job.get("title") or "\0", " "), persona):
+        add("who", 0, "who", "it doesn't say who is writing: their degree, or the job they do now")
+    if sum(len(_WISH_RE.findall(t)) for _, _, t in fields) > 1:
+        add("wish", -1, "I'd like to", "“I'd like to” is in the letter more than once")
+    ad = f" {_norm(job.get('description') or '')} "
+    for i in dict.fromkeys((0, len(fields) - 1)):
+        words = _norm(fields[i][2]).split()
+        run = next((" ".join(words[n:n + _ECHO_WORDS]) for n in range(len(words) - _ECHO_WORDS + 1)
+                    if f" {' '.join(words[n:n + _ECHO_WORDS])} " in ad), "")
+        if run:
+            add("echo", i, run, f"“{run}” is the ad's own wording")
+    return out
 
 
 # ── ATS read-back ─────────────────────────────────────────────────────────────────────────────

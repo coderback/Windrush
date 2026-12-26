@@ -593,7 +593,7 @@ def test_cover_letter_signs_off_as_the_candidate_does(llm, salutation, heading):
     llm.reply = json.dumps({"headline": "Computer Science Graduate", "salutation": salutation,
                             "paragraphs": _letter_paragraphs(), "signoff": "Yours faithfully,"})
     letter = _cover_letter()
-    assert (letter["salutation"], letter["signoff"]) == (heading, "Kind Regards,")
+    assert (letter["salutation"], letter["signoff"]) == (heading, "Kind regards")
 
 
 def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
@@ -602,12 +602,12 @@ def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
                             "paragraphs": paragraphs, "signoff": "Kind Regards,"})
     html = doc_render.render_letter_html(_cover_letter())
 
-    closing = f"{paragraphs[-1]} {agent._CLOSING_LINE}"                    # the closing paragraph isn't dropped
-    assert _letter_body(html) == ["Dear Hiring Manager", *paragraphs[:-1], closing]
+    # The closing paragraph isn't dropped, and the thanks come after it.
+    assert _letter_body(html) == ["Dear Hiring Manager", *paragraphs, agent._CLOSING_LINE]
     assert 'Sam <span class="last">Okafor</span></h1>' in html            # the surname in the accent colour
     assert '<p class="headline">Computer Science Graduate</p>' in html
     assert ">Bristol.</p>" in html and 'href="mailto:sam@example.com"' in html and 'href="tel:+447700900456"' in html
-    assert re.search(r'<p>Kind Regards,</p>\s*<p class="sig-name">Sam Okafor.</p>', html)
+    assert re.search(r'<p>Kind regards</p>\s*<p class="sig-name">Sam Okafor</p>', html)
 
     # The left column: contact, then who it's to; the letter has no date and no "Re:" line.
     order = ["<h2>Contact</h2>", ">Bristol.</p>", "<p>Recruitment Team,</p>", "<p>Acme Robotics,</p>",
@@ -626,8 +626,14 @@ def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
 def test_the_letter_ends_on_the_candidates_closing_line(llm, close):
     llm.reply = json.dumps({"headline": "Computer Science Graduate", "salutation": "Dear Hiring Manager",
                             "paragraphs": _letter_paragraphs()[:3] + [close], "signoff": "Kind Regards,"})
-    assert _cover_letter()["paragraphs"][-1] == (
-        "I'd welcome the chance to talk. Thank you for your time and consideration and I hope to hear from you soon.")
+    assert _cover_letter()["paragraphs"][-2:] == [
+        "I'd welcome the chance to talk.", "Thank you for your time and consideration. I hope to hear from you soon."]
+
+
+def test_a_last_paragraph_of_only_thanks_isnt_left_empty():
+    line = agent._CLOSING_LINE
+    assert agent._with_closing_line(["I build engines.", "Thank you for reading."]) == ["I build engines.", line]
+    assert agent._with_closing_line(["I build engines.", line]) == ["I build engines.", line]
 
 
 @pytest.mark.parametrize("title, location, subject", [
@@ -659,7 +665,7 @@ def test_the_letter_is_written_in_the_candidates_plain_voice(llm):
     _cover_letter()
     prompt = llm.prompts[0]
     assert "what happened, and what they did about it" in prompt and "Tell the fact and stop" in prompt
-    assert "WHY THIS JOB" in prompt and "about the job and not a project's story" in prompt
+    assert "who is writing, why this job" in prompt and "an employer fact goes in a sentence the candidate is also in" in prompt
     # The old instructions gave these phrases, so every letter had them.
     for stock in ("the hardest challenge wasn't", "Two projects demonstrate", "naming the discipline"):
         assert stock not in prompt
@@ -744,7 +750,7 @@ def test_cover_letter_without_the_model_still_reads_as_a_letter(llm):
     letter = _cover_letter()
     assert letter["headline"] == "Computer Science Graduate"      # from the degree
     assert letter["paragraphs"] == [GRADUATE["summary"]]
-    assert (letter["salutation"], letter["signoff"]) == ("Dear Hiring Manager", "Kind Regards,")
+    assert (letter["salutation"], letter["signoff"]) == ("Dear Hiring Manager", "Kind regards")
 
 
 # ── PDFs ─────────────────────────────────────────────────────────────────────────
@@ -840,7 +846,7 @@ def test_a_full_length_cover_letter_fits_one_page(pdf_dir):
     spans = {s["text"].strip(): (round(s["size"], 1), f"#{s['color']:06x}")
              for b in pdf[0].get_text("dict")["blocks"] for line in b.get("lines", []) for s in line["spans"]}
     assert spans["Okafor"] == (45.0, "#648276") and spans["Contact"] == (14.0, "#648276")   # the candidate's letter,
-    assert spans["Kind Regards,"] == (10.0, "#648276")                                      # measured
+    assert spans["Kind regards"] == (10.0, "#648276")                                      # measured
     assert "High Street" not in pdf[0].get_text()
     mm = 25.4 / 72
     band = [d["rect"] for d in pdf[0].get_drawings() if d["rect"].y0 * mm > 280]
@@ -867,7 +873,7 @@ def test_a_five_paragraph_letter_at_full_length_fits_one_page(pdf_dir):
                       "company": "Acme Robotics", "company_location": "Cambridge, UK", "date": "15 October 2026",
                       "paragraphs": ["I would like to join Acme Robotics."]},
      ["Sam Okafor", "Recruitment Team, Acme Robotics, Cambridge.", "Dear Hiring Manager",
-      "I would like to join Acme Robotics.", "Kind Regards, Sam Okafor."]),
+      "I would like to join Acme Robotics.", "Kind regards Sam Okafor"]),
 ])
 def test_a_failing_weasyprint_falls_back_to_a_plain_pdf(pdf_dir, monkeypatch, doc_type, doc, expected):
     def broken(html):

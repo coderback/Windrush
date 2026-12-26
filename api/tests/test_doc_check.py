@@ -245,12 +245,12 @@ def test_the_most_relevant_role_keeps_a_third_bullet(replies):
 
 def test_a_letter_with_a_flagged_word_is_revised(replies):
     first = {"salutation": "Dear Hiring Manager,", "signoff": "Yours faithfully,", "headline": "Graduate",
-             "paragraphs": ["I leverage FastAPI daily.", "Your team of 40 engineers ships daily."]}
+             "paragraphs": ["As a graduate I leverage FastAPI daily.", "Your team of 40 engineers ships daily."]}
     replies.queue = [json.dumps(first),
-                     json.dumps({"paragraphs": ["I use FastAPI daily.", "Your team of 40 engineers ships daily."]})]
+                     json.dumps({"paragraphs": ["As a graduate I use FastAPI daily.", "Your team of 40 engineers ships daily."]})]
     letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))["letter"]
-    assert letter["paragraphs"] == ["I use FastAPI daily.",
-                                    f"Your team of 40 engineers ships daily. {agent._CLOSING_LINE}"]
+    assert letter["paragraphs"] == ["As a graduate I use FastAPI daily.", "Your team of 40 engineers ships daily.",
+                                    agent._CLOSING_LINE]
 
 
 def test_job_ad_vocabulary_doesnt_rank_a_project_first():
@@ -271,9 +271,10 @@ def _with_barred_project() -> dict:
 
 
 def test_the_letter_opens_on_the_best_project_the_candidate_allows_there(replies):
-    replies.queue = [json.dumps({"paragraphs": ["Pantry Planner was hard.", "Windrush used FastAPI."]})]
+    opening = "I'm a graduate, and I built Pantry Planner."
+    replies.queue = [json.dumps({"paragraphs": [opening, "Windrush used FastAPI."]})]
     letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": _with_barred_project()}))["letter"]
-    assert letter["paragraphs"][0] == "Pantry Planner was hard."
+    assert letter["paragraphs"][0] == opening
     assert "is clearly closer): Pantry Planner" in replies.prompts[0]
     assert "OTHER PROJECTS CLOSE TO THE AD, for the second proof: Windrush: Career Advisor" in replies.prompts[0]
     assert "Do NOT name Windrush in the first paragraph." in replies.prompts[0]
@@ -304,7 +305,7 @@ def test_talk_of_what_the_candidate_lacks_is_found(text, found):
 
 def test_the_letter_is_built_on_the_candidates_own_reason(replies):
     reason = "I went to your  talk on 640 ferry routes"
-    replies.queue = [json.dumps({"paragraphs": ["I went to your talk on 640 ferry routes.", "I use FastAPI."]})]
+    replies.queue = [json.dumps({"paragraphs": ["I'm a graduate, and I went to your talk on 640 ferry routes.", "I use FastAPI."]})]
     letter = asyncio.run(agent.execute_tool("generate_cover_letter",
                                             {"job": AD, "persona": GRADUATE, "reason": reason}))["letter"]
     assert "WANTING THIS JOB: I went to your talk on 640 ferry routes" in replies.prompts[0]
@@ -322,6 +323,7 @@ def test_the_letter_is_built_on_the_candidates_own_reason(replies):
     ("That\u2019s the approach I\u2019d bring to your team.", ["approach I\u2019d bring"]),
     ("That is what draws me to Northwind.", ["draws me to"]),
     ("I'd like to do that same work at Northwind.", ["do that same work"]),
+    ("I'd like to do similar work at Northwind.", ["do similar work"]),
     ("I worked hard on part of the API, and two projects use it at the same time.", []),
     ("The same approach failed twice, so I went with Ridge.", ["same approach"]),
     ("I looked into it, and none of the features matched.", []),
@@ -350,6 +352,9 @@ def test_letters_open_in_different_ways_but_a_job_keeps_its_own():
     openings = [agent._letter_opening(j) for j in jobs]
     assert set(openings) == set(agent._LETTER_OPENINGS)
     assert openings == [agent._letter_opening(j) for j in jobs]
+    # The ending varies on its own, so letters that open alike don't all end alike.
+    assert {(agent._letter_opening(j), agent._letter_close(j)) for j in jobs} == {
+        (o, c) for o in agent._LETTER_OPENINGS for c in agent._LETTER_CLOSES}
 
 
 @pytest.mark.parametrize("ending, stock", [
@@ -365,16 +370,47 @@ def test_a_letter_ends_on_the_job_not_on_a_question_for_the_team(ending, stock):
 
 def test_the_letter_is_told_how_to_end(replies):
     asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))
-    assert agent._LETTER_CLOSE in replies.prompts[0] and "I'd like to ask" not in replies.prompts[0]
-    # The length the candidate approved, and the review holds a draft to it.
-    assert "never over 30" in agent._LETTER_CLOSE and "more than 30 words before the thanks" in agent._LETTER_RUBRIC
+    assert agent._LETTER_CLOSES[agent._letter_close(AD)] in replies.prompts[0] and agent._CLOSING_RULES in replies.prompts[0]
+    # It comes back to what the opening said; an ending on something new read as if from nowhere.
+    assert "NOTHING the letter hasn't already mentioned" in agent._CLOSING_RULES and "hasn't named yet" not in replies.prompts[0]
+    assert "never over 30" in agent._CLOSING_RULES and "more than 30 words" in agent._LETTER_RUBRIC
+
+
+@pytest.mark.parametrize("paragraphs, kinds", [
+    (["Northwind Labs helps shops ship faster. I'm a graduate and I built an API."], ["employer_first"]),
+    (["I built an API for shops. I'd like to do that at Northwind."], ["who"]),
+    (["I built an API at BrightWorks and I'd like to build yours."], []),                # their employer says who
+    (["I\u2019m a Computer Science graduate, and I\u2019d like to build APIs.", "I'd like to help."], ["wish"]),
+    (["I'm a graduate, and I use FastAPI."], []),
+    (["I'm a graduate who can build Python and FastAPI services on PostgreSQL, deployed with Docker."], ["echo"]),
+    (["I'm a graduate.", "I use FastAPI.", "Shops need tools that work. I want to build them."], ["employer_first"]),
+    (["I'm a graduate.", "I use Python and FastAPI services on PostgreSQL, deployed with care.", "I want to help."], []),
+])
+def test_an_opening_or_ending_that_could_be_anyones_is_found(paragraphs, kinds):
+    persona = {**GRADUATE, "history": [{"title": "Intern", "employer": "BrightWorks"}]}
+    assert [f["kind"] for f in doc_check.check_letter_ends({"paragraphs": paragraphs}, persona, AD)] == kinds
+
+
+def test_applying_for_a_graduate_job_doesnt_say_who_is_writing():
+    letter = {"paragraphs": ["I'd like the Graduate Backend Engineer job."]}
+    assert [f["kind"] for f in doc_check.check_letter_ends(letter, GRADUATE, AD)] == ["who"]
+    assert doc_check.check_letter_ends(letter, {}, AD) == []       # an empty profile has nothing to say
+
+
+def test_a_letter_that_opens_on_the_employer_is_revised(replies):
+    better = "I'm a graduate who built a meal planner, and I'd like to build Northwind's services."
+    replies.queue = [json.dumps({"paragraphs": ["Northwind Labs builds services for shops.", "I use FastAPI."]}),
+                     json.dumps({"paragraphs": [better, "I use FastAPI."]})]
+    letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": GRADUATE}))["letter"]
+    assert letter["paragraphs"][0] == better
+    assert "leaves the candidate out" in replies.prompts[1] and "doesn't say who is writing" in replies.prompts[1]
 
 
 def test_a_letter_opening_on_a_barred_project_is_revised(replies):
-    replies.queue = [json.dumps({"paragraphs": ["Building Windrush was hard.", "Pantry Planner too."]}),
-                     json.dumps({"paragraphs": ["Pantry Planner was hard.", "Windrush too."]})]
+    replies.queue = [json.dumps({"paragraphs": ["I'm a graduate and built Windrush.", "Pantry Planner too."]}),
+                     json.dumps({"paragraphs": ["I'm a graduate and built Pantry Planner.", "Windrush too."]})]
     letter = asyncio.run(agent.execute_tool("generate_cover_letter", {"job": AD, "persona": _with_barred_project()}))["letter"]
-    assert letter["paragraphs"][0] == "Pantry Planner was hard."
+    assert letter["paragraphs"][0] == "I'm a graduate and built Pantry Planner."
     assert "open on Pantry Planner instead" in replies.prompts[1]
 
 
