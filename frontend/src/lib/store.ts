@@ -12,6 +12,8 @@ interface Entry {
   error?: string;
   promise?: Promise<unknown>;
   at?: number;
+  /** Goes up on every notify, so a reader can tell whether it missed one. */
+  version: number;
   listeners: Set<Listener>;
 }
 
@@ -22,13 +24,14 @@ const keyOf = (url: string, init?: RequestInit) => `${init?.method ?? "GET"} ${u
 function entry(key: string): Entry {
   let e = entries.get(key);
   if (!e) {
-    e = { listeners: new Set() };
+    e = { version: 0, listeners: new Set() };
     entries.set(key, e);
   }
   return e;
 }
 
 function notify(e: Entry) {
+  e.version += 1;
   e.listeners.forEach((l) => l());
 }
 
@@ -102,19 +105,22 @@ interface Options {
 export function useResource<T>(url: string | null, { init, staleMs = 15_000 }: Options = {}) {
   const key = url ? keyOf(url, init) : null;
   const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const e = key ? entries.get(key) : undefined;
+  const rendered = e?.version ?? 0;
 
   useEffect(() => {
     if (!key || !url) return;
     const e = entry(key);
     e.listeners.add(rerender);
+    // Someone else's request can land after this render but before the line above; catch up on it.
+    if (e.version !== rendered) rerender();
     const stale = e.at === undefined || Date.now() - e.at > staleMs;
     if (!e.promise && (e.data === undefined || stale)) load(url, { init, force: true }).catch(() => {});
     return () => { e.listeners.delete(rerender); };
-    // `init` is a literal per call site; the key already captures its method.
+    // `init` is a literal per call site; the key already captures its method. `rendered` only matters on subscribing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const e = key ? entries.get(key) : undefined;
   return {
     data: e?.data as T | undefined,
     error: e?.data === undefined && !e?.promise ? e?.error : undefined,
