@@ -526,6 +526,7 @@ def _letter_findings(letter: dict, persona: dict, job: dict, research: str, hook
             + doc_check.check_style("cover_letter", letter)
             + doc_check.check_stock(letter)
             + doc_check.check_gap_talk(letter)
+            + doc_check.check_letter_ends(letter, persona, job)
             + doc_check.check_off_projects("cover_letter", letter, list(off_names))
             + [{"kind": "opening", "field": "paragraphs.0", "label": "First paragraph", "value": name,
                 "message": f"it names {name}, which the candidate keeps out of the opening"
@@ -678,6 +679,11 @@ def _issue_lines(findings: list[dict]) -> str:
                "gap": "cut it; only where the ad calls that skill essential, say instead what they have used that is close "
                       "and that they'd learn it on the job, with no negative and not in the first or last paragraph",
                "opening": "tell the paragraph's story from that project, using only what the candidate data states",
+               "employer_first": "put the candidate in it: start from what they've done or want to do, and keep the fact "
+                                 "about the employer only as part of a sentence about them",
+               "who": "say it in one clause of a sentence that's already there",
+               "wish": "say the one in the last paragraph another way ('I want to')",
+               "echo": "say it in the candidate's own everyday words",
                "length": f"rewrite it as 2 sentences of at most {doc_render.SUMMARY_CHARS} characters in all, keeping the "
                          "specialism and the strongest fact",
                "credit": "say so in a few plain words in that entry, keeping the rest",
@@ -825,50 +831,70 @@ _CV_RUBRIC = (
 
 _LETTER_RUBRIC = (
     "The letter is in the candidate's own plain voice; judge it as that, never make it more formal or reshape it. "
-    "1. WHY THIS JOB (first paragraph): it is about this job from its first sentence, names the employer in the first "
-    "two sentences, says which part of the work they'd like to do, and ties it to one thing they've done in a sentence "
-    "or two. Starting with a fact about what the employer or team does is right, and so is naming that past work here. A "
-    "fault: telling a project's story here, praise, the employer's own slogan, or a fact so general that another employer's "
-    "name could replace theirs, or a claim that a past project made them want this job, unless the candidate gave that "
-    "reason. 2. PROOF (the two middle paragraphs): each tells one thing the candidate built or did "
+    "1. OPENING (first paragraph): the candidate is in its first sentence; it says once, in a clause, who they are now "
+    "(their degree or their job); it says what the project or work is before or as it names it; and it names the "
+    "employer and ONE specific part of this job, in a sentence the candidate is also in. Each sentence picks up from "
+    "the one before. A fault: a sentence that only describes the employer, praise, the employer's own slogan, a fact so "
+    "general that another employer's name could replace theirs, a project's whole story, or a claim that a past project "
+    "made them want this job, unless the candidate gave that reason. 2. PROOF (the two middle paragraphs): each tells one thing the candidate built or did "
     "that is close to what the ad asks for: what the problem was, what they did and what came of it. The first is about the work paragraph 1 named: if one changes, so does the "
     "other. Exactly two "
     "proofs, of two different kinds of thing the ad asks for, no detail told twice. 3. GAPS: the letter doesn't bring "
     "up what the candidate lacks. The one exception is a skill the ad calls essential, and then only as one positive "
     "sentence beside the closest thing they have used; never in the first or last paragraph. 4. CLOSE: one or "
-    "two short sentences on what they'd like to do or learn in this job, then the thanks; no perks or salary. A fault: a "
-    "question for the team, an offer to talk something through, more than 30 words before the thanks, or a list of "
-    "several parts of the job. 5. VOICE: first person, everyday "
+    "two short sentences that come back to the work the first paragraph said they want, and nothing the letter hasn't "
+    "already mentioned; the thanks are added afterwards. A fault: a new part of the job, the ad's own wording, a "
+    "question for the team, an offer to talk something through, more than 30 words, perks or salary. 5. VOICE: first person, everyday "
     "words, mostly short sentences that lead on from each other. A fault: a sentence that explains what the story "
     "shows about the candidate ('both show the same discipline', 'that is the approach I'd bring'), a list of "
     "settings or tools, a feeling or motive the candidate data doesn't state, more than about four figures in the "
-    "whole letter, semicolons, clichés."
+    "whole letter, 'I'd like to' more than once in the whole letter, semicolons, clichés."
 )
 
-# The ways a letter's first sentence can start, each on the job itself. The code picks one for each job, because a
-# model left to choose starts every letter the same way; the same job always gets the same one, so writing its letter
-# again doesn't change its shape.
+# The ways a letter can open. Each starts from the candidate, because the reader knows their own company and not who is
+# writing: openings that described the employer first left the candidate out and read as three unconnected facts. The
+# code picks one for each job, because a model left to choose starts every letter the same way; the same job always
+# gets the same one, so writing its letter again doesn't change its shape.
 _LETTER_OPENINGS = {
-    "building": "The first sentence says what this employer or team is building or changing: ONE concrete fact from "
-                "the ad or the COMPANY RESEARCH.",
-    "work": "The first sentence says what the team this role joins does day to day and what that is for, as the ad "
-            "describes it, naming the employer.",
-    "problem": "The first sentence says, in plain words, what problem this employer's product or team deals with, and "
-               "for whom.",
+    "who": "ORDER: (a) who they are now, then straight on to the closest thing they've built or done; (b) what it does; "
+           "(c) how that is like one part of this employer's work, and that they'd like to do it there.",
+    "did": "ORDER: (a) start with 'I' and the closest thing they've built or done, told in everyday words; (b) what "
+           "it does or how it works, as far as it matters for this job; (c) who they are now and, in the same sentence, "
+           "which part of this employer's work is like it and that they'd like to do it.",
+    "want": "ORDER: (a) which ONE part of this job they'd like to do, naming the employer, with who they are now in the "
+            "same sentence; (b) the closest thing they've built or done, as the reason; (c) what the two have in common.",
+    "job": "ORDER: (a) take ONE thing this job involves, as concretely as the ad puts it, and say in the same sentence "
+           "that they've done something like it and where; (b) what that project or work is; (c) who they are now, and that they'd like to do this work at "
+           "this employer.",
 }
+_OPENING_RULES = (
+    "'Who they are now' is their degree subject and university in one clause if they graduated in the last few years, "
+    "else their present job; say it once, with the subject's capital letters, and never add a grade. It always shares its sentence with the work they've done or "
+    "the job they want, never with an unrelated fact added to fill it out. Never write a sentence that only describes the "
+    "employer: the employer already knows what it does, so an employer fact goes in a sentence the candidate is also in. "
+    "Say what a project is, and who it's for, before or as you name it. Each sentence picks up something from the one "
+    "before it. Name the work itself, never 'similar work', 'a similar problem' or 'do the same'. "
+)
 
-
-# What its last paragraph says before the thanks. A question for the team, or an offer to talk something through, read
-# as if it came from nowhere: the candidate said so of their own letter. Without a length of its own it runs to one
-# long sentence that lists several parts of the job.
-_LETTER_CLOSE = (
-    "one or two short, plain sentences, about 25 words and never over 30, on what they'd like to do or learn in this "
-    "job. Name ONE part of the work the ad describes that the letter hasn't named yet, following on from what the "
-    "letter has told. Say something a person would really want from this job, simply: not a list, no 'including', no "
-    "jargon, no praise, no promise about results. It is a statement: never a question for the team, never wanting to "
-    "hear, ask or learn how the team does something, never an offer to talk something through. Don't assume anything "
-    "about the team or its product that the ad doesn't say. No claim about the candidate's past, plans or feelings "
-    "that the candidate data doesn't state"
+# What its last paragraph says; the candidate's own thanks follow as a paragraph of their own. It comes back to what
+# the opening said. An ending that had to name a part of the job the letter hadn't mentioned read as if it came from
+# nowhere, and so did a question for the team or an offer to talk something through: the candidate said so of both.
+_LETTER_CLOSES = {
+    "team": "say what they've been doing this work on so far (their own projects, a small team, a placement: whatever "
+            "the letter's two stories were) and, joined to it, that they want to do it next with this employer's team. "
+            "Don't start with 'I want'",
+    "start": "say that the work the first paragraph named is what they want to start their career doing; if this job isn't "
+             "a graduate, junior or entry-level one, say it's what they want to keep doing",
+}
+_CLOSING_RULES = (
+    "one or two short, plain sentences, about 25 words and never over 30. Come back to the work the first paragraph "
+    "named, and add NOTHING the letter hasn't already mentioned: no new task, tool or part of the job. Talk about the "
+    "work itself rather than saying 'like' or 'the kind of work I did on' a project. Don't use "
+    "'I'd like to' here, and don't copy the ad's wording. Say it simply, as a person would: no praise, no jargon, no "
+    "promise about results. It is a statement: never a question for the team, never wanting to hear, ask or learn how "
+    "the team does something, never an offer to talk something through, never a sum-up of what the stories show. "
+    "Every sentence is about the candidate: never tell the employer what its customers or staff need. No "
+    "claim about the candidate's past, plans or feelings that the candidate data doesn't state"
 )
 
 
@@ -881,6 +907,11 @@ def _letter_opening(job: dict) -> str:
     return list(_LETTER_OPENINGS)[_job_number(job) % len(_LETTER_OPENINGS)]
 
 
+def _letter_close(job: dict) -> str:
+    """Which of _LETTER_CLOSES this job's letter uses."""
+    return list(_LETTER_CLOSES)[_job_number(job) // len(_LETTER_OPENINGS) % len(_LETTER_CLOSES)]
+
+
 def _letter_gaps(names, persona: dict) -> list[str]:
     """The skills the model says the ad calls essential and the profile doesn't show, for telling the candidate (the
     letter doesn't). One the profile does name is dropped: the model missed it."""
@@ -890,15 +921,17 @@ def _letter_gaps(names, persona: dict) -> list[str]:
 
 
 # How the candidate ends every letter.
-_CLOSING_LINE = "Thank you for your time and consideration and I hope to hear from you soon."
+_CLOSING_LINE = "Thank you for your time and consideration. I hope to hear from you soon."
+_SIGN_OFF = "Kind regards"
 
 
 def _with_closing_line(paragraphs: list[str]) -> list[str]:
-    """The letter's last paragraph ending on the candidate's closing line, in place of the thanks the model wrote."""
-    if not paragraphs or _CLOSING_LINE in paragraphs[-1]:
+    """The letter ending on the candidate's closing line, in a paragraph of its own, in place of any thanks the model
+    wrote."""
+    if not paragraphs or paragraphs[-1].strip() == _CLOSING_LINE:
         return paragraphs
     last = re.sub(r"(\s*(?:Thank you|Thanks|I hope|I look forward)\b[^.!]*[.!])+\s*$", "", paragraphs[-1].strip())
-    return paragraphs[:-1] + [f"{last} {_CLOSING_LINE}".strip()]
+    return [*paragraphs[:-1], *([last] if last else []), _CLOSING_LINE]
 
 
 async def _critique_cv_text(cv: dict, candidate: dict, job: dict, note: str = "") -> tuple[dict | None, list[str]]:
@@ -1395,13 +1428,13 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             },
             "salutation": "Dear Hiring Manager",
             "paragraphs": [],
-            "signoff": "Kind Regards,",
+            "signoff": _SIGN_OFF,
             "archetype": archetype,
             "subject": doc_render.letter_subject(job.get("title", ""), job.get("location", "")),
             "reason": reason,
         }
 
-        opening = _letter_opening(job)
+        opening, close = _letter_opening(job), _letter_close(job)
 
         # The candidate's own voice, from what they wrote before AI tools (a gap-year essay, job emails): what happened
         # and what they did about it, in everyday words. Described, not quoted: a sample letter's facts would leak into
@@ -1418,17 +1451,18 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "nothing of, as short names, for the candidate only ([] when there are none). "
             f"{VOICE}"
             "Write EXACTLY 4 paragraphs, 270-310 words in all and never under 250: "
-            "(1) WHY THIS JOB, about 70 words, about the job and not a project's story. "
+            "(1) OPENING, about 70 words: who is writing, why this job, and the closest thing they've already built or "
+            "worked on. "
             + (("The candidate has given their OWN REASON for wanting this job. Build the paragraph on it, in their words "
-                "as nearly as the grammar allows, and add no other reason or feeling. ") if reason
+                "as nearly as the grammar allows, and add no other reason or feeling. Say who they are now and name the "
+                "closest thing they've built. ") if reason
                else f"{_LETTER_OPENINGS[opening]} ") +
-            "Then ONE sentence, the only one in this paragraph with 'I'd like to', says which part of that work the candidate would like to do. "
-            "Then one or two sentences name the closest thing they've already built or worked on, what it is in a few "
-            "words, and what it has in common with this work, close enough that the reader sees the point at once. State "
-            "it as a likeness in your own words, never as a cause ('because I built', 'which made me want to') and never with "
-            "the phrase 'the closest thing'. Name the employer in the first two sentences. No praise, and don't repeat the "
-            "employer's slogan. It MUST fail the 'swap-the-company-name' test: if another employer's name could "
-            "replace theirs, it is too generic. NEVER begin with 'I am writing' or say what was hard or hardest. "
+            f"{_OPENING_RULES}"
+            "Say what their work and this job have in common in your own words, as a likeness, never as a cause ('because "
+            "I built', 'which made me want to') and never with the phrase 'the closest thing'. Use 'I'd like to' at most "
+            "ONCE in the whole letter, here. No praise, and don't repeat the employer's slogan. It MUST fail the "
+            "'swap-the-company-name' test: if another employer's name could replace theirs, it is too generic. NEVER "
+            "begin with 'I am writing' or say what was hard or hardest. "
             "(2) FIRST PROOF, about 95 words: the story of that closest thing, not repeating what paragraph 1 said. Say in "
             "a few words what it is and who it was for, what the problem was, what they did about it and what came of "
             "it. (3) SECOND PROOF, about 85 words, told the same way but starting differently: ONE other thing, for a "
@@ -1438,14 +1472,14 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
             "GAPS: say nothing in the letter about what the candidate hasn't done or used, never 'I haven't'. The one "
             "exception: a skill the ad calls essential, where the candidate data shows something close. Then ONE "
             "positive sentence in paragraph 2 or 3 says what they've used and that they'd learn the other on the job. "
-            f"(4) CLOSE: {_LETTER_CLOSE}. No other thanks, then this sentence, word for word, which those 30 words don't "
-            f"count: '{_CLOSING_LINE}' No perks, benefits, salary or working hours. "
+            f"(4) CLOSE: {_LETTER_CLOSES[close]}. {_CLOSING_RULES}. No thanks and no sign-off line: they're added "
+            "afterwards. No perks, benefits, salary or working hours. "
             "FACTS: figures ONLY from the candidate data, the ad or the company research; never invent, estimate or "
             "round one, and never claim more than the data says. No clichés or buzzwords. Do NOT use any of "
             "these words: delve, testament, tapestry, landscape, foster, underscore, beacon, synergy, pivotal, "
             "intricate, unleash, elevate, seamless, robust, leverage. No placeholders. "
             "Salutation: 'Dear Hiring Manager' (no comma) unless a named contact is provided. Sign-off: "
-            "'Kind Regards,'."
+            f"'{_SIGN_OFF}'."
             + (f"\n\nDirectives from user: {directives}" if directives else "")
         )
         data = await _llm_json(
@@ -1514,15 +1548,15 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
 
         # The candidate's own sign-off and closing line, whatever the model or a revision wrote, and the salutation
         # as a heading (no comma).
-        letter["signoff"] = "Kind Regards,"
+        letter["signoff"] = _SIGN_OFF
         letter["salutation"] = (letter.get("salutation") or "Dear Hiring Manager").strip().rstrip(",")
         if data:
             letter["paragraphs"] = _with_closing_line(letter["paragraphs"])
 
         (logger.warning if data is None else logger.info)(
-            "cover_letter: llm_used=%s, paragraphs=%d, opening=%s, archetype=%s, level=%s, critique=%d issues %s, revision=%s "
+            "cover_letter: llm_used=%s, paragraphs=%d, opening=%s, close=%s, archetype=%s, level=%s, critique=%d issues %s, revision=%s "
             "| job=%r",
-            data is not None, len(letter["paragraphs"]), "reason" if reason else opening, archetype, level, len(review["issues"]),
+            data is not None, len(letter["paragraphs"]), "reason" if reason else opening, close, archetype, level, len(review["issues"]),
             "kept" if review["kept"] else "not kept", revision, (job.get("title") or "")[:60],
         )
 

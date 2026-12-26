@@ -363,7 +363,7 @@ def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
         "salutation": (letter.get("salutation") or "Dear Hiring Manager").strip().rstrip(","),
         "subject": (letter.get("subject") or "").strip(),
         "paragraphs": paragraphs,
-        "signoff": (letter.get("signoff") or "Kind Regards,").strip(),
+        "signoff": (letter.get("signoff") or "Kind regards").strip(),
     }
 
 
@@ -477,7 +477,7 @@ def _fallback_pdf(doc_type: str, doc: dict) -> str:
         # fpdf2 prints the name as the heading; who it's to opens the text, as in the letter's left column.
         head = ([data["headline"]] if data["headline"] else []) + [c["text"] for c in data["contact_lines"]]
         body = ["\n".join(data["recipient_lines"])] if data["recipient_lines"] else []
-        body += [data["salutation"], *([data["subject"]] if data["subject"] else []), *data["paragraphs"], data["signoff"], data["candidate_name"] + "."]
+        body += [data["salutation"], *([data["subject"]] if data["subject"] else []), *data["paragraphs"], data["signoff"], data["candidate_name"]]
         text = "\n".join(head) + "\n\n" + "\n\n".join(body)
         return pdf_generator.generate_pdf("cover_letter", text, {"name": data["candidate_name"]})
     data = build_cv_template_data(doc)
