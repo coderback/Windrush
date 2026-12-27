@@ -1551,7 +1551,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         letter["signoff"] = _SIGN_OFF
         letter["salutation"] = (letter.get("salutation") or "Dear Hiring Manager").strip().rstrip(",")
         if data:
-            letter["paragraphs"] = _with_closing_line(letter["paragraphs"])
+            letter["paragraphs"] = _with_closing_line([doc_check.abbreviate(p) for p in letter["paragraphs"]])
 
         (logger.warning if data is None else logger.info)(
             "cover_letter: llm_used=%s, paragraphs=%d, opening=%s, close=%s, archetype=%s, level=%s, critique=%d issues %s, revision=%s "
@@ -1635,8 +1635,9 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "You are an expert CV writer for the 2026 ATS-driven graduate market. Return ONLY a JSON "
                 "object (no prose, no code fences) using EXACTLY this shape: " + _CVDOC_SCHEMA + ". "
                 "Tailor to the target job: reorder and reword to mirror the job's exact, conventional keywords. "
-                "ATS RULES: use standard industry skill names and SPELL OUT acronyms next to the abbreviation, "
-                "e.g. 'Search Engine Optimization (SEO)'. Keep every date exactly as the candidate data gives it "
+                "ATS RULES: use standard industry skill names. ABBREVIATIONS ONLY: write AI, API, LLM, ML, UX, CI/CD and "
+                "every other technical term that has one as the abbreviation alone, never the full name and never both, "
+                "as in 'large language model (LLM)'. Keep every date exactly as the candidate data gives it "
                 "(MM/YYYY); never reformat one. "
                 "BULLETS: the ONE role most relevant to this job gets 3 bullets whenever its data holds three or "
                 "more distinct achievements (up to 3 for the ONE role, fewer only when the data has fewer); every "
@@ -1753,7 +1754,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                     if kept:
                         cv = revised
         cv, credited = _add_credits(cv, persona)
-        cv = _say_my_own(cv, persona)
+        cv = doc_check.abbreviate_cv(_say_my_own(cv, persona))
         cv["seniority"] = level  # drives section order in the renderer
 
         # Diagnostic: confirms how often the bad-JSON fallback fires AND whether the

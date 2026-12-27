@@ -538,3 +538,42 @@ def test_a_cv_entry_has_to_credit_the_team(description, credited):
     persona = {"projects": [{"name": "Atlas: Route Planner"}], "custom_directives": "Atlas was a team entry."}
     found = doc_check.check_credit({"projects": [{"name": "Atlas: Route Planner", "description": description}]}, persona)
     assert (found == []) is credited
+
+
+@pytest.mark.parametrize("before,after", [
+    ("Used one large language model (LLM) call per page", "Used one LLM call per page"),
+    ("A large language model (LLM) reads each filing", "An LLM reads each filing"),
+    ("Built a machine learning model", "Built an ML model"),
+    ("Finds a stock keeping unit (SKU)", "Finds a SKU"),
+    ("Gives non-player characters (NPCs) a memory", "Gives NPCs a memory"),
+    ("Trained graph convolutional networks (GCN)", "Trained GCNs"),
+    ("Scored 0.498 intersection over union (IoU)", "Scored 0.498 IoU"),
+    ("Built continuous integration and delivery (CI/CD), with tests in continuous integration", "Built CI/CD, with tests in CI"),
+    ("Uses fourth-order Runge–Kutta (RK4) steps", "Uses RK4 steps"),
+    ("Tutored the Machine Learning module", "Tutored the Machine Learning module"),
+    ("Kept GNNs (PyTorch Geometric) and a hackathon version (SQLite)", "Kept GNNs (PyTorch Geometric) and a hackathon version (SQLite)"),
+    ("", ""),
+])
+def test_technical_terms_are_written_as_the_abbreviation_alone(before, after):
+    assert doc_check.abbreviate(before) == after
+    assert doc_check.abbreviate(after) == after
+
+
+def test_a_cvs_names_keep_their_full_form():
+    cv = {"summary": "Engineer in artificial intelligence (AI).", "headline": "",
+          "experience": [{"title": "User Experience (UX) Researcher", "employer": "Machine Learning Ltd", "bullets": ["Led user experience (UX) work"]},
+                         {"title": "Machine Learning Engineer", "employer": "Acme", "bullets": []}],
+          "projects": [{"name": "Machine learning (ML) notes", "description": "A machine learning guide.", "tech": ["Model Context Protocol (MCP)"]}],
+          "skills": [{"category": "Machine Learning", "items": ["Natural Language Processing", "NLP", "Python"]}],
+          "education": [{"degree": "MSc Artificial Intelligence (AI)"}]}
+    out = doc_check.abbreviate_cv(cv)
+    assert out["summary"] == "Engineer in AI."
+    assert [(r["title"], r["employer"], r["bullets"]) for r in out["experience"]] == [
+        ("UX Researcher", "Machine Learning Ltd", ["Led UX work"]), ("Machine Learning Engineer", "Acme", [])]
+    assert out["projects"] == [{"name": "Machine learning (ML) notes", "description": "An ML guide.", "tech": ["MCP"]}]
+    assert out["skills"] == [{"category": "ML", "items": ["NLP", "Python"]}] and out["education"] == cv["education"]
+
+
+def test_an_abbreviation_counts_as_the_ads_keyword():
+    assert doc_check.terms_in("machine learning, large language models, natural language processing, continuous integration") \
+        == doc_check.terms_in("ML, LLMs, NLP, CI")

@@ -9,7 +9,7 @@ import re
 import fitz  # pymupdf
 import pytest
 
-from app import agent, doc_render, pdf_generator
+from app import agent, doc_check, doc_render, pdf_generator
 
 # A graduate profile shaped like a real one: portfolio-style project prose (headers, <br>, first
 # person, a "Technologies" section), one internship, and more skill groups than the CV has room for.
@@ -231,7 +231,7 @@ def test_the_model_tailors_the_cv_but_cannot_touch_contact_details_education_or_
     assert cv["summary"] == "Computer Science graduate specialising in Python back-end services."  # tailored
     assert cv["contact"] == base["contact"]
     assert cv["education"] == base["education"]                 # the model was sent the profile's own shape
-    assert cv["skills"] == base["skills"]                       # one skill is too few to be a choice
+    assert cv["skills"] == doc_check.abbreviate_cv(base)["skills"]   # one skill is too few to be a choice
     assert [(p["name"], p["link"], p["tech"]) for p in cv["projects"]] == [
         ("Rail Delay Forecaster", "rail-delays.example.app", ["Python", "PyTorch"]),
         ("Pantry Planner (meal planning)", "https://github.com/samokafor/pantry-planner", ["Next.js"]),
@@ -902,3 +902,10 @@ def test_pdf_requests_are_validated(client):
     assert client.post("/documents/pdf", json={"type": "cv"}).status_code == 400
     assert client.get("/documents/not-a-doc-id/download").status_code == 400
     assert client.get(f"/documents/{'0' * 32}/download").status_code == 404
+
+
+def test_a_cv_is_written_with_abbreviations_only(llm):
+    llm.reply = _reply_with("An artificial intelligence (AI) meal planner.", "Built a machine learning (ML) model")
+    cv = _tailored_cv(_founder())
+    assert "ABBREVIATIONS ONLY" in llm.prompts[0] and "SPELL OUT" not in llm.prompts[0]
+    assert cv["projects"][0]["description"].startswith("An AI meal planner.") and cv["experience"][0]["bullets"][0].startswith("Built an ML model")
