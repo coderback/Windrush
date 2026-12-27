@@ -39,6 +39,20 @@ CASES = [
     ("Please tell us whether you will require sponsorship.", UNKNOWN),
     ("Join our sponsorship team managing brand partnerships.", UNKNOWN),
     ("", UNKNOWN),
+    # Sponsoring a security clearance says nothing about visas
+    ("Prior clearance is not required—we will sponsor and support you.", UNKNOWN),
+    ("We would like an active Security Clearance, however, we will consider sponsoring new clearances for candidates "
+     "that meet our technical requirements.", UNKNOWN),
+    ("We are happy to sponsor you through SC.", UNKNOWN),
+    ("We cannot sponsor security clearance, so you must hold it already.", UNKNOWN),
+    ("Software Engineer, eDV sponsorship is available.", UNKNOWN),
+    # ...but the visa wording beside it still counts
+    ("We will sponsor your SC clearance but cannot offer visa sponsorship.", NOT_OFFERED),
+    ("We can sponsor your visa and your SC clearance.", OFFERED),
+    ("We are unable to sponsor SC clearance or visas.", NOT_OFFERED),
+    ("You must be eligible for SC clearance and no sponsorship is available.", NOT_OFFERED),
+    ("As the role needs SC clearance, we are unable to sponsor candidates.", NOT_OFFERED),
+    ("We will sponsor your clearance, but you must be a British citizen.", NOT_OFFERED),
 ]
 
 

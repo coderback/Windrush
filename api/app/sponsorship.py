@@ -8,7 +8,8 @@ makes it 'offered'; otherwise the ad doesn't say (''). The deciding sentence is 
 
 Clearance: SC and DV vetting usually need years of UK residence (often five), so for a candidate
 who needs sponsorship they rule a job out as surely as "no sponsorship" does. BPSS, the basic
-check, is not flagged.
+check, is not flagged. An employer can sponsor a clearance too ("we will sponsor your SC clearance"),
+which says nothing about visas, so that wording is set aside before the sponsorship patterns run.
 """
 import html
 import re
@@ -49,6 +50,14 @@ _CLEARANCES = [  # most demanding first
     ("NPPV", re.compile(r"\bNPPV\s*\d?\b", re.I)),
     ("unspecified", re.compile(r"\b(?:security|government)\s+clearance\b", re.I)),
 ]
+# "Sponsor" with a clearance as its object: "sponsoring new clearances", "sponsor you through SC", "eDV sponsorship".
+_VISA = r"(?:visas?|work\s+permits?|immigration|skilled\s+worker|right\s+to\s+work)"
+_VETTED = r"(?:clearances?|vetting|(?-i:e?DV|SC|NPPV))\b"
+_CLEARANCE_SPONSOR = re.compile(
+    rf"\bsponsor(?:s|ing|ed|ship)?\s+(?:(?!{_VISA}\b)[\w’'-]+\s+){{0,5}}?{_VETTED}(?!(?:\s+\w+){{0,2}}?\s+(?:or|and)\s+(?:\w+\s+)?{_VISA})"
+    rf"|\b{_VETTED}\s+sponsor(?:s|ing|ed|ship)?\b", re.I)
+# "Prior clearance is not required - we will sponsor and support you": what is sponsored is the clearance just mentioned.
+_WILL_SPONSOR = re.compile(r"\b(?:can|will|able\s+to|happy\s+to|willing\s+to|open\s+to|prepared\s+to)\s+(?:consider\s+)?sponsor(?:ing)?\b", re.I)
 _NOT_REQUIRED = re.compile(r"\b(?:no|not|without|isn[’']t)\b[^.;:!?]{0,30}$", re.I)
 _BPSS = re.compile(r"\bBPSS\b|baseline\s+personnel\s+security", re.I)
 _EVIDENCE_CHARS = 220
@@ -64,6 +73,14 @@ class Signals:
 def _sentences(text: str) -> list[str]:
     text = re.sub(r"<[^>]+>", " ", html.unescape(text or "")).replace("\xa0", " ")
     return [s.strip() for s in _SENTENCE.split(text) if s and s.strip()]
+
+
+def without_clearance_sponsorship(sentence: str) -> str:
+    """The sentence less any wording about sponsoring a security clearance, which isn't about visas."""
+    left = _CLEARANCE_SPONSOR.sub(" ", sentence)
+    if re.search(_VETTED, sentence, re.I) and not re.search(rf"\b{_VISA}\b", sentence, re.I):
+        left = _WILL_SPONSOR.sub(" ", left)
+    return left
 
 
 def _evidence(sentence: str) -> str:
@@ -86,9 +103,10 @@ def classify(title: str, description: str) -> Signals:
     offered = not_offered = ""
     clearance_rank = len(_CLEARANCES)
     for sentence in _sentences(f"{title or ''}.\n{description or ''}"):
-        if not not_offered and any(p.search(sentence) for p in _NOT_OFFERED):
+        about_visas = without_clearance_sponsorship(sentence)
+        if not not_offered and any(p.search(about_visas) for p in _NOT_OFFERED):
             not_offered = sentence
-        elif not offered and any(p.search(sentence) for p in _OFFERED):
+        elif not offered and any(p.search(about_visas) for p in _OFFERED):
             offered = sentence
         level = _clearance(sentence)
         if level:

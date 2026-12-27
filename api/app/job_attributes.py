@@ -38,7 +38,7 @@ _SYSTEM = """You read one job advert and extract facts about THIS role for a job
   Words naming a place, a team or other people are not this role's rank: "Head Office", "work alongside senior engineers", "reporting to the Head of Data". Someone who runs a graduate or apprentice scheme (e.g. "Graduate Recruitment Manager") is not a graduate.
 "years_experience_min": the minimum years of experience the candidate must have, as an integer (0 if the advert says none is needed), or null if it doesn't say. Use a required figure over a preferred one; ignore the company's age and other people's experience.
 "degree": "required" if a degree is required, "preferred" if one is only preferred or desirable, otherwise "not_mentioned".
-"sponsorship": "offered" if the advert says visa sponsorship is available for this role, "not_offered" if it says it isn't (including requiring the right to work without sponsorship, or nationals only), otherwise "not_stated". "You must have the right to work in the UK" on its own is "not_stated".
+"sponsorship": "offered" if the advert says visa sponsorship is available for this role, "not_offered" if it says it isn't (including requiring the right to work without sponsorship, or nationals only), otherwise "not_stated". "You must have the right to work in the UK" on its own is "not_stated". Sponsoring a security clearance ("we will sponsor your SC clearance") is not visa sponsorship: "not_stated".
 "sponsorship_quote": the sentence from the advert, copied exactly, that decides sponsorship; "" if not_stated.
 "clearance": the security vetting this role requires: "DV", "SC", "NPPV", "other" or "none". A basic check (BPSS, DBS, background check) is "none".
 "clearance_quote": the sentence from the advert, copied exactly, that states the clearance; "" if none.
@@ -73,6 +73,9 @@ def parse(raw: dict | None, title: str, description: str) -> dict | None:
     degree = raw.get("degree") if raw.get("degree") in DEGREES else None
     sponsorship = {"offered": signals.OFFERED, "not_offered": signals.NOT_OFFERED}.get(raw.get("sponsorship"), "")
     sponsorship_quote = raw.get("sponsorship_quote") if sponsorship and _quoted(raw.get("sponsorship_quote"), ad) else ""
+    left = signals.without_clearance_sponsorship(sponsorship_quote)
+    if left != sponsorship_quote and signals.classify("", left).sponsorship != sponsorship:
+        sponsorship_quote = ""      # the quote is about sponsoring a clearance, not a visa
     if not sponsorship_quote:
         sponsorship = ""
     clearance = raw.get("clearance") if raw.get("clearance") in _CLEARANCES else "none"
