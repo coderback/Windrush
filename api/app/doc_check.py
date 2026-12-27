@@ -49,7 +49,7 @@ _TERMS: dict[str, tuple[str, ...]] = {
     # Cloud / DevOps
     "AWS": ("Amazon Web Services",), "Azure": ("Microsoft Azure",), "GCP": ("Google Cloud", "Google Cloud Platform"),
     "Docker": (), "Kubernetes": ("k8s",), "Terraform": (), "Ansible": (), "Jenkins": (),
-    "GitHub Actions": (), "GitLab CI": (), "CI/CD": ("CI CD", "continuous integration", "continuous delivery"),
+    "GitHub Actions": (), "GitLab CI": (), "CI/CD": ("CI CD", "CI", "continuous integration", "continuous delivery"),
     "Linux": (), "Nginx": (), "serverless": (), "Prometheus": (), "Grafana": (), "Datadog": (),
     "microservices": ("microservice",), "distributed systems": (),
     # Testing / tools / practice
@@ -62,7 +62,7 @@ _TERMS: dict[str, tuple[str, ...]] = {
 # Ordinary words as well as technology names: matched only with this exact capitalisation.
 _CASE_SENSITIVE = {"Go", "Swift", "Spark", "R", "Rust", "Ruby", "Dart", "Julia", "Excel", "Node", "Rails",
                    "Agile", "Scrum", "React", "Angular", "Flask", "Jest", "Looker", "Snowflake", "JS", "TS",
-                   "ML", "REST", "RESTful", "Redux", "Elixir", "Scala", "Kotlin"}
+                   "ML", "CI", "REST", "RESTful", "Redux", "Elixir", "Scala", "Kotlin"}
 
 
 # Practices and fields rather than tools: they count as the ad's keywords, but naming one isn't a
@@ -200,6 +200,100 @@ BANNED_WORDS = ("delve", "testament", "tapestry", "landscape", "foster", "unders
                 "pivotal", "intricate", "unleash", "elevate", "seamless", "robust", "leverage", "spearhead",
                 "cutting-edge", "passionate", "results-driven", "detail-oriented", "highly motivated")
 _BANNED_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")\w*", re.IGNORECASE)
+
+
+# ── Abbreviations ──────────────────────────────────────────────────────────────────
+# The user's rule: abbreviations only, never the full name, nor both side by side. The full names worth replacing
+# wherever they turn up; any other is replaced only when its abbreviation follows it in brackets.
+
+_SHORT_FORMS = tuple((re.compile(rf"\b(?:{full}){'(s)?' if plural else '()'}\b(?: \({re.escape(short)}s?\))?", re.I), short) for full, short, plural in (
+    (r"continuous integration(?: and|,|/| ?&) ?(?:continuous )?(?:delivery|deployment)", "CI/CD", False),
+    (r"continuous integration", "CI", False),
+    (r"artificial intelligence", "AI", False),
+    (r"explainable (?:AI|artificial intelligence)(?= \(XAI\))", "XAI", False),
+    (r"machine learning", "ML", False),
+    (r"natural language processing", "NLP", False),
+    (r"large language model", "LLM", True),
+    (r"application programming interface", "API", True),
+    (r"model context protocol", "MCP", False),
+    (r"user experience", "UX", False),
+    (r"non-player character", "NPC", True),
+    (r"server-side request forgery", "SSRF", False),
+    (r"gradient-weighted class activation mapping", "Grad-CAM", False),
+    (r"(?:area under the )?receiver operating characteristic(?: area under the)? curve(?= \(ROC-AUC\))", "ROC-AUC", False),
+    (r"area under the precision-recall curve(?= \(AUC-PR\))", "AUC-PR", False),
+    (r"(?:(?:fourth|4th)-order )?Runge[-–]Kutta(?= \(RK4\))", "RK4", False),
+))
+_IN_BRACKETS = re.compile(r" \(([A-Z][A-Za-z0-9/&-]{1,9})\)")
+_SMALL_WORDS = {"of", "and", "the", "for", "in", "on", "over", "to", "a", "an", "with", "by"}
+# Said as a word, or starting with a consonant sound, so "a" goes before them.
+_SAID_AS_WORDS = ("SQL", "SKU", "RAG", "REST", "SaaS", "RAM", "ROC", "LoRA", "SHAP", "LIME", "NASA", "SOLID", "MATLAB")
+
+
+def _full_name_before(text: str, short: str) -> int | None:
+    """Where the full name that `short` stands for starts, when `text` ends with it: each of its letters begins a word."""
+    plain = short[:-1] if short.endswith("s") and short[:-1].isupper() else short
+    letters = [c.lower() for c in plain if c.isalpha()]
+    words = list(re.finditer(r"[A-Za-z][\w'’]*", re.split(r"[.,;:()]", text)[-1]))
+    base = len(text) - len(re.split(r"[.,;:()]", text)[-1])
+    if len(letters) < 2:
+        return None
+    for w in reversed(words):
+        if letters and w[0][0].lower() == letters[-1]:
+            letters.pop()
+            if not letters:
+                return base + w.start()
+        elif w[0].lower() not in _SMALL_WORDS:
+            return None
+    return None
+
+
+def abbreviate(text: str, names: bool = False) -> str:
+    """The text with technical terms as their abbreviation alone. "Machine Learning" in capitals is left in prose, where
+    it's part of a title or a module's name; `names` is for a list of skills, where it's the skill."""
+    if not text:
+        return text
+
+    def put(m: re.Match, short: str) -> str:
+        words = [w for w in re.split(r"[\s/&-]+", re.sub(r"\(.*", "", m[0])) if w and w.lower() not in _SMALL_WORDS]
+        if not names and "(" not in m[0] and all(w[0].isupper() for w in words):
+            return m[0]
+        return "\0" + short + (m[1] or "")
+    for rx, short in _SHORT_FORMS:
+        text = rx.sub(lambda m, short=short: put(m, short), text)
+    done = 0
+    while m := _IN_BRACKETS.search(text, done):
+        at = _full_name_before(text[:m.start()], m[1])
+        done = m.end()
+        if at is not None:
+            many = m[1].isupper() and m[1][-1] != "S" and re.search(r"[^s]s$", text[:m.start()])
+            text = text[:at] + "\0" + m[1] + ("s" if many else "") + text[m.end():]
+            done = at + 1
+
+    def article(m: re.Match) -> str:
+        vowel = m[2][0] in "AEFHILMNORSX" and not m[2].startswith(_SAID_AS_WORDS)
+        return ("An" if m[1][0] == "A" else "an") + " " + m[2] if vowel else m[1][0] + " " + m[2]
+    return re.sub(r"\b([Aa]n?) \0(\S+)", article, text).replace("\0", "")
+
+
+def abbreviate_cv(cv: dict) -> dict:
+    """The CV with abbreviations only. Names stay as they are: employers, projects, degrees, certificates, and a job title
+    unless it gives both forms."""
+    out = {**cv}
+    for key in ("summary", "headline"):
+        if cv.get(key):
+            out[key] = abbreviate(cv[key])
+    if cv.get("experience"):
+        out["experience"] = [{**r, "title": abbreviate(r.get("title") or ""), "bullets": [abbreviate(b) for b in r.get("bullets") or []]}
+                             for r in cv["experience"]]
+    if cv.get("projects"):
+        out["projects"] = [{**p, "description": abbreviate(p.get("description") or ""),
+                            "tech": [abbreviate(t, names=True) for t in p.get("tech") or []]} for p in cv["projects"]]
+    if cv.get("skills"):
+        out["skills"] = [{**g, "category": abbreviate(g.get("category") or "", names=True),
+                          "items": list(dict.fromkeys(abbreviate(s, names=True) for s in g.get("items") or []))}
+                         for g in cv["skills"]]
+    return out
 
 
 # ── The checks ────────────────────────────────────────────────────────────────────────────────
