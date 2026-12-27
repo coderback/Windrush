@@ -45,6 +45,17 @@ def test_the_answer_is_validated(overrides, field, expected):
     assert job_attributes.parse(_answer(**overrides), "Graduate Engineer", AD)[field] == expected
 
 
+@pytest.mark.parametrize("sentence, reading, kept", [
+    ("Prior clearance is not required—we will sponsor and support you.", "not_offered", ""),
+    ("We will consider sponsoring new clearances for strong candidates.", "offered", ""),
+    ("We will sponsor your SC clearance but cannot offer visa sponsorship.", "not_offered", "not_offered"),
+    ("Clearance needed; we sponsor it, but only for sole UK nationals.", "not_offered", "not_offered"),
+])
+def test_sponsoring_a_clearance_is_not_read_as_a_visa(sentence, reading, kept):
+    answer = _answer(sponsorship=reading, sponsorship_quote=sentence)
+    assert job_attributes.parse(answer, "Engineer", f"{AD} {sentence}")["sponsorship"] == kept
+
+
 @pytest.mark.parametrize("raw", [None, [], "junior", {}, {"seniority": "?", "sponsorship": "offered"}])
 def test_an_unusable_answer_is_none(raw):
     assert job_attributes.parse(raw, "Engineer", AD) is None
