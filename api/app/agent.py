@@ -672,12 +672,14 @@ def _finding_keys(findings: list[dict]) -> set[tuple[str, str]]:
 
 
 # How a CV says one of the ad's set phrases (doc_check._PHRASES). Left to itself the model made it the subject ("The API
-# design syncs a log"), and turned "Designed" into "Led".
+# design syncs a log"), and turned "Designed" into "Led", or "Designed and built" into "Did".
 _PHRASE_RULES = (
-    "It names work the candidate did ('Did the API design for…', 'Built the data pipelines that…', '…, from data modelling "
-    "to deployment'), never what the software is or does ('The API design syncs…', 'Its data pipelines import…'). It never "
-    "raises their part: no 'led' or 'owned' the candidate data doesn't state. Say each phrase once in the whole CV, in the "
-    "one place that shows it best, and leave it out if it only fits awkwardly"
+    "Keep the verb that work already has and put the phrase beside it ('Designed and built a database, including the data "
+    "modelling for…', 'Built the data pipelines that…', 'Built the service, from API design to deployment'). Never swap "
+    "'Owned', 'Led', 'Designed' or 'Built' for 'Did', 'Handled' or 'Contributed to', and never write 'led' or 'owned' where "
+    "the candidate data doesn't. The phrase names work the candidate did, never what the software is or does ('The API "
+    "design syncs…', 'Its data pipelines import…'). Say each phrase once in the whole CV, in the one place that shows it "
+    "best, and leave it out if it only fits awkwardly"
 )
 
 
@@ -701,8 +703,9 @@ def _issue_lines(findings: list[dict]) -> str:
                "as_asked": "rewrite it to the length and the parts the question asks for, keeping the strongest facts",
                "figures": "keep the one or two that matter most and say the rest in words",
                "own_company": "say so once in its first bullet in a few plain words, keeping the rest",
-               "phrase": f"where the work described really is that, say “{f['value']}” once in place of a looser word, "
-                         f"keeping the rest and the length; where it isn't, leave it exactly as it is. {_PHRASE_RULES}",
+               "phrase": f"where the work described really is that, say “{f['value']}” once, in one of the entries quoted "
+                         "here, keeping its other words and about its length; where it isn't, leave it exactly as it is. "
+                         f"{_PHRASE_RULES}",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
@@ -808,11 +811,59 @@ def _word_count(value) -> int:
     return sum(len(s.split()) for s in doc_check._flatten(value))
 
 
+# The verbs that say how much of the work was the candidate's, and the ones that claim the most.
+_PART_VERBS = re.compile(r"\b(?:owned|led|founded|architected|designed|built|rebuilt|developed|created|implemented)\b", re.I)
+_LEAD_VERBS = {"owned", "led", "founded", "architected"}
+
+
+def _changes_part(before: str, after: str) -> bool:
+    """Whether a rewording drops a verb that says what the candidate did, or adds one that claims more."""
+    was, now = ({v.lower() for v in _PART_VERBS.findall(t)} for t in (before, after))
+    return bool(was - now or (now - was) & _LEAD_VERBS)
+
+
+def _flagged_only(cv: dict, revised: dict, findings: list[dict]) -> dict:
+    """
+    The revision with every line no finding names put back as it was: told to fix one entry, the model also reworded
+    others ("Owned the engine" became "Handled the engine"). A line changed only to say the ad's phrase is put back too
+    when that changed the candidate's part in the work.
+    """
+    kinds: dict[str, set[str]] = {}
+    for f in findings:
+        for field in f.get("fields") or [f["field"]]:
+            kinds.setdefault(field, set()).add(f["kind"])
+
+    def pick(field: str, before, after):
+        why = kinds.get(field)
+        if not why or (why == {"phrase"} and _changes_part(str(before), str(after))):
+            return before
+        return after
+
+    out = copy.deepcopy(revised)
+    out["summary"] = pick("summary", cv.get("summary"), revised.get("summary"))
+    for i, (was, now) in enumerate(zip(cv.get("experience") or [], out.get("experience") or [])):
+        here = {k: v for k, v in kinds.items() if k.startswith(f"experience.{i}.")}
+        # A role's credit may go in any of its bullets, and an unknown employer is about all of them.
+        if f"experience.{i}.employer" in here or any(v & {"credit", "own_company"} for v in here.values()):
+            continue
+        before, after = was.get("bullets") or [], now.get("bullets") or []
+        if len(before) == len(after):
+            now["bullets"] = [pick(f"experience.{i}.bullets.{j}", b, a) for j, (b, a) in enumerate(zip(before, after))]
+        elif all(v == {"phrase"} for v in here.values()):   # nothing to take out, so no bullet should have gone
+            now["bullets"] = before
+    for i, (was, now) in enumerate(zip(cv.get("projects") or [], out.get("projects") or [])):
+        if f"projects.{i}.name" not in kinds:
+            for key in ("description", "tech"):
+                if key in now:
+                    now[key] = pick(f"projects.{i}.{key}", was.get(key), now[key])
+    return out
+
+
 async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: dict, note: str = "") -> dict | None:
     """
     One targeted pass over the CV's free text to fix what the document check flagged: claims the
     candidate data doesn't back, and machine-sounding words. Returns the CV with the revised summary,
-    bullets and project text, or None when the reply doesn't keep the CV's shape.
+    bullets and project text, or None when the reply doesn't keep the CV's shape. Only what was flagged changes.
     """
     data = await _llm_json(
         system=(
@@ -828,7 +879,8 @@ async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: 
         max_tokens=2048,
         label="revise_cv",
     )
-    return _merge_cv_text(cv, data)
+    revised = _merge_cv_text(cv, data)
+    return None if revised is None else _flagged_only(cv, revised, findings)
 
 
 _CV_RUBRIC = (
