@@ -602,8 +602,8 @@ def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
                             "paragraphs": paragraphs, "signoff": "Kind Regards,"})
     html = doc_render.render_letter_html(_cover_letter())
 
-    # The closing paragraph isn't dropped, and the thanks come after it.
-    assert _letter_body(html) == ["Dear Hiring Manager", *paragraphs, agent._CLOSING_LINE]
+    # The closing paragraph isn't dropped, and the thanks finish it.
+    assert _letter_body(html) == ["Dear Hiring Manager", *paragraphs[:-1], f"{paragraphs[-1]} {agent._CLOSING_LINE}"]
     assert 'Sam <span class="last">Okafor</span></h1>' in html            # the surname in the accent colour
     assert '<p class="headline">Computer Science Graduate</p>' in html
     assert ">Bristol.</p>" in html and 'href="mailto:sam@example.com"' in html and 'href="tel:+447700900456"' in html
@@ -626,14 +626,19 @@ def test_cover_letter_renders_every_paragraph_and_the_contact_block(llm):
 def test_the_letter_ends_on_the_candidates_closing_line(llm, close):
     llm.reply = json.dumps({"headline": "Computer Science Graduate", "salutation": "Dear Hiring Manager",
                             "paragraphs": _letter_paragraphs()[:3] + [close], "signoff": "Kind Regards,"})
-    assert _cover_letter()["paragraphs"][-2:] == [
-        "I'd welcome the chance to talk.", "Thank you for your time and consideration. I hope to hear from you soon."]
+    paragraphs = _cover_letter()["paragraphs"]
+    assert len(paragraphs) == 4
+    assert paragraphs[-1] == ("I'd welcome the chance to talk. "
+                              "Thank you for your time and consideration. I hope to hear from you soon.")
 
 
-def test_a_last_paragraph_of_only_thanks_isnt_left_empty():
+def test_thanks_alone_join_the_paragraph_before_them():
     line = agent._CLOSING_LINE
-    assert agent._with_closing_line(["I build engines.", "Thank you for reading."]) == ["I build engines.", line]
-    assert agent._with_closing_line(["I build engines.", line]) == ["I build engines.", line]
+    joined = ["I am a graduate.", f"I build engines. {line}"]
+    for last in ("Thank you for reading.", line):
+        assert agent._with_closing_line(["I am a graduate.", "I build engines.", last]) == joined
+    assert agent._with_closing_line(joined) == joined
+    assert agent._with_closing_line([line]) == [line] and agent._with_closing_line([]) == []
 
 
 @pytest.mark.parametrize("title, location, subject", [

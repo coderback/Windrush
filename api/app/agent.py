@@ -876,7 +876,7 @@ _OPENING_RULES = (
     "before it. Name the work itself, never 'similar work', 'a similar problem' or 'do the same'. "
 )
 
-# What its last paragraph says; the candidate's own thanks follow as a paragraph of their own. It comes back to what
+# What its last paragraph says before the candidate's own thanks, which finish it. It comes back to what
 # the opening said. An ending that had to name a part of the job the letter hadn't mentioned read as if it came from
 # nowhere, and so did a question for the team or an offer to talk something through: the candidate said so of both.
 _LETTER_CLOSES = {
@@ -926,12 +926,13 @@ _SIGN_OFF = "Kind regards"
 
 
 def _with_closing_line(paragraphs: list[str]) -> list[str]:
-    """The letter ending on the candidate's closing line, in a paragraph of its own, in place of any thanks the model
-    wrote."""
-    if not paragraphs or paragraphs[-1].strip() == _CLOSING_LINE:
-        return paragraphs
-    last = re.sub(r"(\s*(?:Thank you|Thanks|I hope|I look forward)\b[^.!]*[.!])+\s*$", "", paragraphs[-1].strip())
-    return [*paragraphs[:-1], *([last] if last else []), _CLOSING_LINE]
+    """The letter's last paragraph ending on the candidate's closing line, in place of any thanks the model wrote. A
+    paragraph of thanks alone joins the one before it: two short lines at the foot of the page read as scraps."""
+    *before, last = paragraphs or [""]
+    last = re.sub(r"(\s*(?:Thank you|Thanks|I hope|I look forward)\b[^.!]*[.!])+\s*$", "", last.strip())
+    if not last and before:
+        last = before.pop().strip()
+    return [*before, f"{last} {_CLOSING_LINE}".strip()] if paragraphs else paragraphs
 
 
 async def _critique_cv_text(cv: dict, candidate: dict, job: dict, note: str = "") -> tuple[dict | None, list[str]]:
