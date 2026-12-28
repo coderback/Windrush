@@ -340,7 +340,9 @@ def check_phrases(cv: dict, job: dict) -> list[dict]:
     for phrase in ad_phrases(job):
         shown = [f for f in fields if _PHRASES[phrase].search(f[2])] if phrase not in said else []
         if shown:
-            out.append({"kind": "phrase", "field": shown[0][0], "label": " or ".join(dict.fromkeys(f[1] for f in shown)),
+            # The label quotes the entry, because a role's bullets all share one name.
+            out.append({"kind": "phrase", "field": shown[0][0], "fields": [f[0] for f in shown],
+                        "label": " or ".join(f"{label} (“{' '.join(text.split()[:8])}…”)" for _, label, text in shown),
                         "value": phrase, "message": f"the ad asks for “{phrase}” and this may show it without saying so"})
     return out
 

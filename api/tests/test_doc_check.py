@@ -263,13 +263,65 @@ def test_the_most_relevant_role_keeps_a_third_bullet(replies):
 
 def test_a_cv_is_told_the_ads_phrases_and_asked_to_say_one_it_shows(replies):
     before = "Designed a PostgreSQL schema for sensor readings."
-    after = "Did the data modelling for sensor readings in PostgreSQL."
+    after = "Designed a PostgreSQL schema, including the data modelling for sensor readings."
     replies.queue = [json.dumps(_model_cv(before)), _text_reply(after)]
     job = {**AD, "description": "Data modelling matters here."}
     result = asyncio.run(agent.execute_tool("generate_tailored_cv", {"job": job, "persona": GRADUATE}))
     assert "THE AD'S OWN PHRASES: data modelling." in replies.prompts[0]
     assert "“data modelling” once" in replies.prompts[1] and "leave it exactly as it is" in replies.prompts[1]
+    assert "(“Designed a PostgreSQL schema for sensor readings.…”)" in replies.prompts[1]    # which bullet it means
     assert result["cv"]["experience"][0]["bullets"] == [after]
+
+
+def _revised(cv: dict, reply: dict, replies, findings: list[dict]) -> dict:
+    replies.queue = [json.dumps(reply)]
+    return asyncio.run(agent._revise_cv_text(cv, findings, {}, PHRASES_AD))
+
+
+def _two_entry_cv(first: str, second: str, project: str, tech: list[str], summary: str = "Graduate.") -> dict:
+    return {"summary": summary, "experience": [{"title": "Engineer", "employer": "Acme", "bullets": [first, second]}],
+            "projects": [{"name": "Thesis", "description": project, "tech": tech}]}
+
+
+def test_adding_a_phrase_changes_no_other_line(replies):
+    cv = _two_entry_cv("Designed a PostgreSQL schema for readings.", "Led development of the tests.",
+                       "Owned the engine.", ["TanStack Query"])
+    said = "Designed a PostgreSQL schema, including the data modelling for readings."
+    reply = _two_entry_cv(said, "Developed the tests.", "Handled the engine.", ["React Query"], "A keen graduate.")
+    found = doc_check.check_phrases(cv, {**AD, "description": "Data modelling matters here."})
+    assert _revised(cv, reply, replies, found) == _two_entry_cv(said, "Led development of the tests.", "Owned the engine.",
+                                                                ["TanStack Query"])
+
+
+@pytest.mark.parametrize("after", [
+    "Did the data modelling for readings in PostgreSQL.",                   # takes "Designed" away
+    "Led and designed the data modelling for readings in PostgreSQL.",      # claims more
+])
+def test_a_phrase_that_changes_the_candidates_part_is_dropped(replies, after):
+    cv = _two_entry_cv("Designed a PostgreSQL schema for readings.", "Wrote the tests.", "A planner.", [])
+    found = doc_check.check_phrases(cv, {**AD, "description": "Data modelling matters here."})
+    assert _revised(cv, _two_entry_cv(after, "Wrote the tests.", "A planner.", []), replies, found) == cv
+    # The same words are fine when the line had something else wrong with it.
+    found.append({**found[0], "kind": "word", "value": "schema", "message": "", "fields": None})
+    assert _revised(cv, _two_entry_cv(after, "Wrote the tests.", "A planner.", []), replies, found) != cv
+
+
+def test_a_phrase_can_go_in_any_line_that_shows_the_work_but_takes_no_bullet_out(replies):
+    cv = _two_entry_cv("Designed a schema for readings.", "Built a data model for users.", "A planner.", [])
+    said = "Built a data model for users, including the data modelling for roles."
+    found = doc_check.check_phrases(cv, {**AD, "description": "Data modelling matters here."})
+    reply = _two_entry_cv("Designed a schema for readings.", said, "A planner.", [])
+    assert _revised(cv, reply, replies, found) == reply
+    reply["experience"][0]["bullets"] = [said]
+    assert _revised(cv, reply, replies, found) == cv
+
+
+def test_a_role_that_has_to_credit_others_may_say_so_in_any_bullet(replies):
+    cv = _two_entry_cv("Wrote the tests.", "Ran the demo.", "A planner.", [])
+    reply = _two_entry_cv("Wrote the tests.", "Ran the demo with a teammate.", "A planner.", [])
+    found = [{"kind": "credit", "field": "experience.0.bullets.0", "label": "Experience: Acme", "value": "Acme: shared work",
+              "message": "it doesn't say Acme was shared work"}]
+    assert _revised(cv, reply, replies, found) == reply
 
 
 def test_an_ad_without_a_set_phrase_adds_nothing_to_the_prompt(replies):
