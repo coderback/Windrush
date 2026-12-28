@@ -671,6 +671,16 @@ def _finding_keys(findings: list[dict]) -> set[tuple[str, str]]:
     return {(f["kind"], str(f["value"]).lower()) for f in findings}
 
 
+# How a CV says one of the ad's set phrases (doc_check._PHRASES). Left to itself the model made it the subject ("The API
+# design syncs a log"), and turned "Designed" into "Led".
+_PHRASE_RULES = (
+    "It names work the candidate did ('Did the API design for…', 'Built the data pipelines that…', '…, from data modelling "
+    "to deployment'), never what the software is or does ('The API design syncs…', 'Its data pipelines import…'). It never "
+    "raises their part: no 'led' or 'owned' the candidate data doesn't state. Say each phrase once in the whole CV, in the "
+    "one place that shows it best, and leave it out if it only fits awkwardly"
+)
+
+
 def _issue_lines(findings: list[dict]) -> str:
     lines = []
     for f in findings:
@@ -691,6 +701,8 @@ def _issue_lines(findings: list[dict]) -> str:
                "as_asked": "rewrite it to the length and the parts the question asks for, keeping the strongest facts",
                "figures": "keep the one or two that matter most and say the rest in words",
                "own_company": "say so once in its first bullet in a few plain words, keeping the rest",
+               "phrase": f"where the work described really is that, say “{f['value']}” once in place of a looser word, "
+                         f"keeping the rest and the length; where it isn't, leave it exactly as it is. {_PHRASE_RULES}",
                }.get(f["kind"], "remove it, or replace it with a fact the candidate data states")
         lines.append(f"- {f['label']}: {f['message']} — {fix}")
     return "\n".join(lines)
@@ -749,10 +761,11 @@ def _say_my_own(cv: dict, persona: dict) -> dict:
 def _cv_findings(cv: dict, persona: dict, job: dict, off_names: list[str] = ()) -> list[dict]:
     """What the CV's one targeted revision has to fix: unbacked claims, shared or set work not credited, a summary too
     long to print, machine-sounding words, a project the candidate turned off for documents, a founder mention in the
-    summary, a company of their own the experience doesn't say is theirs."""
+    summary, a company of their own the experience doesn't say is theirs, work the ad has a set phrase for that the CV
+    describes without it."""
     return (doc_check.check_facts("cv", cv, persona, job) + doc_check.check_credit(cv, persona)
             + doc_check.check_founder(cv, persona) + doc_check.check_summary(cv) + doc_check.check_style("cv", cv)
-            + doc_check.check_off_projects("cv", cv, list(off_names)))
+            + doc_check.check_off_projects("cv", cv, list(off_names)) + doc_check.check_phrases(cv, job))
 
 
 def _add_credits(cv: dict, persona: dict) -> tuple[dict, int]:
@@ -1617,6 +1630,11 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         if persona.get("custom_directives"):
             llm_cv["candidate_rules"] = persona["custom_directives"]
         own_note = _own_company_note(persona)
+        phrases = doc_check.ad_phrases(job)
+        phrases_note = (
+            f"THE AD'S OWN PHRASES: {', '.join(phrases)}. Where a role or project really is that work, say the phrase "
+            f"exactly as written here, in the bullet or description that shows it. {_PHRASE_RULES}. "
+        ) if phrases else ""
         level = _seniority(persona)
         if level == "junior":
             level_guidance = (
@@ -1636,6 +1654,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "You are an expert CV writer for the 2026 ATS-driven graduate market. Return ONLY a JSON "
                 "object (no prose, no code fences) using EXACTLY this shape: " + _CVDOC_SCHEMA + ". "
                 "Tailor to the target job: reorder and reword to mirror the job's exact, conventional keywords. "
+                f"{phrases_note}"
                 "ATS RULES: use standard industry skill names. ABBREVIATIONS ONLY: write AI, API, LLM, ML, UX, CI/CD and "
                 "every other technical term that has one as the abbreviation alone, never the full name and never both, "
                 "as in 'large language model (LLM)'. Keep every date exactly as the candidate data gives it "

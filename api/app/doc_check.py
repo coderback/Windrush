@@ -73,6 +73,16 @@ _CONCEPTS = {"data pipelines", "data modelling", "data warehousing", "statistics
              "OOP", "API design", "Agile", "Scrum", "serverless", "ETL", "REST"}
 
 
+# Work an ad names with a set phrase, and how a CV can describe that work without saying it ("a 10-table star schema").
+# Some employers search CVs for the exact words, so an entry that shows the work should say the phrase too. Only a
+# hint that it might: whoever rewrites the entry decides whether the work really is that.
+_PHRASES = {
+    "API design": re.compile(r"\bAPIs?\b|\bendpoints?\b"),
+    "data modelling": re.compile(r"\bschemas?\b|\bdata models?\b", re.I),
+    "data pipelines": re.compile(r"\bpipelines?\b|\bingest\w*|\bimporters?\b", re.I),
+}
+
+
 def _pattern(name: str) -> str:
     # \b doesn't work next to symbols (C++, C#, .NET, CI/CD), so look for non-word-ish neighbours.
     body = re.escape(name).replace(r"\ ", r"[\s-]+")
@@ -314,6 +324,25 @@ def check_keywords(doc_type: str, doc: dict, persona: dict, job: dict) -> dict:
         # The share of the ad's terms the candidate has that the document shows.
         "score": round(100 * len(matched) / in_reach) if in_reach else None,
     }
+
+
+def ad_phrases(job: dict) -> list[str]:
+    """The set phrases (_PHRASES) the ad uses."""
+    ad = terms_in(f"{job.get('title', '')}\n{job.get('description', '')}")
+    return [p for p in _PHRASES if p in ad]
+
+
+def check_phrases(cv: dict, job: dict) -> list[dict]:
+    """The ad's set phrases the CV never says, though a role or project on it seems to describe that work."""
+    said = terms_in(document_text("cv", cv))
+    fields = [f for f in _cv_fields(cv) if f[0].endswith(".description") or ".bullets." in f[0]]
+    out = []
+    for phrase in ad_phrases(job):
+        shown = [f for f in fields if _PHRASES[phrase].search(f[2])] if phrase not in said else []
+        if shown:
+            out.append({"kind": "phrase", "field": shown[0][0], "label": " or ".join(dict.fromkeys(f[1] for f in shown)),
+                        "value": phrase, "message": f"the ad asks for “{phrase}” and this may show it without saying so"})
+    return out
 
 
 def check_facts(doc_type: str, doc: dict, persona: dict, job: dict, extra_source: str = "") -> list[dict]:
