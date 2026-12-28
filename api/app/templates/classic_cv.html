@@ -1,3 +1,6 @@
+{# Each name stays on one line: broken at a hyphen ("alpha-" / "beta"), a simple PDF reader loses it. The comma is
+   inside, so nothing separates it from its name. One too long for a line of its own can still wrap. #}
+{% macro whole(names) %}{% for n in names %}<span{% if n | length <= 60 %} class="cv-whole"{% endif %}>{{ n }}{% if not loop.last %},{% endif %}</span>{% if not loop.last %} {% endif %}{% endfor %}{% endmacro -%}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -74,7 +77,7 @@
       <div class="cv-entry">
         <p><span class="cv-entry-title">{{ p.title }}</span>{% if p.subtitle %}<span class="cv-muted"> · {{ p.subtitle }}</span>{% endif %}</p>
         {% if p.description %}<p>{{ p.description }}</p>{% endif %}
-        {% if p.tech %}<p class="cv-muted">Technologies: {{ p.tech | join(", ") }}</p>{% endif %}
+        {% if p.tech %}<p class="cv-muted">Technologies: {{ whole(p.tech) }}</p>{% endif %}
       </div>
     {% endfor %}
   </section>
@@ -84,7 +87,7 @@
   <section class="cv-section">
     <h2>Skills &amp; Technical Proficiency</h2>
     {% for grp in cv.skills %}
-      <p>{{ grp.category }}: {{ grp["items"] | join(", ") }}</p>
+      <p>{{ grp.category }}: {{ whole(grp["items"]) }}</p>
     {% endfor %}
   </section>
   {% endif %}

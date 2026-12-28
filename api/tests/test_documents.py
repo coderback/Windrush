@@ -206,7 +206,8 @@ def test_projects_show_a_titled_paragraph_and_a_technologies_line(llm):
             "is thrown away. It matches pantry items against 12,000 recipes with TF-IDF similarity and ranks them "
             "by what expires first.") in projects
     assert "What problem" not in projects and "How it works" not in projects and "&lt;br" not in projects
-    assert '<p class="cv-muted">Technologies: Python, PyTorch</p>' in projects
+    assert ('<p class="cv-muted">Technologies: <span class="cv-whole">Python,</span> <span class="cv-whole">PyTorch</span></p>'
+            in projects)
     assert "<a " not in projects                                            # no project links in this design
 
 

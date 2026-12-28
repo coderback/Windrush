@@ -58,6 +58,24 @@ def test_keywords_split_into_shown_worth_adding_and_gaps():
     assert kw["score"] == 60                                # 3 of the 5 the candidate has
 
 
+PHRASES_AD = {**AD, "description": "You care about API design and data modelling, and will run our data pipelines."}
+
+
+@pytest.mark.parametrize("bullet, expected", [
+    ("Designed a PostgreSQL database with a 10-table star schema.", ["data modelling"]),
+    ("Built three REST APIs, with importers that ingest food data nightly.", ["API design", "data pipelines"]),
+    ("Led the API design for three services.", []),            # said already
+    ("Ran workshops with patients.", []),                      # nothing on the CV shows the work
+])
+def test_an_ads_set_phrase_is_asked_for_only_where_the_cv_shows_the_work(bullet, expected):
+    cv = _cv(summary="Graduate who builds APIs.", projects=[], skills=[])   # a summary alone proves nothing
+    cv["experience"] = [{"title": "Engineer", "employer": "Acme", "bullets": [bullet]}]
+    found = doc_check.check_phrases(cv, PHRASES_AD)
+    assert [f["value"] for f in found] == expected
+    assert all(f["field"] == "experience.0.bullets.0" for f in found)
+    assert doc_check.check_phrases(cv, {**AD, "description": "You'll write Python."}) == []
+
+
 # ── Facts ─────────────────────────────────────────────────────────────────────────────────────
 
 def test_claims_the_persona_backs_are_not_flagged():
@@ -241,6 +259,23 @@ def test_the_most_relevant_role_keeps_a_third_bullet(replies):
     replies.queue = [json.dumps(model)]
     assert _generate_cv()["experience"][0]["bullets"] == bullets
     assert "up to 3 for the ONE role" in replies.prompts[0]
+
+
+def test_a_cv_is_told_the_ads_phrases_and_asked_to_say_one_it_shows(replies):
+    before = "Designed a PostgreSQL schema for sensor readings."
+    after = "Did the data modelling for sensor readings in PostgreSQL."
+    replies.queue = [json.dumps(_model_cv(before)), _text_reply(after)]
+    job = {**AD, "description": "Data modelling matters here."}
+    result = asyncio.run(agent.execute_tool("generate_tailored_cv", {"job": job, "persona": GRADUATE}))
+    assert "THE AD'S OWN PHRASES: data modelling." in replies.prompts[0]
+    assert "“data modelling” once" in replies.prompts[1] and "leave it exactly as it is" in replies.prompts[1]
+    assert result["cv"]["experience"][0]["bullets"] == [after]
+
+
+def test_an_ad_without_a_set_phrase_adds_nothing_to_the_prompt(replies):
+    replies.queue = [json.dumps(_model_cv("Designed a PostgreSQL schema for sensor readings."))]
+    asyncio.run(agent.execute_tool("generate_tailored_cv", {"job": AD, "persona": GRADUATE}))
+    assert "OWN PHRASES" not in replies.prompts[0] and len(replies.prompts) == 1
 
 
 def test_a_letter_with_a_flagged_word_is_revised(replies):

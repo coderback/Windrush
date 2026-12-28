@@ -82,6 +82,7 @@ body.cv {
 .cv-bullets li::before { content: "•"; display: inline-block; width: 18pt; margin-left: -18pt; line-height: 1;
                          font-family: Arial, "Liberation Sans", sans-serif; }
 .cv-muted { font-size: 9pt; color: #595959; }
+.cv-whole { white-space: nowrap; }
 
 /* ── Fit to page ────────────────────────────────────────────────────── */
 /* Classes doc_render puts on the body element when a CV runs past its page target (letter.css has the letter's):
