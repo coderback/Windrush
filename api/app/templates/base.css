@@ -72,8 +72,8 @@ body.cv {
   break-after: avoid;
 }
 .cv-entry { margin-top: 3pt; break-inside: avoid; }
-/* Degrees are short lines with a date at the far side. Closer together than this, a parser that reads by position on the
-   page takes the dates for a column of their own and files them under the next heading. */
+/* Degrees are short lines with a date at the far side. Closer together than this, some parsers that read by position on
+   the page file the dates under the next heading. */
 body.cv .cv-schools .cv-entry + .cv-entry { margin-top: 6pt; }
 .cv-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12pt; }
 .cv-entry-title { font-weight: 700; }

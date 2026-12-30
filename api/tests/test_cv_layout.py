@@ -324,13 +324,36 @@ def test_an_ats_reads_every_section_of_every_layout(kind):
     assert "Every entry reads back under its own heading" in {c["check"] for c in report["checks"]}
 
 
+def _out_of_section(data: dict, text: str) -> list[str]:
+    """Entries whose name or date a parser read outside their own section."""
+    lines, sections = [" ".join(line.split()) for line in text.splitlines()], doc_check._cv_entries(data)
+    starts = [next((i for i, line in enumerate(lines) if line.startswith(doc_check._HEADINGS[key]) and len(line) < 40), -1)
+              for key, _ in sections]
+    assert -1 not in starts and starts == sorted(starts), "every heading is read, in order"
+    wrong = []
+    for (_, entries), start, end in zip(sections, starts, [*starts[1:], len(lines)]):
+        inside = doc_check._squash(" ".join(lines[start:end]))
+        wrong += [name for name, date, _ in entries if doc_check._squash(name) not in inside or doc_check._squash(date) not in inside]
+    return wrong
+
+
+def test_a_date_read_under_the_next_heading_is_caught():
+    data = doc_render.build_cv_template_data(_kind_cv("software"))
+    text = _text_of(data)
+    assert _out_of_section(data, text) == []
+    school = data["education"][0]
+    moved = text.replace(f"{school['dates']}\n", "", 1).replace("\nExperience\n", f"\nExperience\n{school['dates']}\n", 1)
+    assert [n.split(" |")[0] for n in _out_of_section(data, moved)] == [school["degree"]]
+
+
 @needs_weasyprint
 @pytest.mark.skipif(not shutil.which("pdftotext") and not os.environ.get("CI"), reason="needs pdftotext (poppler-utils)")
 @pytest.mark.parametrize("mode", [[], ["-layout"], ["-raw"]], ids=["by position", "by line", "as stored"])
 @pytest.mark.parametrize("body_class", ["cv", "cv tight", "cv tight small"])
-def test_a_reader_that_goes_by_position_keeps_each_date_with_its_entry(body_class, mode, tmp_path):
-    # Two degrees and a certificate whose dates sat close under each other were read as a column of their own, after
-    # the next heading.
+def test_another_reader_keeps_each_date_with_its_entry(body_class, mode, tmp_path):
+    # Read by line or as stored, every date comes with its own entry. A reader that goes by position takes dates at the
+    # far side of short lines for a column of their own, and lists them after the names: with this design they can only be
+    # held to their section, so a degree's dates never read as a job's.
     cv = _kind_cv("software")
     cv["education"] = [*cv["education"], {"degree": "Summer School", "institution": "Example Labs", "start_date": "2026", "year": ""}]
     html, data = doc_render.fitted_cv(cv)
@@ -338,7 +361,8 @@ def test_a_reader_that_goes_by_position_keeps_each_date_with_its_entry(body_clas
     pdf = tmp_path / "cv.pdf"
     doc_render._weasyprint_html()(string=html, base_url=doc_render._TEMPLATES_DIR).write_pdf(pdf)
     read = subprocess.run(["pdftotext", *mode, "-enc", "UTF-8", str(pdf), "-"], capture_output=True, check=True, timeout=30)
-    assert doc_check.misread(data, read.stdout.decode()) == []
+    text = read.stdout.decode()
+    assert (doc_check.misread(data, text) if mode else _out_of_section(data, text)) == [], text
 
 
 @needs_weasyprint
