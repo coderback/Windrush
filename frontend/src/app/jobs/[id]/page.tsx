@@ -11,6 +11,7 @@ import DocEditor, { CVDoc, LetterDoc, letterToText } from "@/components/DocEdito
 import ProjectChoice, { ProjectChoiceData } from "@/components/ProjectChoice";
 import ReviewLayout, { AgentNotes, type LogLine } from "@/components/ReviewLayout";
 import JobDescription from "@/components/JobDescription";
+import PasteAd from "@/components/PasteAd";
 import ReportReading from "@/components/ReportReading";
 import DocChecks from "@/components/DocChecks";
 import LetterReason from "@/components/LetterReason";
@@ -24,7 +25,7 @@ import {
   Bar, buttonClass, Callout, Card, Chip, CompanyMark, cx, EmptyState, FactTile, FitRing, Skeleton, Spinner,
 } from "@/components/ui/kit";
 import { degreeLabel, documentFileName, experienceLabel, jobSalary, levelLabel, longAgo, workSetting } from "@/lib/format";
-import { cacheFit, cachedFit, feedNeighbours, jobHref, recallJob } from "@/lib/jobs";
+import { cacheFit, cachedFit, feedNeighbours, jobHref, recallJob, rememberJob } from "@/lib/jobs";
 import { analyzeJob, postStream, readStream } from "@/lib/sse";
 import { applicationFor, discardJob, markApplied, notePostingOpened, saveJob, type JobMatch } from "@/lib/actions";
 import { load, useResource } from "@/lib/store";
@@ -214,12 +215,11 @@ export default function JobDetailPage() {
     }
   };
 
-  const runAnalysis = useCallback(async () => {
-    if (!job) return;
+  const analyse = useCallback(async (target: Job) => {
     setAnalyzing(true);
     setAnalysisError(null);
     try {
-      const result = await analyzeJob(job);
+      const result = await analyzeJob(target);
       cacheFit(decodedId, result);
       setAnalysis(result);
       setAnalysisRuns((n) => n + 1);
@@ -228,7 +228,22 @@ export default function JobDetailPage() {
     } finally {
       setAnalyzing(false);
     }
-  }, [job, decodedId]);
+  }, [decodedId]);
+  const runAnalysis = () => { if (job) analyse(job); };
+
+  // The fullest text of the ad there is: a tracked job opens without it, and the analysis reads it.
+  const readAd = analysis?.ad_text ?? "";
+  const adText = readAd.length > (job?.description ?? "").length ? readAd : job?.description;
+  const onlyTheStart = !!analysis && !analysis.no_text && (adText ?? "").trim().length <= 600;
+
+  const takePastedAd = (text: string) => {
+    if (!job) return;
+    const next = { ...job, description: text };
+    rememberJob(next);
+    setJob(next);
+    setAnalysis(null);
+    analyse(next);
+  };
 
   // Run the analysis when the job loads, unless this session already has it.
   useEffect(() => {
@@ -440,7 +455,7 @@ export default function JobDetailPage() {
     form.append("company", job.company ?? "");
     form.append("location", job.location ?? "");
     // For written answers to the form's questions.
-    form.append("job_description", job.description ?? "");
+    form.append("job_description", adText ?? "");
     form.append("cover_letter", letterDoc ? letterToText(letterDoc) : "");
     form.append("tailored_cv", cvDoc ? JSON.stringify(cvDoc) : "");
     form.append("cv_doc_id", cvChoice === "tailored" && effectiveCvDocId ? effectiveCvDocId : "");
@@ -654,10 +669,13 @@ export default function JobDetailPage() {
             ) : analysisError && !analysis ? (
               <Callout title="The analysis didn't finish">{analysisError}</Callout>
             ) : analysis?.no_text ? (
-              <Callout tone="info" title="Windrush couldn't read this ad">
-                The page didn&apos;t give Windrush the ad&apos;s text, so it can&apos;t judge your fit. Open the posting to read it,
-                and use Report a bad reading above so pages like this get read properly.
-              </Callout>
+              <>
+                <Callout tone="info" title="Windrush couldn't read this ad">
+                  The page didn&apos;t give Windrush the ad&apos;s text, so it can&apos;t judge your fit. The ad may have closed, or the
+                  site may not let Windrush in. If you can open the posting, paste the ad below.
+                </Callout>
+                <PasteAd busy={analyzing} onAd={takePastedAd} />
+              </>
             ) : (
               <p className="m-0 text-[14px] leading-[1.6] text-ink-2 max-w-[64ch]">
                 {analysis?.reasoning || "The analysis compares this role with your persona: the skills you already have, the gaps, and whether the level suits you."}
@@ -944,7 +962,15 @@ export default function JobDetailPage() {
               <UnderlineTabs idPrefix="about" label="Role details" className="mt-[14px]" value={about} onChange={setAbout}
                 items={[{ key: "desc", label: "Description" }, { key: "company", label: "Company" }]} />
               <TabPanel idPrefix="about" k="desc" active={about === "desc"}>
-                <JobDescription text={job.description} />
+                <div className="flex flex-col gap-[14px]">
+                  <JobDescription text={adText} />
+                  {onlyTheStart && (
+                    <>
+                      <p className="m-0 text-[14px] text-ink-3">This is only the start of the ad. Paste the rest for a fairer fit score and a better CV.</p>
+                      <PasteAd busy={analyzing} onAd={takePastedAd} />
+                    </>
+                  )}
+                </div>
               </TabPanel>
               <TabPanel idPrefix="about" k="company" active={about === "company"} className="flex flex-col gap-[14px]">
                 <div className="grid gap-[10px]" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))" }}>

@@ -1471,6 +1471,38 @@ test("an application tracked from email can be linked to the ad it was made thro
   api.expectAllMocked();
 });
 
+test("a saved job whose ad can't be read takes the ad pasted in, and shows it", async ({ page }) => {
+  await signIn(page);
+  const job = { id: "linkedin-1", title: "Graduate Engineer", company: "Reply", location: "London", url: "https://www.linkedin.com/jobs/view/1/" };
+  await page.addInitScript((j) => sessionStorage.setItem("job_linkedin-1", JSON.stringify(j)), job);
+  const ad = "You will build cloud systems with our London team. ".repeat(20).trim();
+  const read: string[] = [];
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/jobs/linkedin-1/letter-reason": { reason: "" },
+    "GET /api/jobs/linkedin-1/sponsorship": { sponsorship: "not_stated", evidence: "", clearance: "", licensed_sponsor: false, sponsor_name: "", mark: "" },
+    "POST /api/jobs/analyze": (request) => {
+      const text = request.postDataJSON().job.description ?? "";
+      read.push(text);
+      return { sse: text
+        ? [{ type: "ad", description: text }, { type: "job_fit", ranked_jobs: [{ fit_score: 78, level_match: "strong", reasoning: "Suits you." }] }, { type: "done" }]
+        : [{ type: "ad", description: "" }, { type: "no_text", message: "No text." }, { type: "done" }] };
+    },
+  });
+  await page.goto("/jobs/linkedin-1");
+  const form = page.getByRole("form", { name: "Paste the ad" });
+  await form.getByLabel("Paste the ad").fill("Too short");
+  await form.getByRole("button", { name: "Use this ad" }).click();
+  await expect(form.getByRole("alert")).toContainText("too little");
+  await form.getByLabel("Paste the ad").fill(ad);
+  await form.getByRole("button", { name: "Use this ad" }).click();
+  await expect(page.getByText("Suits you.")).toBeVisible();
+  await expect(page.getByText(ad)).toBeVisible();
+  await expect(form).toHaveCount(0);
+  expect(read[read.length - 1]).toBe(ad);
+  api.expectAllMocked();
+});
+
 test("a link the site refuses can be analysed from the ad pasted instead, keeping the link", async ({ page }) => {
   await signIn(page);
   const link = "https://fca.wd3.myworkdayjobs.com/en-US/FCA_earlycareers/job/London/Graduate_JR0022847";

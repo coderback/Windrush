@@ -214,6 +214,8 @@ export interface MarketDemand {
 export interface Analysis {
   /** The ad's text couldn't be read, so the job wasn't scored; reasoning says so. */
   no_text?: boolean;
+  /** The ad as Windrush read it: a tracked job opens without its text. */
+  ad_text?: string;
   fit_score?: number;
   level_match?: string;
   skill_gaps?: string[];

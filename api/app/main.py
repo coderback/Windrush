@@ -976,11 +976,13 @@ async def analyze_job(
     current_user: Annotated[auth.User, Depends(auth.get_current_user)],
 ):
     """SSE: score fit + AI risk for a single job against the user's persona."""
-    job = await jobs_db.ensure_full_description(body.get("job", {}))
+    job = await ad_match.full_ad(current_user.id, body.get("job", {}))
     persona = tracker.get_user_persona(current_user.id)
 
     async def gen():
         yield _sse_json("start", {"message": "Analysing job…"})
+        # The page may have opened the job without its ad (a saved job): it shows this one.
+        yield _sse_json("ad", {"description": job.get("description") or ""})
         # No ad text to compare: a score would only be the model guessing from the title.
         if len((job.get("description") or "").strip()) < _MIN_AD_TEXT:
             yield _sse_json("no_text", {"message": "Windrush couldn't read this ad's text, so it can't judge the fit."})
@@ -1012,7 +1014,7 @@ async def generate_cover_letter_endpoint(
     current_user: Annotated[auth.User, Depends(auth.get_current_user)],
 ):
     """SSE: generate a tailored cover letter for a job."""
-    job = await jobs_db.ensure_full_description(body.get("job", {}))
+    job = await ad_match.full_ad(current_user.id, body.get("job", {}))
     tone = body.get("tone", "professional")
     persona = tracker.get_user_persona(current_user.id)
 
@@ -1035,7 +1037,7 @@ async def generate_tailored_cv_endpoint(
 ):
     """SSE: generate a tailored CV for a specific job. `projects` names the ones to use (a swap); without it they are
     chosen for the job, and the result says why."""
-    job = await jobs_db.ensure_full_description(body.get("job", {}))
+    job = await ad_match.full_ad(current_user.id, body.get("job", {}))
     persona = tracker.get_user_persona(current_user.id)
 
     async def gen():
