@@ -23,7 +23,7 @@ import uuid
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from . import pdf_generator
+from . import cv_layout, pdf_generator
 from .templates import registry
 
 logger = logging.getLogger("windrush.doc_render")
@@ -53,6 +53,7 @@ _MAX_PROJECTS = 4
 _MAX_PROJECT_DESC_CHARS = 520  # room for 2-3 sentences (what it is, how it works, a result)
 _MAX_EDUCATION = 4
 _MAX_CERTS = 6
+_MAX_ACTIVITIES = 2            # positions of responsibility, under the competitions
 
 # Pages a CV must fit: one for a graduate / early-career candidate, two otherwise.
 _PAGE_TARGET = {"junior": 1, "experienced": 2}
@@ -70,6 +71,17 @@ _FIT_STEPS: tuple[tuple[str, ...], ...] = (
     ("tight", "small", "no_tech", "three_bullets", "one_sentence"),
 )
 _LAYOUT_STEPS = ("tight", "small")
+# The same for a CV with a layout (cv_layout), whose roles never have a 4th bullet. What goes is what the job will miss
+# least: the last bullet of the oldest job, then every role's 3rd bullet. All three projects and both papers stay.
+_LAYOUT_FIT_STEPS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("tight",),
+    ("tight", "small"),
+    ("tight", "small", "oldest_bullet"),
+    ("tight", "small", "oldest_bullet", "two_bullets"),
+    ("tight", "small", "oldest_bullet", "two_bullets", "no_tech"),
+    ("tight", "small", "oldest_bullet", "two_bullets", "no_tech", "one_sentence"),
+)
 # A cover letter is one page and is never trimmed: only its layout tightens.
 _LETTER_FIT_STEPS: tuple[tuple[str, ...], ...] = ((), ("tight",), ("tight", "small"))
 _OTHER_CATEGORIES = ("other", "others", "additional", "miscellaneous", "misc")
@@ -232,24 +244,36 @@ def printed_roles(cv: dict) -> list[dict]:
     return sorted(cv.get("experience") or [], key=_render_recency, reverse=True)[:_MAX_ROLES]
 
 
-def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
-    """Render-ready CV data. `fit` is a step from _FIT_STEPS: the layout classes and trims to apply."""
-    cv = cv or {}
-    skills = _skill_rows(cv.get("skills") or [])
-    max_bullets = 3 if "three_bullets" in fit else _MAX_BULLETS
+def _role_entry(role: dict, max_bullets: int) -> dict:
+    return {
+        "title": (role.get("title") or "").strip(),
+        "employer": (role.get("employer") or "").strip(),
+        "dates": _role_dates(role),
+        "bullets": [b.strip() for b in (role.get("bullets") or []) if b and b.strip()][:max_bullets],
+    }
 
-    experience = []
-    for role in printed_roles(cv):
-        bullets = [b.strip() for b in (role.get("bullets") or []) if b and b.strip()][:max_bullets]
-        experience.append({
-            "title": (role.get("title") or "").strip(),
-            "employer": (role.get("employer") or "").strip(),
-            "dates": _role_dates(role),
-            "bullets": bullets,
-        })
+
+def cv_kind(cv: dict) -> str:
+    """The kind of job a CV is laid out for (cv_layout.KINDS), or "" for one written before layouts, which keeps its own."""
+    kind = (cv or {}).get("layout")
+    return kind if isinstance(kind, str) and kind in cv_layout.KINDS else ""
+
+
+def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
+    """Render-ready CV data. `fit` is a step from _FIT_STEPS (or _LAYOUT_FIT_STEPS): the layout classes and trims to apply."""
+    cv = cv or {}
+    kind = cv_kind(cv)
+    skills = _skill_rows(cv.get("skills") or [])
+    max_bullets = (2 if "two_bullets" in fit else cv_layout.MAX_BULLETS if kind or "three_bullets" in fit
+                   else _MAX_BULLETS)
+    max_projects = cv_layout.MAX_PROJECTS if kind else _MAX_PROJECTS
+
+    experience = [_role_entry(role, max_bullets) for role in printed_roles(cv)]
+    if "oldest_bullet" in fit and len(experience) > 1 and len(experience[-1]["bullets"]) > 1:
+        experience[-1]["bullets"].pop()
 
     projects = []
-    for p in (cv.get("projects") or [])[:_MAX_PROJECTS]:
+    for p in (cv.get("projects") or [])[:max_projects]:
         description = _truncate(_clean_text(p.get("description", "")), _MAX_PROJECT_DESC_CHARS)
         # "Name · context" renders the context as a grey subtitle, as in the candidate's CV.
         title, _, subtitle = (p.get("name") or "").partition(" · ")
@@ -277,13 +301,27 @@ def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
             "year": (c.get("year") or "").strip(),
         })
 
+    research = [{"title": _clean_text(r.get("title", "")), "status": _clean_text(r.get("status", "")),
+                 "text": _clean_text(r.get("text", "")), "link": _abs_url(r.get("link", ""))}
+                for r in cv.get("research") or [] if (r.get("title") or "").strip()]
+    research = research[:cv_layout.RESEARCH_SHOWN]
+
+    # Activities & Achievements: competitions and open source as one entry, then each position of responsibility.
+    won = [a for a in cv.get("achievements") or [] if (a.get("text") or "").strip()][:cv_layout.MAX_ACHIEVEMENTS]
+    activities = [{"title": cv_layout.achievements_title(won), "employer": "", "dates": cv_layout.achievements_dates(won),
+                   "bullets": [_clean_text(a["text"]) for a in won]}] if won else []
+    activities += [_role_entry(role, max_bullets) for role in
+                   sorted(cv.get("activities") or [], key=_render_recency, reverse=True)[:_MAX_ACTIVITIES]]
+
     # Section order is seniority-aware: juniors follow the candidate's CV design (education first,
     # skills last); experienced candidates lead with experience and keep education near the end.
     # Certifications are listed under Education. Falls back to a sensible inference if unset.
     seniority = (cv.get("seniority") or "").lower()
     if seniority not in ("junior", "experienced"):
         seniority = "junior" if (education and len(experience) <= 1) else "experienced"
-    if seniority == "junior":
+    if kind:
+        sections = list(cv_layout.SECTIONS)
+    elif seniority == "junior":
         sections = ["summary", "education", "experience", "projects", "skills"]
     else:
         sections = ["summary", "experience", "projects", "skills", "education"]
@@ -298,6 +336,8 @@ def build_cv_template_data(cv: dict, fit: tuple[str, ...] = ()) -> dict:
         "projects": projects,
         "education": education,
         "certifications": certifications,
+        "research": research,
+        "activities": activities,
         "seniority": seniority,
         "sections": sections,
         "page_target": _PAGE_TARGET[seniority],
@@ -339,7 +379,7 @@ def build_letter_template_data(letter: dict, fit: tuple[str, ...] = ()) -> dict:
     """Render-ready letter data. `fit` is a step from _LETTER_FIT_STEPS: layout classes only."""
     letter = letter or {}
     # Every paragraph is kept (the model may write five, the editor can add more); fitting the
-    # letter to one page is _fitted_html's job, which only ever tightens the layout.
+    # letter to one page is _fitted's job, which only ever tightens the layout.
     paragraphs = [p.strip() for p in (letter.get("paragraphs") or []) if p and p.strip()]
     name = (letter.get("candidate_name") or "").strip().rstrip(".")
     first_names, _, last_name = name.rpartition(" ") if " " in name else (name, "", "")
@@ -424,9 +464,9 @@ def _page_count(html: str) -> int | None:
     return None if weasy is None else len(weasy(string=html, base_url=_TEMPLATES_DIR).render().pages)
 
 
-def _fitted_html(doc_type: str, doc: dict, template: str) -> str:
+def _fitted(doc_type: str, doc: dict, template: str) -> tuple[str, dict]:
     """
-    The document's HTML at the first fit step (_FIT_STEPS for a CV, _LETTER_FIT_STEPS for a
+    The document's HTML, and the data it shows, at the first fit step (_FIT_STEPS for a CV, _LETTER_FIT_STEPS for a
     letter) that keeps it within its page target, so the preview and the PDF agree. Without
     WeasyPrint to measure with, it's rendered as written.
     """
@@ -434,23 +474,28 @@ def _fitted_html(doc_type: str, doc: dict, template: str) -> str:
     if doc_type == "cover_letter":
         steps, build, name = _LETTER_FIT_STEPS, build_letter_template_data, "letter"
     else:
-        steps, build, name = _FIT_STEPS, build_cv_template_data, "cv"
+        steps, build, name = _LAYOUT_FIT_STEPS if cv_kind(doc) else _FIT_STEPS, build_cv_template_data, "cv"
     for fit in steps:
         data = build(doc, fit)
         html = tpl.render(**{name: data})
         pages = _page_count(html)
         if pages is None or pages <= data["page_target"]:
-            return html
+            return html, data
     logger.warning("%s still runs to %d pages (target %d) after every fit step", name, pages, data["page_target"])
-    return html
+    return html, data
+
+
+def fitted_cv(cv: dict, template_id: str | None = None) -> tuple[str, dict]:
+    """The CV's HTML and the data it shows: what was cut to fit the page isn't in it."""
+    return _fitted("cv", cv, registry.resolve(template_id)["cv"])
 
 
 def render_cv_html(cv: dict, template_id: str | None = None) -> str:
-    return _fitted_html("cv", cv, registry.resolve(template_id)["cv"])
+    return fitted_cv(cv, template_id)[0]
 
 
 def render_letter_html(letter: dict, template_id: str | None = None) -> str:
-    return _fitted_html("cover_letter", letter, registry.resolve(template_id)["letter"])
+    return _fitted("cover_letter", letter, registry.resolve(template_id)["letter"])[0]
 
 
 def render_html(doc_type: str, doc: dict, template_id: str | None = None) -> str:
@@ -488,32 +533,45 @@ def _fallback_pdf(doc_type: str, doc: dict) -> str:
         lines.append(data["headline"])
     if data["contact_items"]:
         lines.append(" | ".join(c["text"] for c in data["contact_items"]))
-    if data["summary"]:
-        lines += ["", "## Summary", data["summary"]]
-    if data["skills"]:
-        lines += ["", "## Skills"]
-        lines += [f"**{g['category']}:** {', '.join(g['items'])}" for g in data["skills"]]
-    if data["experience"]:
-        lines += ["", "## Experience"]
-        for r in data["experience"]:
+
+    def roles(entries: list[dict]) -> list[str]:
+        out = []
+        for r in entries:
             head = " — ".join(p for p in [r["title"], r["employer"]] if p)
-            if r["dates"]:
-                head += f" ({r['dates']})"
-            lines.append(f"### {head}")
-            lines += [f"- {b}" for b in r["bullets"]]
-    if data["projects"]:
-        lines += ["", "## Projects"]
-        for p in data["projects"]:
-            lines.append(f"### {p['title']}" + (f" · {p['subtitle']}" if p["subtitle"] else ""))
-            if p["description"]:
-                lines.append(p["description"])
-    if data["education"]:
-        lines += ["", "## Education"]
-        for e in data["education"]:
-            head = " — ".join(p for p in [e["degree"], e["institution"]] if p)
-            if e["grade"]:
-                head += f" ({e['grade']})"
-            lines.append(f"### {head}")
+            out.append(f"### {head}" + (f" ({r['dates']})" if r["dates"] else ""))
+            out += [f"- {b}" for b in r["bullets"]]
+        return out
+
+    def titled(entries: list[dict], under: str, body: str) -> list[str]:
+        return [line for e in entries for line in
+                (f"### {e['title']}" + (f" · {e[under]}" if e[under] else ""), e[body]) if line]
+
+    schools = []
+    for e in data["education"]:
+        head = " — ".join(p for p in [e["degree"], e["institution"]] if p)
+        schools.append(f"### {head}" + (f" ({e['dates']})" if e["dates"] else ""))
+        if e["grade"]:
+            schools.append(f"Grade: {e['grade']}")
+    for c in data["certifications"]:
+        schools.append("### " + " — ".join(p for p in [c["name"], c["issuer"]] if p) + (f" ({c['year']})" if c["year"] else ""))
+    projects = []
+    for p in data["projects"]:
+        projects += titled([p], "subtitle", "description")
+        if p["tech"]:
+            projects.append(f"Technologies: {', '.join(p['tech'])}")
+    parts = {
+        "summary": ("Summary", [data["summary"]] if data["summary"] else []),
+        "skills": ("Skills", [f"**{g['category']}:** {', '.join(g['items'])}" for g in data["skills"]]),
+        "experience": ("Experience", roles(data["experience"])),
+        "projects": ("Projects", projects),
+        "research": ("Research", titled(data["research"], "status", "text")),
+        "activities": ("Activities & Achievements", roles(data["activities"])),
+        "education": ("Education", schools),
+    }
+    for key in data["sections"] if cv_kind(doc) else ("summary", "skills", "experience", "projects", "education"):
+        heading, body = parts[key]
+        if body:
+            lines += ["", f"## {heading}", *body]
     return pdf_generator.generate_pdf("cv", "\n".join(lines), {})
 
 

@@ -27,6 +27,8 @@ class WorkExperience(BaseModel):
     achievements: List[str] = []
     metrics: str = "" # e.g. "Increased revenue by 20%"
     summary: str = ""
+    # A position of responsibility rather than a job (a society officer, a volunteer): listed under Activities on CVs.
+    is_activity: bool = False
 
 class Education(BaseModel):
     institution: str
@@ -46,6 +48,23 @@ class Project(BaseModel):
     is_ongoing: bool = False
     not_in_opening: bool = False   # never the project a cover letter opens on (it can still be evidence)
     # Turned off: left out of CVs and cover letters. It stays in the profile and still counts for job fit and form answers.
+    not_in_documents: bool = False
+
+class Research(BaseModel):
+    title: str
+    status: str = ""            # what and where it is, as the CV prints it: "SSRN working paper, 2026"
+    finding: str = ""           # one line on what it found, printed as written
+    url: str = ""
+    suits: List[str] = []       # the kinds of job (cv_layout.KINDS) it goes on CVs for; empty = any
+    project: str = ""           # the project in this profile that is the same work, so a CV never lists both
+    not_in_documents: bool = False
+
+class Achievement(BaseModel):
+    text: str                   # one line, printed as written
+    kind: str = "competition"   # "competition", "open_source" or "award"
+    year: str = ""
+    suits: List[str] = []       # as for Research
+    project: str = ""
     not_in_documents: bool = False
 
 class BehavioralStory(BaseModel):
@@ -150,6 +169,8 @@ class Persona(BaseModel):
     education: List[Education] = []
     projects: List[Project] = []
     certifications: List[Certification] = []
+    research: List[Research] = []
+    achievements: List[Achievement] = []
     story_bank: List[BehavioralStory] = []
     custom_directives: str = ""
     skills: List[SkillCategory] = []

@@ -298,6 +298,42 @@ test("a project switched off for CVs and cover letters is saved that way", async
   api.expectAllMocked();
 });
 
+test("a paper, a competition result and a society role are saved for CVs", async ({ page }) => {
+  await signIn(page);
+  const role = { employer: "Robotics Society", title: "Sponsorship Officer", start_date: "2023-09", end_date: "2025-05", is_current: false,
+                 tech_stack: [], achievements: [], metrics: "", summary: "" };
+  type Saved = { history: { is_activity?: boolean }[]; research?: object[]; achievements?: object[] };
+  let saved: Saved | null = null;
+  const api = await mockApi(page, {
+    ...SHELL,
+    "GET /api/persona": { ...PERSONA, history: [role], projects: [{ name: "Chess Engine", url: "", problem_solved: "", technologies: [],
+                          outcomes: "", summary: "", is_ongoing: false }] },     // saved before research existed: no such fields
+    "PUT /api/persona": (request) => {
+      saved = request.postDataJSON();
+      return { status: "ok" };
+    },
+  });
+  await page.goto("/profile#achievements");
+  await page.getByRole("button", { name: "Add paper" }).click();
+  await page.getByLabel("Title").fill("Sleep and Grades");
+  await page.getByLabel("What it is").fill("Working paper, 2026");
+  await page.getByLabel("What it found, in one line").fill("No test held.");
+  await page.getByRole("checkbox", { name: "AI, ML and data" }).check();
+  await expect.poll(() => saved?.research).toEqual([{ title: "Sleep and Grades", status: "Working paper, 2026", finding: "No test held.",
+    url: "", suits: ["ml"], project: "", not_in_documents: false }]);
+  await page.getByRole("button", { name: "Add achievement" }).click();       // opens its form and closes the paper's
+  await page.getByLabel("The line on your CV").fill("82nd of 485 in a chess engine contest.");
+  await page.getByLabel("The same work as one of your projects?").selectOption("Chess Engine");
+  await expect.poll(() => saved?.achievements).toEqual([{ text: "82nd of 485 in a chess engine contest.", kind: "competition", year: "",
+    suits: [], project: "Chess Engine", not_in_documents: false }]);
+
+  await page.goto("/profile#work");
+  await page.getByRole("button", { name: /edit/i }).first().click();
+  await page.getByRole("checkbox", { name: /society or volunteer role/ }).check();
+  await expect.poll(() => saved?.history[0].is_activity).toBe(true);
+  api.expectAllMocked();
+});
+
 test("a job whose ad can't be read isn't scored, and the reading can be reported", async ({ page }) => {
   await signIn(page);
   const job = { id: "77", title: "Careers List", company: "Quantcast", location: "", level: "", source: "user-url",
@@ -576,7 +612,8 @@ test("the CV step says why each project is there and swaps one", async ({ page }
   const job = { ...JOBS[0], description: "Python and FastAPI services on PostgreSQL." };
   await page.addInitScript((j) => sessionStorage.setItem("job_1", JSON.stringify(j)), job);
   const cv = { name: "Sam Okafor", contact: {}, summary: "Graduate.", skills: [], experience: [], education: [],
-    projects: [{ name: "Ledger: Accounts tool" }, { name: "Pantry: Meal planner" }], certifications: [] };
+    projects: [{ name: "Ledger: Accounts tool" }, { name: "Pantry: Meal planner" }], certifications: [], layout: "software",
+    research: [{ title: "Sleep and Grades", status: "Working paper, 2026", text: "No test held." }] };
   const pick = (name: string, reason: string) => ({ name, reason });
   const asked: { projects: string[] }[] = [];
   const letters: { projects: string[] }[] = [];
@@ -606,6 +643,8 @@ test("the CV step says why each project is there and swaps one", async ({ page }
   await page.getByRole("button", { name: "Continue to tailored CV" }).click();
   const why = page.getByRole("button", { name: /^Why these projects/ });
   await expect(why).toContainText("Ledger, Pantry");
+  await page.getByRole("button", { name: /^Research/ }).click();
+  await expect(page.getByLabel("What it found")).toHaveValue("No test held.");
   await why.click();
   await expect(page.getByText("Queues writes to Postgres, as this role does.")).toBeVisible();
   const again = page.getByRole("button", { name: "Write the CV with these" });

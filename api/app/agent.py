@@ -12,7 +12,7 @@ from typing import AsyncGenerator
 
 from openai import AsyncOpenAI, BadRequestError
 
-from . import azure_config, doc_check, doc_render, project_picks
+from . import azure_config, cv_layout, doc_check, doc_render, project_picks
 from .company_names import normalise_company_name as _normalise_company_name
 from . import http_client
 from . import tracker
@@ -312,7 +312,7 @@ def _persona_to_cvdoc(persona: dict) -> dict:
         for c in persona.get("skills", [])
     ]
 
-    experience = []
+    experience, activities = [], []
     for exp in sorted(persona.get("history", []), key=_recency_key, reverse=True):
         end = "Present" if exp.get("is_current") else exp.get("end_date", "")
         bullets: list[str] = []
@@ -326,7 +326,7 @@ def _persona_to_cvdoc(persona: dict) -> dict:
             bullets.append(metrics if isinstance(metrics, str) else ", ".join(metrics))
         if not bullets and exp.get("summary"):
             bullets.append(exp["summary"])
-        experience.append({
+        (activities if exp.get("is_activity") else experience).append({
             "title": exp.get("title", ""),
             "employer": exp.get("employer", ""),
             "location": exp.get("location", ""),
@@ -367,7 +367,30 @@ def _persona_to_cvdoc(persona: dict) -> dict:
         "education": education,
         "projects": projects,
         "certifications": certifications,
+        "activities": activities,
     }
+
+
+def _lay_out(cv: dict, persona: dict, kind: str, papers: list[dict] | None = None) -> dict:
+    """The CV laid out for this kind of job (cv_layout): three projects, three bullets a role, and the profile's papers,
+    results and positions of responsibility in the candidate's own words. A paper or result one of its projects already
+    tells is left off. `papers` are the profile's, best for this job first."""
+    projects = (cv.get("projects") or [])[:cv_layout.MAX_PROJECTS]
+    names = [p.get("name", "") for p in projects]
+    if papers is None:
+        papers = [r for group in cv_layout.papers_for(persona, kind) for r in group]
+    papers = [r for r in papers if not any(cv_layout.same_work(r, n) for n in names)][:cv_layout.RESEARCH_SHOWN]
+    return {**cv, "layout": kind, "projects": projects,
+            "experience": [{**r, "bullets": (r.get("bullets") or [])[:cv_layout.MAX_BULLETS]} for r in cv.get("experience") or []],
+            "research": cv_layout.cv_research(papers),
+            "achievements": cv_layout.cv_achievements(cv_layout.achievements_for(persona, kind, names)),
+            "activities": _persona_to_cvdoc(persona)["activities"]}
+
+
+def profile_cv(persona: dict) -> dict:
+    """The profile as a CV for no job in particular: it keeps its summary, because nothing else says what it is for."""
+    persona = documents_persona(persona)
+    return {**_lay_out(_persona_to_cvdoc(persona), persona, "software"), "seniority": _seniority(persona)}
 
 
 def _persona_projects_for_llm(persona: dict) -> list[dict]:
@@ -497,6 +520,21 @@ def _only_picked(cv_projects: list, names: list[str], base_projects: list) -> li
         mine = mine or next((p for p in base_projects or [] if p.get("name") == name), None)
         if mine:
             out.append(mine)
+    return out
+
+
+def _fill_projects(cv_projects: list, names: list[str], base_projects: list) -> list:
+    """The CV's projects made up to three, when the profile has them, from `names` in order: a CV never shows fewer
+    because the model left one out."""
+    def same(a: str, b: str) -> bool:      # the model may word a name its own way: 'Pantry Planner (meal planning)'
+        return any(x.startswith(y) or y.startswith(x) for x in _project_keys(a) for y in _project_keys(b))
+
+    out = list(cv_projects or [])
+    for name in names:
+        if len(out) >= cv_layout.MAX_PROJECTS:
+            break
+        if not any(same(p.get("name", ""), name) for p in out):
+            out += [p for p in base_projects or [] if p.get("name") == name][:1]
     return out
 
 
@@ -884,11 +922,11 @@ async def _revise_cv_text(cv: dict, findings: list[dict], candidate: dict, job: 
 
 
 _CV_RUBRIC = (
-    "1. RELEVANCE: the ad's three most important requirements are visibly answered in the summary and in the "
-    "first bullet of the most relevant role or project, in the ad's own words where the candidate data supports "
+    "1. RELEVANCE: the ad's three most important requirements are visibly answered in the summary, when the CV has one, "
+    "and in the first bullet of the most relevant role or project, in the ad's own words where the candidate data supports "
     "them. 2. EVIDENCE: every bullet is a strong verb + what was built or done + a concrete result or scope that "
     "the candidate data states; no generic claims ('collaborated with cross-functional teams', 'worked on "
-    "various projects'). 3. SUMMARY: a specific specialism and domain plus one concrete strength; no cliché "
+    "various projects'). 3. SUMMARY: leave it empty when it is empty; otherwise a specific specialism and domain plus one concrete strength; no cliché "
     "openers or closing filler, no pronouns. 4. PROJECTS: what it does, how it works, and a real result, framed "
     "for this job's domain. 5. ORDER: the most job-relevant bullet comes first in each role; the most relevant "
     "role may carry a third bullet when the data backs one, the others one or two."
@@ -1079,7 +1117,8 @@ def _merge_cv_text(cv: dict, data) -> dict | None:
             or not isinstance(projects, list) or len(projects) != len(text["projects"])):
         return None
     out = copy.deepcopy(cv)
-    if isinstance(data.get("summary"), str) and data["summary"].strip():
+    # A CV written without a summary (cv_layout.wants_summary) doesn't gain one here.
+    if text["summary"] and isinstance(data.get("summary"), str) and data["summary"].strip():
         out["summary"] = data["summary"].strip()
     for role, new in zip(out.get("experience") or [], roles):
         bullets = new.get("bullets") if isinstance(new, dict) else None
@@ -1150,7 +1189,7 @@ def _seniority(persona: dict) -> str:
     cover-letter framing — per the 2026 graduate application strategy.
     """
     import datetime as _dt
-    hist = persona.get("history", []) or []
+    hist = [e for e in persona.get("history") or [] if not e.get("is_activity")]   # a society's lead isn't a senior job
     senior_kw = ("senior", "lead", "principal", "staff", "head of",
                  "director", "manager", " vp", "vice president", "chief")
     if any(any(k in (e.get("title", "") or "").lower() for k in senior_kw) for e in hist):
@@ -1652,6 +1691,10 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         template_id = tool_input.get("template_id", "classic")
 
         base_cv = _persona_to_cvdoc(persona)
+        # What kind of job it is decides which papers and results are printed, and whether there is a summary at all
+        # (cv_layout).
+        kind = cv_layout.job_kind(job)
+        with_summary = cv_layout.wants_summary(job, kind)
         # Feed the model the persona twin's FULL project data (problem statement,
         # quantified outcomes and technologies) instead of the thin 2-sentence
         # projection, so it can both SELECT by relevance and DESCRIBE with real metrics.
@@ -1661,13 +1704,28 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         all_projects = _rank_projects_by_relevance(job, _persona_projects_for_llm(persona))
         usable = {p["name"] for p in _drop_employer_projects({**base_cv, "projects": all_projects})}
         in_profile_order = [p for p in _persona_projects_for_llm(persona) if p["name"] in usable]
-        chosen_projects = (project_picks.as_asked(tool_input.get("projects") or [], in_profile_order)
-                           or await project_picks.choose(job, _ad_text(job), in_profile_order,
-                                                         doc_render.printed_roles(base_cv),
-                                                         persona.get("custom_directives") or ""))
+        # A paper Research will print doesn't take a project's place too, unless the user asks for it there.
+        papers = await project_picks.rank_papers(job, _ad_text(job), *cv_layout.papers_for(persona, kind))
+        offered = [p for p in in_profile_order
+                   if not any(cv_layout.same_work(r, p["name"]) for r in papers[:cv_layout.RESEARCH_SHOWN])]
+        if len(offered) < cv_layout.MAX_PROJECTS:
+            offered = in_profile_order
+        offered_names = {p["name"] for p in offered}
+        chosen_projects = project_picks.as_asked(tool_input.get("projects") or [], in_profile_order)
+        if not chosen_projects:
+            chosen_projects = await project_picks.choose(job, _ad_text(job), offered, doc_render.printed_roles(base_cv),
+                                                         persona.get("custom_directives") or "")
+            if chosen_projects:
+                chosen_projects["others"] += [{"name": p["name"], "reason": "Under Research on this CV."}
+                                              for p in in_profile_order if p["name"] not in offered_names]
         picked = [p["name"] for p in (chosen_projects or {}).get("picks") or []]
         by_name = {p["name"]: p for p in in_profile_order}
-        llm_cv = {**base_cv, "contact": {}, "projects": [by_name[n] for n in picked] if picked else all_projects}
+        llm_cv = {**base_cv, "contact": {}, "projects": [by_name[n] for n in picked] if picked else
+                  [p for p in all_projects if p["name"] not in usable or p["name"] in offered_names]}
+        # Printed as the candidate wrote them, so the model has nothing to do with them.
+        llm_cv.pop("activities")
+        if not with_summary:
+            llm_cv.pop("summary")
         which_projects = (
             "PROJECTS: the projects in the data were already chosen for this job, best first. Write EVERY one, in that "
             "order, and keep each 'name' exactly as given; each has its problem, quantified 'outcomes' and "
@@ -1675,13 +1733,27 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         ) if picked else (
             "PROJECTS: the candidate's full project list is provided (ALREADY ORDERED by relevance to this "
             "job), each with its problem, quantified 'outcomes' and 'technologies'/'tech_source'. SELECT the "
-            "4 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
+            "3 most relevant to THIS job's domain and responsibilities and keep each 'name' exactly as given. "
             "Never select one that is also an employer in 'experience' (the same product or company): its strongest "
             "facts go in that role's bullets, and another project takes the place. "
         )
         if persona.get("custom_directives"):
             llm_cv["candidate_rules"] = persona["custom_directives"]
         own_note = _own_company_note(persona)
+        summary_rules = (
+            f"SUMMARY: exactly 2 sentences, 35-50 words and at most {doc_render.SUMMARY_CHARS} characters in all, "
+            "leading with a specific specialism + domain + ONE concrete strength "
+            "drawn from the candidate data. Never repeat a number or result the rest of the CV gives. "
+            "Write it in an implied-subject style with NO pronouns at all — "
+            "no 'I', 'me', 'my', 'we', and no 'he', 'she', 'they' (e.g. 'Computer Science graduate "
+            "specialising in…'). Do NOT open with a generic cliché ('Highly motivated', "
+            "'Results-driven', 'Detail-oriented', 'Passionate') and do NOT close with vague filler ('strong "
+            "problem-solving skills and attention to detail', 'hardworking team player'). Do NOT spend a "
+            "sentence naming assumed or basic tooling (e.g. Git / version control). "
+        ) if with_summary else (
+            "SUMMARY: this CV has none, so return \"summary\" as an empty string. The ad's key words the candidate can "
+            "back go in the bullets, descriptions and skills that show them instead. "
+        )
         phrases = doc_check.ad_phrases(job)
         phrases_note = (
             f"THE AD'S OWN PHRASES: {', '.join(phrases)}. Where a role or project really is that work, say the phrase "
@@ -1735,14 +1807,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "names (languages, frameworks, datastores, key libraries) drawn from that project's "
                 "'technologies'/'tech_source', omitting evaluation metrics and verbose phrases and normalising to "
                 "the common name (e.g. 'PostgreSQL', 'FastAPI', 'Next.js'). "
-                f"SUMMARY: exactly 2 sentences, 35-50 words and at most {doc_render.SUMMARY_CHARS} characters in all, "
-                "leading with a specific specialism + domain + ONE concrete strength "
-                "drawn from the candidate data. Write it in an implied-subject style with NO pronouns at all — "
-                "no 'I', 'me', 'my', 'we', and no 'he', 'she', 'they' (e.g. 'Computer Science graduate "
-                "specialising in…'). Do NOT open with a generic cliché ('Highly motivated', "
-                "'Results-driven', 'Detail-oriented', 'Passionate') and do NOT close with vague filler ('strong "
-                "problem-solving skills and attention to detail', 'hardworking team player'). Do NOT spend a "
-                "sentence naming assumed or basic tooling (e.g. Git / version control). "
+                f"{summary_rules}"
                 f"SKILLS: choose the {_MIN_CV_SKILLS}-{_MAX_CV_SKILLS} skills from the candidate data most "
                 f"relevant to THIS job and group them into at most {doc_render.MAX_SKILL_GROUPS} rows of no more "
                 "than 8 skills, with short, conventional names such as 'Languages', 'Frontend', 'Backend & Data', "
@@ -1750,7 +1815,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                 "skill EXACTLY as written, character for character (never shorten, expand or rename one), and "
                 "never add one the candidate data doesn't list. Leave "
                 "out spoken languages: they aren't technical skills. "
-                "LENGTH: at most 4 most-recent roles and 4 projects. A graduate's CV must fit ONE page. "
+                "LENGTH: at most 4 most-recent roles and 3 projects. A graduate's CV must fit ONE page. "
                 "BANNED words (recruiters flag these as AI-written — never use them in bullets, summary or "
                 "project text): delve, testament, robust, seamless, synergy, leverage, pivotal, intricate, "
                 "elevate, foster, underscore, tapestry, landscape. "
@@ -1771,9 +1836,11 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
 
         base_proj_n = len(base_cv.get("projects") or [])
         model_proj_n = len((cv or {}).get("projects") or [])
-        used_fallback = not cv or not (cv.get("experience") or cv.get("summary"))
+        used_fallback = not cv or not (cv.get("experience") or cv.get("summary") or cv.get("projects"))
         if used_fallback:
-            cv = base_cv
+            cv = dict(base_cv)
+        if not with_summary:
+            cv["summary"] = ""
         # Trust our own structured data — never let the model alter identity, contact details,
         # education or certifications; its choice of skills is used only when every one is the
         # candidate's own (otherwise the profile's full list).
@@ -1794,7 +1861,8 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         if cv.get("experience") and base_cv.get("experience"):
             cv["experience"] = _restore_role_dates(cv["experience"], base_cv["experience"])
         # Nor does one the experience already covers (after the dates, which decide the roles that are printed).
-        cv["projects"] = _drop_employer_projects(cv)
+        cv["projects"] = _fill_projects(_drop_employer_projects(cv),
+                                        [p["name"] for p in (*offered, *in_profile_order)], base_cv["projects"])
         if not cv.get("name"):
             cv["name"] = base_cv["name"]
         # The ad's terms the candidate lists as skills but the model left out go into the skills rows.
@@ -1825,7 +1893,7 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
                     revision = f"{len(findings)}->{len(after)} {'kept' if kept else 'rejected'}"
                     if kept:
                         cv = revised
-        cv, credited = _add_credits(cv, persona)
+        cv, credited = _add_credits(_lay_out(cv, persona, kind, papers), persona)
         cv = doc_check.abbreviate_cv(_say_my_own(cv, persona))
         cv["seniority"] = level  # drives section order in the renderer
 
@@ -1833,9 +1901,9 @@ async def execute_tool(name: str, tool_input: dict) -> dict:
         # same projects recur across roles (the model is meant to tailor the selection).
         final_proj_names = [(p.get("name") or "")[:40] for p in (cv.get("projects") or [])][:5]
         (logger.warning if used_fallback else logger.info)(
-            "tailored_cv: fallback=%s, level=%s, skills chosen=%s, added=%s, critique=%d issues %s, revision=%s, "
+            "tailored_cv: fallback=%s, layout=%s, summary=%s, level=%s, skills chosen=%s, added=%s, critique=%d issues %s, revision=%s, "
             "credits added=%d, projects base=%d model=%d final=%d %s | job=%r",
-            used_fallback, level, chosen is not None, added_skills, len(review["issues"]),
+            used_fallback, kind, with_summary, level, chosen is not None, added_skills, len(review["issues"]),
             "kept" if review["kept"] else "not kept", revision, credited, base_proj_n, model_proj_n,
             len(cv.get("projects") or []), final_proj_names, (job.get("title") or "")[:60],
         )

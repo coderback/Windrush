@@ -75,6 +75,8 @@ def evidence_texts(persona: dict) -> list[tuple[str, str, str]]:
         out.append((h.get("employer") or "a job", " ; ".join(h.get("tech_stack") or []), prose))
     for c in persona.get("certifications") or []:
         out.append(("certifications", " ".join(str(v) for v in c.values() if isinstance(v, str)), ""))
+    for r in persona.get("research") or []:
+        out.append((_short(r.get("title") or "your research"), "", r.get("finding") or ""))
     return out
 
 
