@@ -1647,6 +1647,10 @@ async def ensure_full_description(job: dict) -> dict:
     The jobs table is shared by all users, so the client-supplied job is never
     trusted for the write: we only persist when the id matches a stored row, and
     then we fetch that row's *stored* URL — never the URL from the request body.
+
+    A tracked application carries the job's source id ("gh-8921970002") where the feed's jobs carry the row's own, so
+    the row is looked for by both, then by its link. What is stored is always used, however short, when the listing
+    can't be read any more (it closed, or the site refuses Windrush).
     """
     desc = (job.get("description") or "").strip()
     if len(desc) > 600:          # already a full description (e.g. previously fetched)
@@ -1654,8 +1658,10 @@ async def ensure_full_description(job: dict) -> dict:
 
     from .job_searcher import fetch_full_description
     db_id = str(job.get("id") or "")
-    stored = get_job(db_id) if db_id else None
+    stored = ((get_job(db_id) or find_by_job_id(db_id) if db_id else None)
+              or find_by_job_id(str(job.get("job_id") or "")) or find_by_url(job.get("url") or ""))
     if stored:
+        db_id = stored["id"]
         stored_desc = (stored.get("description") or "").strip()
         if len(stored_desc) > 600:   # another request already fetched it
             return {**job, "description": stored_desc}
@@ -1663,7 +1669,7 @@ async def ensure_full_description(job: dict) -> dict:
         if full and len(full) > len(stored_desc):
             update_description(db_id, full)
             return {**job, "description": full}
-        return job
+        return {**job, "description": stored_desc} if len(stored_desc) > len(desc) else job
 
     # Not a stored job (e.g. pasted via /jobs/from-url): enrich this request only.
     full = await fetch_full_description(job.get("url", ""))

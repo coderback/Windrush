@@ -93,6 +93,30 @@ def link_pending(limit: int = 200) -> tuple[int, int]:
 _MIN_AD_TEXT = 200      # as for /jobs/analyze: below this there's no ad to score against
 
 
+async def full_ad(user_id: str, job: dict) -> dict:
+    """The job with the fullest text of its ad there is: from the feed or the listing (jobs_db.ensure_full_description),
+    or kept with the user's application for it. A fuller one than was kept is kept, so a job the user tracks can still
+    be read when its ad has closed, or when they pasted the ad because the site refuses Windrush."""
+    kept = await asyncio.to_thread(tracker.kept_ad, user_id, job)
+    if kept and len(kept[1]) > len((job.get("description") or "").strip()):
+        job = {**job, "description": kept[1]}
+    job = await jobs_db.ensure_full_description(job)
+    text = (job.get("description") or "").strip()
+    if kept and len(text) >= _MIN_AD_TEXT and len(text) > len(kept[1]):
+        await asyncio.to_thread(tracker.keep_ad, kept[0], text)
+    return job
+
+
+async def read_saved_ads(limit: int = 3) -> int:
+    """Read the ads of newly saved jobs while they're still open, a few at a time. Returns how many were tried."""
+    apps = await asyncio.to_thread(tracker.saved_ads_to_read, limit)
+    for app in apps:
+        await asyncio.to_thread(tracker.keep_ad, app["id"])     # first, so one that breaks isn't tried for ever
+        await full_ad(app["user_id"], {"id": app["job_id"], "job_id": app["job_id"], "title": app["job_title"],
+                                       "company": app["company"], "url": app["job_url"] or ""})
+    return len(apps)
+
+
 async def fit_check(app: dict) -> bool:
     """The fit check a Windrush application gets, on this application's linked ad. Stores its score, level match
     and gaps; an ad with no readable text, or a failed call, is recorded and not tried again. False only when the
@@ -100,8 +124,8 @@ async def fit_check(app: dict) -> bool:
     from .agent import execute_tool
     job = (await asyncio.to_thread(jobs_db.find_by_job_id, app["job_id"])
            or await asyncio.to_thread(jobs_db.get_job, app["job_id"]) or {})
-    if job:
-        job = await jobs_db.ensure_full_description(job)
+    job = await full_ad(app["user_id"], job or {"job_id": app["job_id"], "title": app["job_title"],
+                                                "company": app["company"], "url": app["job_url"] or ""})
     if len((job.get("description") or "").strip()) < _MIN_AD_TEXT:
         tracker.set_fit(app["id"], None)
         return True
@@ -126,8 +150,8 @@ _FIT_BATCH = 3
 
 
 async def keep_linking() -> None:
-    """Background task: link newly tracked applications to their ads, then fit-check linked ones a few at a time
-    (each check is an LLM call; on whenever LLM job attributes are)."""
+    """Background task: link newly tracked applications to their ads, read the ads of newly saved jobs, then fit-check
+    linked ones a few at a time (each check is an LLM call; on whenever LLM job attributes are)."""
     from .job_attributes import enabled
     while True:
         checked = failed = 0
@@ -135,6 +159,7 @@ async def keep_linking() -> None:
             tried, linked = await asyncio.to_thread(link_pending)
             if tried:
                 logger.info("ad_match: linked %d of %d applications to feed ads", linked, tried)
+            await read_saved_ads()
             if enabled():
                 for app in await asyncio.to_thread(tracker.applications_to_fit_check, _FIT_BATCH):
                     checked += 1

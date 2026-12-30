@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 import httpx
 
+from . import ad_page
 from . import http_client
 from . import jobs_db
 from . import net_guard
@@ -259,13 +260,14 @@ async def fetch_full_description(url: str, max_chars: int = 8000) -> str:
     Strategy, in order of reliability:
       1. Known ATS structured API (Greenhouse, Lever, Workday) — clean, complete JD.
       2. JSON-LD JobPosting block on the page — common on real listing pages.
+      3. The part of the page that is plainly a job ad (ad_page) — small employers' own pages.
 
     Returns "" on any failure or if nothing trustworthy is found, so callers
     safely keep whatever description they already had. We deliberately do NOT
     fall back to raw page text: SPA shells and marketing sites yield navigation
-    /footer noise that would pollute the analysis.
+    /footer noise that would pollute the analysis. LinkedIn's pages are never fetched.
     """
-    if not url or not url.startswith("http"):
+    if not url or not url.startswith("http") or _on_ats(_site(url)[0], "linkedin.com"):
         return ""
 
     try:
@@ -288,6 +290,9 @@ async def fetch_full_description(url: str, max_chars: int = 8000) -> str:
         embedded = (await embedded_job(url, raw_html)).get("description") or ""
         if len(embedded) >= 200:
             return embedded[:max_chars].strip()
+        shown = ad_page.ad_text(raw_html)
+        if len(shown) >= 200:
+            return shown[:max_chars].strip()
     except Exception as exc:
         logger.debug("JSON-LD description fetch failed for %s: %s", url[:80], exc)
 

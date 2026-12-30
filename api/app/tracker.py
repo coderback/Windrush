@@ -220,6 +220,10 @@ def init_db(db_path: str = "") -> None:
             "ALTER TABLE users ADD COLUMN job_password_enc TEXT",
             # The questions the agent met on the application's form, with each answer and its source.
             "ALTER TABLE applications ADD COLUMN questions TEXT",
+            # The ad's text, kept with the application so it's still there once the ad closes, and when it was last
+            # looked for (ad_match.read_saved_ads).
+            "ALTER TABLE applications ADD COLUMN ad_text TEXT",
+            "ALTER TABLE applications ADD COLUMN ad_read TEXT",
             # The CV and cover letter a run wrote, so a live send uses the ones the practice run showed.
             "ALTER TABLE autopilot_runs ADD COLUMN documents TEXT",
             "ALTER TABLE autopilot_runs ADD COLUMN level_match TEXT",
@@ -635,8 +639,8 @@ def add_application(
                (id, user_id, job_id, job_title, company, location, job_url,
                 status, date_applied, cv_profile, cover_letter, tailored_cv,
                 composite_score, exposure_score, fit_score,
-                skill_gaps, level_match, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                skill_gaps, level_match, created_at, ad_text)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 app_id,
                 user_id,
@@ -656,6 +660,7 @@ def add_application(
                 json.dumps(score_data.get("skill_gaps", [])),
                 score_data.get("level_match", "ok"),
                 _now(),
+                str(job.get("description") or "").strip()[:_AD_TEXT_MAX],
             ),
         )
         _log_status(con, user_id, app_id, status, source, at or _now())
@@ -714,6 +719,7 @@ def list_applications(user_id: str, status: str | None = None) -> list[dict]:
             # Don't expose full CV/cover letter in list view
             d.pop("cv_profile", None)
             d.pop("cover_letter", None)
+            d.pop("ad_text", None)
             result.append(d)
         return result
     except Exception as exc:
@@ -838,7 +844,7 @@ def dismiss_duplicates(user_id: str, ids: list[str]) -> None:
 
 # Filled on the one kept from the others when it has none: what was written, scored or linked for the job.
 _MERGE_FILL = ("job_url", "location", "cover_letter", "tailored_cv", "cv_profile", "composite_score", "exposure_score",
-               "fit_score", "skill_gaps", "level_match", "questions", "ad_link", "ad_checked", "fit_checked")
+               "fit_score", "skill_gaps", "level_match", "questions", "ad_link", "ad_checked", "fit_checked", "ad_text")
 _EMPTY = (None, "", "[]", "{}")
 
 
@@ -1587,6 +1593,42 @@ def application_row(user_id: str, app_id: str) -> dict | None:
                       "created_at, ad_link FROM applications WHERE id=? AND user_id=?", (app_id, user_id)).fetchone()
     con.close()
     return dict(row) if row else None
+
+
+_AD_TEXT_MAX = 30_000
+
+
+def kept_ad(user_id: str, job: dict) -> tuple[str, str] | None:
+    """(application id, the ad's text kept with it) for the user's application for this job, found by the job's own id
+    or its link. None when they don't track it."""
+    ids = [i for i in dict.fromkeys(str(job.get(k) or "") for k in ("job_id", "id")) if i]
+    url = job.get("url") or ""
+    con = sqlite3.connect(_DB_PATH)
+    row = con.execute(f"SELECT id, coalesce(ad_text, '') FROM applications WHERE user_id=? AND "
+                      f"(job_id IN ({','.join('?' * len(ids))}) OR (job_url=? AND job_url != '')) "
+                      "ORDER BY length(coalesce(ad_text, '')) DESC LIMIT 1", (user_id, *ids, url)).fetchone()
+    con.close()
+    return (row[0], row[1]) if row else None
+
+
+def keep_ad(app_id: str, text: str = "") -> None:
+    """Record that this application's ad was looked for, and keep its text if there was any."""
+    con = sqlite3.connect(_DB_PATH)
+    with con:
+        con.execute("UPDATE applications SET ad_read=?, ad_text=coalesce(nullif(?, ''), ad_text) WHERE id=?",
+                    (_now(), text.strip()[:_AD_TEXT_MAX], app_id))
+    con.close()
+
+
+def saved_ads_to_read(limit: int = 3) -> list[dict]:
+    """Saved jobs whose ad hasn't been looked for since they were saved, the newest first."""
+    con = sqlite3.connect(_DB_PATH)
+    con.row_factory = sqlite3.Row
+    rows = con.execute("SELECT id, user_id, job_id, job_title, company, job_url FROM applications WHERE status='Saved' "
+                       "AND ad_read IS NULL AND (coalesce(job_url, '') != '' OR coalesce(job_id, '') != '') "
+                       "ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    con.close()
+    return [dict(r) for r in rows]
 
 
 def link_application(user_id: str, app_id: str, job: dict, how: str) -> bool:
