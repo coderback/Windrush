@@ -66,7 +66,7 @@ def _rows(fits, match=5, evidence=3, like=()):
 def test_the_set_covers_different_needs_before_repeating_one():
     rows = _rows([[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [0, 2, 0], [0, 0, 2]])
     chosen, rest = project_picks.best_set([1 / 3] * 3, rows)
-    assert {4, 5} <= set(chosen) and len(chosen) == 4
+    assert {4, 5} <= set(chosen) and len(chosen) == 3
     assert chosen[0] == 0                       # the strongest leads
     assert sorted(chosen + rest) == list(range(6))
 
@@ -108,18 +108,18 @@ def test_the_projects_are_read_twice_in_opposite_orders_and_one_reading_will_do(
 
 def test_the_writer_sees_and_uses_only_the_chosen_projects_in_order(llm):
     llm.picks = _scored({1: [3, 3], 3: [3, 2], 5: [2, 2], 0: [1, 1]})
-    # The writer swaps the order, forgets Foxtrot and adds one that wasn't chosen.
+    # The writer swaps the order, forgets Foxtrot and adds two that weren't chosen.
     llm.cv = _cv([NAMES[3], NAMES[1], NAMES[0], NAMES[2]])
     result = _write()
-    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[1], NAMES[3], NAMES[5], NAMES[0]]
+    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[1], NAMES[3], NAMES[5]]
     assert result["cv"]["projects"][0]["description"] == f"Tailored {NAMES[1]}."
     assert "Foxtrot: Model solves something real" in result["cv"]["projects"][2]["description"]   # the profile's own words
     writer = llm.asked[2][1]
     assert NAMES[5] in writer and NAMES[2] not in writer
-    assert "already chosen for this job" in llm.asked[2][0] and "SELECT the 4 most relevant" not in llm.asked[2][0]
+    assert "already chosen for this job" in llm.asked[2][0] and "SELECT the 3 most relevant" not in llm.asked[2][0]
     choice = result["project_choice"]
     assert choice["picks"][0] == {"name": NAMES[1], "reason": "Reason 1."}
-    assert {p["name"] for p in choice["others"]} == {NAMES[2], NAMES[4]}
+    assert {p["name"] for p in choice["others"]} == {NAMES[0], NAMES[2], NAMES[4]}
     assert "project_choice" not in result["cv"]
 
 
@@ -129,9 +129,9 @@ def test_unusable_scores_leave_the_choice_to_the_writer(llm, reply):
     llm.picks = reply
     llm.cv = _cv([NAMES[2], NAMES[4]])
     result = _write()
-    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[2], NAMES[4]]
+    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[2], NAMES[4], NAMES[0]]     # its two, and one more
     assert result["project_choice"] is None
-    assert "SELECT the 4 most relevant" in llm.asked[2][0]
+    assert "SELECT the 3 most relevant" in llm.asked[2][0]
 
 
 def test_a_failed_call_leaves_the_choice_to_the_writer(llm, monkeypatch):
@@ -142,12 +142,12 @@ def test_a_failed_call_leaves_the_choice_to_the_writer(llm, monkeypatch):
     monkeypatch.setattr(agent, "_llm_json",
                         lambda **kw: broken() if kw.get("label") == "project_picks" else real(**kw))
     llm.cv = _cv([NAMES[2]])
-    assert [p["name"] for p in _write()["cv"]["projects"]] == [NAMES[2]]
+    assert [p["name"] for p in _write()["cv"]["projects"]] == [NAMES[2], NAMES[0], NAMES[1]]
 
 
 def test_nothing_is_asked_when_there_is_nothing_to_choose(llm):
     llm.cv = _cv(NAMES[:2])
-    result = _write(_persona(NAMES[:4]))
+    result = _write(_persona(NAMES[:3]))
     assert len(llm.asked) == 1 and result["project_choice"] is None
 
 
@@ -165,8 +165,22 @@ def test_a_swap_uses_the_projects_asked_for(llm):
     llm.cv = _cv([NAMES[0], NAMES[4]])
     result = _write(projects=[NAMES[4], NAMES[0], "Not mine", NAMES[4]])
     assert len(llm.asked) == 1                                    # nothing to score
-    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[4], NAMES[0]]
-    assert len(result["project_choice"]["others"]) == 4
+    assert [p["name"] for p in result["cv"]["projects"]] == [NAMES[4], NAMES[0], NAMES[1]]    # the open place is filled
+    assert len(result["project_choice"]["others"]) == 3
+
+
+def test_a_cv_always_has_three_projects(llm):
+    # Only one shows anything the job needs, and the writer leaves two out.
+    llm.picks = _scored({1: [3, 3]})
+    llm.cv = _cv([NAMES[1]])
+    names = [p["name"] for p in _write(_persona())["cv"]["projects"]]
+    assert names[0] == NAMES[1] and len(set(names)) == 3
+    # No choice was made, or there was none to make, and the writer returned fewer.
+    llm.picks = "{}"
+    assert len(_write(_persona())["cv"]["projects"]) == 3
+    assert len(_write(_persona(NAMES[:3]))["cv"]["projects"]) == 3
+    # The profile has only two.
+    assert len(_write(_persona(NAMES[:2]))["cv"]["projects"]) == 2
 
 
 def test_the_letter_leads_with_the_cvs_first_project(llm):

@@ -165,7 +165,7 @@ def persona_text(persona: dict) -> str:
     """Everything the candidate has told us about their work: the source a document may draw on.
     Contact details, credentials and equality data are left out; they're never claims."""
     parts = [persona.get("summary", ""), persona.get("custom_directives", "")]
-    for key in ("history", "education", "projects", "certifications", "story_bank", "skills"):
+    for key in ("history", "education", "projects", "certifications", "research", "achievements", "story_bank", "skills"):
         parts += _flatten(persona.get(key) or [])
     parts += _flatten(persona.get("screening") or {})
     return "\n".join(p for p in parts if p)
@@ -188,6 +188,13 @@ def _cv_fields(cv: dict) -> list[tuple[str, str, str]]:
         name = p.get("name") or f"project {i + 1}"
         fields.append((f"projects.{i}.description", f"Project: {name}", p.get("description") or ""))
         fields.append((f"projects.{i}.tech", f"Project: {name} (technologies)", ", ".join(p.get("tech") or [])))
+    for i, r in enumerate(cv.get("research") or []):
+        fields.append((f"research.{i}.text", f"Research: {r.get('title') or f'paper {i + 1}'}", r.get("text") or ""))
+    for i, a in enumerate(cv.get("achievements") or []):
+        fields.append((f"achievements.{i}.text", "Competitions & open source", a.get("text") or ""))
+    for i, r in enumerate(cv.get("activities") or []):
+        for j, b in enumerate(r.get("bullets") or []):
+            fields.append((f"activities.{i}.bullets.{j}", f"Activity: {r.get('title') or i + 1}", b or ""))
     return [f for f in fields if f[2].strip()]
 
 
@@ -201,7 +208,8 @@ def document_text(doc_type: str, doc: dict) -> str:
     if doc_type == "cover_letter":
         return "\n".join(_flatten([doc.get("paragraphs"), doc.get("job_title"), doc.get("headline")]))
     return "\n".join(_flatten([doc.get(k) for k in ("summary", "headline", "skills", "experience",
-                                                     "projects", "education", "certifications")]))
+                                                     "projects", "education", "certifications", "research",
+                                                     "achievements", "activities")]))
 
 
 # ── Style ─────────────────────────────────────────────────────────────────────────────────────
@@ -296,6 +304,8 @@ def abbreviate_cv(cv: dict) -> dict:
     if cv.get("experience"):
         out["experience"] = [{**r, "title": abbreviate(r.get("title") or ""), "bullets": [abbreviate(b) for b in r.get("bullets") or []]}
                              for r in cv["experience"]]
+    if cv.get("activities"):
+        out["activities"] = [{**r, "bullets": [abbreviate(b) for b in r.get("bullets") or []]} for r in cv["activities"]]
     if cv.get("projects"):
         out["projects"] = [{**p, "description": abbreviate(p.get("description") or ""),
                             "tech": [abbreviate(t, names=True) for t in p.get("tech") or []]} for p in cv["projects"]]
@@ -376,9 +386,9 @@ def check_facts(doc_type: str, doc: dict, persona: dict, job: dict, extra_source
                              "message": f"{term} isn't in your persona"})
     if doc_type != "cover_letter":
         employers = {_norm(r.get("employer", "")) for r in persona.get("history") or []}
-        for i, r in enumerate(doc.get("experience") or []):
+        for section, i, r in ((s, i, r) for s in ("experience", "activities") for i, r in enumerate(doc.get(s) or [])):
             if r.get("employer") and _norm(r["employer"]) not in employers:
-                findings.append({"kind": "employer", "field": f"experience.{i}.employer", "label": "Experience",
+                findings.append({"kind": "employer", "field": f"{section}.{i}.employer", "label": section.capitalize(),
                                  "value": r["employer"], "message": f"{r['employer']} isn't an employer in your persona"})
         projects = {_norm(p.get("name", "")) for p in persona.get("projects") or []}
         for i, p in enumerate(doc.get("projects") or []):
@@ -633,6 +643,73 @@ def _simple_read(pdf: bytes) -> str | None:
         return None
 
 
+def _cv_entries(data: dict) -> list[tuple[str, list[tuple[str, str, list[str]]]]]:
+    """What a CV shows, in page order: (heading's key, [(entry's name, its date, its lines)]) for each section."""
+    def role(r):
+        return " | ".join(x for x in (r["title"], r["employer"]) if x), r["dates"], r["bullets"]
+
+    schools = [(" | ".join(x for x in (e["degree"], e["institution"]) if x), e["dates"],
+                [f"Grade: {e['grade']}"] if e["grade"] else []) for e in data["education"]]
+    schools += [(" | ".join(x for x in (c["name"], c["issuer"]) if x), c["year"], []) for c in data["certifications"]]
+    shown = {
+        "summary": [("", "", [data["summary"]])] if data["summary"] else [],
+        "education": schools,
+        "experience": [role(r) for r in data["experience"]],
+        "projects": [(p["title"], "", [p["description"], *p["tech"]]) for p in data["projects"]],
+        "skills": [(g["category"], "", g["items"]) for g in data["skills"]],
+        "research": [(r["title"], "", [r["status"], r["text"]]) for r in data["research"]],
+        "activities": [role(r) for r in data["activities"]],
+    }
+    return [(key, shown[key]) for key in data["sections"] if shown[key]]
+
+
+_HEADINGS = {"summary": "Professional Summary", "education": "Education", "experience": "Experience", "projects": "Projects",
+             "skills": "Skills", "research": "Research", "activities": "Activities & Achievements"}
+
+
+_NEAR = 200     # how far on, in letters, an entry's next line can start: past its date and a short line or two
+
+
+def misread(data: dict, text: str) -> list[str]:
+    """What a parser reading `text` in order would lose or file in the wrong place: a heading, or an entry whose name,
+    date or lines don't come after its heading and before the next entry."""
+    flat, at, wrong = _squash(text), 0, []
+    places: list[tuple[str, int, int, list[str]]] = []      # (what, start, end of its name, its date and lines)
+    for key, entries in _cv_entries(data):
+        for what, name, inside in [(f"the {_HEADINGS[key]} heading", _HEADINGS[key], []),
+                                   *((n or _HEADINGS[key], n, [d, *lines]) for n, d, lines in entries)]:
+            found = flat.find(_squash(name), at) if _squash(name) else at
+            if found < 0:
+                wrong.append(what)
+                continue
+            at = found + len(_squash(name))
+            places.append((what, found, at, [_squash(x) for x in inside if _squash(x)]))
+            # The next name is looked for after this entry's own lines, which may say it too. A line that isn't about here
+            # is misplaced, and mustn't drag the rest with it.
+            for line in places[-1][3]:
+                seen = flat.find(line, at)
+                if 0 <= seen < at + _NEAR:
+                    at = seen + len(line)
+    for i, (what, _, start, inside) in enumerate(places):
+        end = places[i + 1][1] if i + 1 < len(places) else len(flat)
+        if any(line not in flat[start:end] for line in inside):
+            wrong.append(what)
+    return list(dict.fromkeys(wrong))
+
+
+def _cut_to_fit(whole: dict, shown: dict) -> list[str]:
+    """What the CV has that was left off to keep it to its pages."""
+    out = [f"“{x['title']}”" for key in ("research", "projects") for x in whole[key][len(shown[key]):]]
+    for key in ("experience", "activities"):
+        short = [r["title"] for r, s in zip(whole[key], shown[key]) if len(s["bullets"]) < len(r["bullets"])]
+        out += [f"the last bullet of {t}" for t in short]
+    if any(p["tech"] and not s["tech"] for p, s in zip(whole["projects"], shown["projects"])):
+        out.append("the projects' technologies")
+    if any(p["description"] != s["description"] for p, s in zip(whole["projects"], shown["projects"])):
+        out.append("part of the project descriptions")
+    return out
+
+
 def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict | None:
     """Render the document to a PDF and read it back as plain text, as an ATS would.
     None where the PDF renderer isn't available."""
@@ -642,7 +719,8 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
     weasy = doc_render._weasyprint_html()
     if weasy is None:
         return None
-    html = doc_render.render_html(doc_type, doc, template_id)
+    html, shown = ((doc_render.render_html(doc_type, doc, template_id), None) if doc_type == "cover_letter"
+                   else doc_render.fitted_cv(doc, template_id))
     document = weasy(string=html, base_url=doc_render._TEMPLATES_DIR).render()
     pages = len(document.pages)
     pdf = document.write_pdf()
@@ -664,7 +742,7 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
         add("Fits on one page", pages <= data["page_target"], f"{pages} page{'s' if pages != 1 else ''}")
         return {"pages": pages, "checks": checks}
 
-    data = doc_render.build_cv_template_data(doc)
+    data = shown
     if (doc.get("summary") or "").strip():
         whole = _squash(doc_render._depersonalise(doc["summary"]))
         add("Your whole summary is printed", whole in flat,
@@ -695,6 +773,15 @@ def check_ats(doc_type: str, doc: dict, template_id: str | None = None) -> dict 
         split = [s for s in skills if _spaced(s) and not _has_word(simple, _spaced(s))]
         add("Skills read back whole", not split,
             "Read back whole by a simple PDF parser" if not split else f"Split or lost: {', '.join(split[:6])}")
+    # Filed right: each role, project and paper under its own heading, with its own date and lines. Both readers, because
+    # a page can look right and still be stored in an order that hands one role's bullets to another.
+    lost = {name: misread(data, read) for name, read in (("text", text), ("simple", simple)) if read is not None}
+    wrong = list(dict.fromkeys(w for found in lost.values() for w in found))
+    count = sum(len(entries) for key, entries in _cv_entries(data) if key not in ("summary", "skills"))
+    add("Every entry reads back under its own heading", not wrong,
+        f"{count} entries, with their dates and lines" if not wrong else f"Misread: {', '.join(wrong[:4])}")
+    cut = _cut_to_fit(doc_render.build_cv_template_data(doc), data)
+    add("Nothing cut to fit the page", not cut, "Everything is printed" if not cut else f"Left off: {', '.join(cut[:4])}")
     roles = data["experience"]
     undated = [r["title"] for r in roles if r.get("dates") and _squash(r["dates"]) not in flat]
     add("Role dates read back", not undated, f"{len(roles)} roles" if not undated else f"Missing dates: {', '.join(undated)}")

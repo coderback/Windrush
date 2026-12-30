@@ -236,6 +236,8 @@ export interface WorkExperience {
   achievements: string[];
   metrics: string;
   summary: string;
+  /** A position of responsibility rather than a job: listed under Activities & Achievements on CVs. */
+  is_activity?: boolean;
 }
 
 export interface Education {
@@ -258,6 +260,31 @@ export interface Project {
   not_in_opening?: boolean;
   /** Turned off: left out of CVs and cover letters (still in the profile, still used for job fit and form answers). */
   not_in_documents?: boolean;
+}
+
+/** The kinds of job a CV can be for (mirrors KINDS in api/app/cv_layout.py). */
+export type CvKind = "software" | "ml" | "research" | "quant" | "scheme";
+
+export interface Research {
+  title: string;
+  /** What and where it is, as the CV prints it: "SSRN working paper, 2026". */
+  status: string;
+  finding: string;
+  url: string;
+  /** The kinds of job it goes on CVs for; empty = any. */
+  suits: CvKind[];
+  /** The project in this profile that is the same work, so a CV never lists both. */
+  project: string;
+  not_in_documents: boolean;
+}
+
+export interface Achievement {
+  text: string;
+  kind: "competition" | "open_source" | "award";
+  year: string;
+  suits: CvKind[];
+  project: string;
+  not_in_documents: boolean;
 }
 
 export interface Certification {
@@ -367,6 +394,9 @@ export interface Persona {
   education: Education[];
   projects: Project[];
   certifications: Certification[];
+  /** Missing from a profile saved before these existed. */
+  research?: Research[];
+  achievements?: Achievement[];
   story_bank: BehavioralStory[];
   custom_directives: string;
   skills: SkillCategory[];

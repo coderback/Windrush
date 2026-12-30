@@ -9,7 +9,7 @@ import re
 import fitz  # pymupdf
 import pytest
 
-from app import agent, doc_check, doc_render, pdf_generator
+from app import agent, doc_check, doc_render, pdf_generator, project_picks
 
 # A graduate profile shaped like a real one: portfolio-style project prose (headers, <br>, first
 # person, a "Technologies" section), one internship, and more skill groups than the CV has room for.
@@ -61,6 +61,9 @@ GRADUATE = {
 }
 JOB = {"job_id": "1", "title": "Graduate Software Engineer", "company": "Acme Robotics", "location": "Cambridge, UK",
        "description": "Python, FastAPI and PostgreSQL services for our robot fleet; machine learning a plus."}
+
+# A CV has a summary only when the job calls for one (cv_layout.wants_summary).
+SUMMARY_JOB = {**JOB, "description": JOB["description"] + " Your CV should open with a personal profile."}
 
 _WORDS = ("designed shipped measured reduced automated migrated profiled documented tested deployed "
           "monitored refactored").split()
@@ -114,6 +117,8 @@ def llm(monkeypatch):
         prompts: list[str] = []
 
     async def fake_llm(system, user, max_tokens=2048):
+        if system == project_picks.SYSTEM:       # which projects: test_project_picks
+            return "{}"
         Fake.prompts.append(system + "\n" + user)
         return Fake.reply
 
@@ -124,8 +129,8 @@ def llm(monkeypatch):
     return Fake
 
 
-def _tailored_cv(persona=GRADUATE) -> dict:
-    return asyncio.run(agent.execute_tool("generate_tailored_cv", {"job": JOB, "persona": persona}))["cv"]
+def _tailored_cv(persona=GRADUATE, job=JOB) -> dict:
+    return asyncio.run(agent.execute_tool("generate_tailored_cv", {"job": job, "persona": persona}))["cv"]
 
 
 def _cover_letter(persona=GRADUATE) -> dict:
@@ -170,7 +175,7 @@ def test_a_graduate_cv_follows_the_candidates_design(llm):
     llm.reply = "not json"  # the model failed: the CV is built straight from the profile
     html = doc_render.render_cv_html(_tailored_cv())
 
-    assert _headings(html) == ["Professional Summary", "Education", "Experience", "Projects",
+    assert _headings(html) == ["Education", "Experience", "Projects",
                                "Skills &amp; Technical Proficiency"]
     assert '<h1 class="cv-name">Sam Okafor</h1>' in html
     contact = re.search(r'<p class="cv-contact">(.*?)</p>', html, re.S).group(1)
@@ -190,7 +195,7 @@ def test_a_graduate_cv_follows_the_candidates_design(llm):
 
 def test_the_summary_loses_its_pronouns(llm):
     llm.reply = "{}"
-    summary = re.search(r"<h2>Professional Summary</h2>\s*<p>(.*?)</p>", doc_render.render_cv_html(_tailored_cv())).group(1)
+    summary = re.search(r"<h2>Professional Summary</h2>\s*<p>(.*?)</p>", doc_render.render_cv_html(_tailored_cv(job=SUMMARY_JOB))).group(1)
     assert summary == "Computer Science graduate who builds full-stack web apps and data pipelines."
 
 
@@ -200,8 +205,7 @@ def test_projects_show_a_titled_paragraph_and_a_technologies_line(llm):
     projects = html.split("<h2>Projects</h2>")[1].split("</section>")[0]
 
     assert re.findall(r'<span class="cv-entry-title">(.*?)</span>', projects) == [
-        "Pantry Planner", "Rail Delay Forecaster", "Campus Lost &amp; Found", "Chess Engine"]   # four, escaped
-    assert '<span class="cv-entry-title">Chess Engine</span><span class="cv-muted"> · Personal project</span>' in projects
+        "Pantry Planner", "Rail Delay Forecaster", "Campus Lost &amp; Found"]   # three, escaped
     assert ("Built a meal planner that turns the food already in a kitchen into a week of recipes, so less of it "
             "is thrown away. It matches pantry items against 12,000 recipes with TF-IDF similarity and ranks them "
             "by what expires first.") in projects
@@ -226,16 +230,18 @@ def test_the_model_tailors_the_cv_but_cannot_touch_contact_details_education_or_
                      {"name": "Pantry Planner (meal planning)", "description": "Plans meals.", "tech": ["Next.js"],
                       "link": ""}],
     }) + "\n```"
-    cv = _tailored_cv()
+    cv = _tailored_cv(job=SUMMARY_JOB)
     base = agent._persona_to_cvdoc(GRADUATE)
 
     assert cv["summary"] == "Computer Science graduate specialising in Python back-end services."  # tailored
     assert cv["contact"] == base["contact"]
     assert cv["education"] == base["education"]                 # the model was sent the profile's own shape
     assert cv["skills"] == doc_check.abbreviate_cv(base)["skills"]   # one skill is too few to be a choice
+    base_third = next((p["name"], p["link"], p["tech"]) for p in base["projects"] if p["name"].startswith("Campus"))
     assert [(p["name"], p["link"], p["tech"]) for p in cv["projects"]] == [
         ("Rail Delay Forecaster", "rail-delays.example.app", ["Python", "PyTorch"]),
         ("Pantry Planner (meal planning)", "https://github.com/samokafor/pantry-planner", ["Next.js"]),
+        base_third,                                             # the model left it out: the profile's own fills the place
     ]
     assert cv["seniority"] == "junior"
     assert "sam@example.com" not in llm.prompts[-1] and "7700 900456" not in llm.prompts[-1]
@@ -360,14 +366,16 @@ def test_a_summary_over_the_asked_length_is_still_printed_whole():
 
 def test_a_summary_that_runs_long_is_sent_back_once(llm, monkeypatch):
     replies = [json.dumps({"summary": _long_summary(), "experience": [], "projects": []}),
-               json.dumps({"summary": "Computer Science graduate who builds data services.", "experience": [], "projects": []})]
+               json.dumps({"summary": "Computer Science graduate who builds data services.", "experience": [], "projects": [{}] * 3})]
     asked = []
 
     async def reply(system, user, max_tokens=2048):
+        if system == project_picks.SYSTEM:
+            return "{}"
         asked.append(user)
         return replies[len(asked) - 1]
     monkeypatch.setattr(agent, "_llm", reply)
-    assert _tailored_cv()["summary"] == "Computer Science graduate who builds data services."
+    assert _tailored_cv(job=SUMMARY_JOB)["summary"] == "Computer Science graduate who builds data services."
     assert len(asked) == 2 and "2 sentences of at most 400 characters" in asked[1]
 
 
@@ -483,7 +491,8 @@ def test_the_written_cv_does_not_repeat_an_employer_as_a_project(llm):
     persona["projects"].append({"name": "Brightwave Analytics: Dashboard", "problem_solved": "Reports took days."})
     llm.reply = json.dumps({"summary": "S.", "experience": [{"title": "Data Intern", "employer": "Brightwave Analytics", "bullets": ["Built a service."]}],
                             "projects": [{"name": "Brightwave Analytics: Dashboard", "description": "D."}, {"name": "Meal Planner", "description": "M."}]})
-    assert [p["name"] for p in _tailored_cv(persona)["projects"]] == ["Meal Planner"]
+    names = [p["name"] for p in _tailored_cv(persona)["projects"]]
+    assert names[0] == "Meal Planner" and len(names) == 3 and not any("Brightwave" in n for n in names)
 
 
 # ── Fitting a CV to its page target ─────────────────────────────────────────────

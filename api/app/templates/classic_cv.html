@@ -1,11 +1,27 @@
 {# Each name stays on one line: broken at a hyphen ("alpha-" / "beta"), a simple PDF reader loses it. The comma is
    inside, so nothing separates it from its name. One too long for a line of its own can still wrap. #}
 {% macro whole(names) %}{% for n in names %}<span{% if n | length <= 60 %} class="cv-whole"{% endif %}>{{ n }}{% if not loop.last %},{% endif %}</span>{% if not loop.last %} {% endif %}{% endfor %}{% endmacro -%}
+{% macro roles(entries) %}
+    {% for role in entries %}
+      <div class="cv-entry">
+        <div class="cv-entry-head">
+          <span class="cv-entry-title">{{ role.title }}{% if role.employer %} | {{ role.employer }}{% endif %}</span>
+          {% if role.dates %}<span class="cv-dates">{{ role.dates }}</span>{% endif %}
+        </div>
+        {% if role.bullets %}
+        <ul class="cv-bullets">
+          {% for b in role.bullets %}<li>{{ b }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    {% endfor %}
+{% endmacro -%}
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <title>{{ cv.name }} — CV</title>
+  <meta name="author" content="{{ cv.name }}">
   <style>{% include "base.css" %}</style>
 </head>
 <body class="cv{% if cv.body_class %} {{ cv.body_class }}{% endif %}">
@@ -29,7 +45,7 @@
   {% endif %}
 
   {% if sec == "education" and (cv.education or cv.certifications) %}
-  <section class="cv-section">
+  <section class="cv-section cv-schools">
     <h2>Education</h2>
     {% for e in cv.education %}
       <div class="cv-entry">
@@ -54,19 +70,7 @@
   {% if sec == "experience" and cv.experience %}
   <section class="cv-section">
     <h2>Experience</h2>
-    {% for role in cv.experience %}
-      <div class="cv-entry">
-        <div class="cv-entry-head">
-          <span class="cv-entry-title">{{ role.title }}{% if role.employer %} | {{ role.employer }}{% endif %}</span>
-          {% if role.dates %}<span class="cv-dates">{{ role.dates }}</span>{% endif %}
-        </div>
-        {% if role.bullets %}
-        <ul class="cv-bullets">
-          {% for b in role.bullets %}<li>{{ b }}</li>{% endfor %}
-        </ul>
-        {% endif %}
-      </div>
-    {% endfor %}
+    {{ roles(cv.experience) }}
   </section>
   {% endif %}
 
@@ -89,6 +93,25 @@
     {% for grp in cv.skills %}
       <p>{{ grp.category }}: {{ whole(grp["items"]) }}</p>
     {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if sec == "research" and cv.research %}
+  <section class="cv-section">
+    <h2>Research</h2>
+    {% for r in cv.research %}
+      <div class="cv-entry">
+        <p><span class="cv-entry-title">{% if r.link %}<a href="{{ r.link }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</span>{% if r.status %}<span class="cv-muted"> · {{ r.status }}</span>{% endif %}</p>
+        {% if r.text %}<p>{{ r.text }}</p>{% endif %}
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if sec == "activities" and cv.activities %}
+  <section class="cv-section">
+    <h2>Activities &amp; Achievements</h2>
+    {{ roles(cv.activities) }}
   </section>
   {% endif %}
 

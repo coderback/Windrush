@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { authFetch } from "@/app/api";
+import type { CvKind } from "@/lib/types";
 import CommaListInput from "./CommaListInput";
 import Icon from "./ui/Icon";
 import { buttonClass, cx } from "./ui/kit";
@@ -20,6 +21,8 @@ export interface CVExperience {
 export interface CVEducation { degree: string; institution: string; year?: string; grade?: string; }
 export interface CVProject { name: string; description?: string; tech?: string[]; link?: string; }
 export interface CVCertification { name: string; issuer?: string; year?: string; }
+export interface CVResearch { title: string; status?: string; text?: string; link?: string; }
+export interface CVAchievement { text: string; kind?: string; year?: string; }
 export interface CVDoc {
   name: string;
   headline?: string;
@@ -30,6 +33,11 @@ export interface CVDoc {
   education: CVEducation[];
   projects: CVProject[];
   certifications: CVCertification[];
+  /** The kind of job it was written for. A CV written before layouts has none of these four. */
+  layout?: CvKind;
+  research?: CVResearch[];
+  achievements?: CVAchievement[];
+  activities?: CVExperience[];
 }
 export interface LetterDoc {
   candidate_name: string;
@@ -189,12 +197,48 @@ export function PreviewPane({ kind, doc, templateId }: {
 
 /* ── CV form ─────────────────────────────────────────────────────────────── */
 
+/** One role: its title, employer, dates and bullets. `id` starts the ids of its bullets' inputs. */
+function RoleFields({ id, role, onChange, onRemove }: {
+  id: string; role: CVExperience; onChange: (patch: Partial<CVExperience>) => void; onRemove: () => void;
+}) {
+  return (
+    <div className="border border-track rounded-[10px] p-3 flex flex-col gap-[10px]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-[10px]">
+        <Field label="Title" value={role.title} onChange={(v) => onChange({ title: v })} />
+        <Field label="Employer" value={role.employer} onChange={(v) => onChange({ employer: v })} />
+        <Field label="Start" value={role.start_date ?? ""} onChange={(v) => onChange({ start_date: v })} />
+        <Field label="End" value={role.end_date ?? ""} onChange={(v) => onChange({ end_date: v })} />
+      </div>
+      <span className={labelCls}>Bullets</span>
+      {role.bullets.map((b, bi) => (
+        <div key={bi} className="flex gap-2 items-center">
+          <label className="sr-only" htmlFor={`${id}-${bi}`}>Bullet {bi + 1}</label>
+          <input id={`${id}-${bi}`} className={inputCls} value={b}
+            onChange={(e) => onChange({ bullets: role.bullets.map((x, idx) => idx === bi ? e.target.value : x) })} />
+          <button type="button" aria-label={`Remove bullet ${bi + 1}`}
+            className="w-8 h-8 shrink-0 rounded-[8px] text-ink-3 hover:text-red hover:bg-red-soft flex items-center justify-center"
+            onClick={() => onChange({ bullets: role.bullets.filter((_, idx) => idx !== bi) })}>
+            <Icon name="close" size={14} strokeWidth={2} />
+          </button>
+        </div>
+      ))}
+      <div className="flex justify-between items-center">
+        <AddButton onClick={() => onChange({ bullets: [...role.bullets, ""] })}>Add bullet</AddButton>
+        <button type="button" className={removeBtn} onClick={onRemove}>Remove role</button>
+      </div>
+    </div>
+  );
+}
+
 function CvForm({ cv, onChange }: { cv: CVDoc; onChange: (c: CVDoc) => void }) {
   const s = useSections("summary");
   const set = (patch: Partial<CVDoc>) => onChange({ ...cv, ...patch });
   const setContact = (patch: Partial<CVContact>) => set({ contact: { ...cv.contact, ...patch } });
   const setExp = (i: number, patch: Partial<CVExperience>) =>
     set({ experience: cv.experience.map((e, idx) => (idx === i ? { ...e, ...patch } : e)) });
+  const research = cv.research ?? [], achievements = cv.achievements ?? [], activities = cv.activities ?? [];
+  const setPaper = (i: number, patch: Partial<CVResearch>) =>
+    set({ research: research.map((x, idx) => (idx === i ? { ...x, ...patch } : x)) });
   const skillCount = cv.skills.reduce((n, g) => n + g.items.length, 0);
 
   return (
@@ -267,34 +311,51 @@ function CvForm({ cv, onChange }: { cv: CVDoc; onChange: (c: CVDoc) => void }) {
       <SectionCard title="Experience" meta={cv.experience.map((e) => e.employer).filter(Boolean).join(", ") || "None"}
         open={s.isOpen("experience")} onToggle={() => s.toggle("experience")}>
         {cv.experience.map((exp, i) => (
-          <div key={i} className="border border-track rounded-[10px] p-3 flex flex-col gap-[10px]">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-[10px]">
-              <Field label="Title" value={exp.title} onChange={(v) => setExp(i, { title: v })} />
-              <Field label="Employer" value={exp.employer} onChange={(v) => setExp(i, { employer: v })} />
-              <Field label="Start" value={exp.start_date ?? ""} onChange={(v) => setExp(i, { start_date: v })} />
-              <Field label="End" value={exp.end_date ?? ""} onChange={(v) => setExp(i, { end_date: v })} />
-            </div>
-            <span className={labelCls}>Bullets</span>
-            {exp.bullets.map((b, bi) => (
-              <div key={bi} className="flex gap-2 items-center">
-                <label className="sr-only" htmlFor={`cv-b-${i}-${bi}`}>Bullet {bi + 1}</label>
-                <input id={`cv-b-${i}-${bi}`} className={inputCls} value={b}
-                  onChange={(e) => setExp(i, { bullets: exp.bullets.map((x, idx) => idx === bi ? e.target.value : x) })} />
-                <button type="button" aria-label={`Remove bullet ${bi + 1}`}
-                  className="w-8 h-8 shrink-0 rounded-[8px] text-ink-3 hover:text-red hover:bg-red-soft flex items-center justify-center"
-                  onClick={() => setExp(i, { bullets: exp.bullets.filter((_, idx) => idx !== bi) })}>
-                  <Icon name="close" size={14} strokeWidth={2} />
-                </button>
-              </div>
-            ))}
-            <div className="flex justify-between items-center">
-              <AddButton onClick={() => setExp(i, { bullets: [...exp.bullets, ""] })}>Add bullet</AddButton>
-              <button type="button" className={removeBtn} onClick={() => set({ experience: cv.experience.filter((_, idx) => idx !== i) })}>Remove role</button>
-            </div>
-          </div>
+          <RoleFields key={i} id={`cv-b-${i}`} role={exp} onChange={(patch) => setExp(i, patch)}
+            onRemove={() => set({ experience: cv.experience.filter((_, idx) => idx !== i) })} />
         ))}
         <AddButton onClick={() => set({ experience: [...cv.experience, { title: "", employer: "", bullets: [] }] })}>Add role</AddButton>
       </SectionCard>
+
+      {cv.layout && (
+        <>
+          <SectionCard title="Research" meta={research.map((r) => r.title).filter(Boolean).join(", ") || "None"}
+            open={s.isOpen("research")} onToggle={() => s.toggle("research")}>
+            {research.map((r, i) => (
+              <div key={i} className="border border-track rounded-[10px] p-3 flex flex-col gap-[10px]">
+                <Field label="Title" value={r.title} onChange={(v) => setPaper(i, { title: v })} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-[10px]">
+                  <Field label="What it is" value={r.status ?? ""} onChange={(v) => setPaper(i, { status: v })} />
+                  <Field label="Link" value={r.link ?? ""} onChange={(v) => setPaper(i, { link: v })} />
+                </div>
+                <Field label="What it found" value={r.text ?? ""} onChange={(v) => setPaper(i, { text: v })} />
+                <button type="button" className={cx(removeBtn, "self-start")} onClick={() => set({ research: research.filter((_, idx) => idx !== i) })}>Remove paper</button>
+              </div>
+            ))}
+            {research.length < 2 && <AddButton onClick={() => set({ research: [...research, { title: "" }] })}>Add paper</AddButton>}
+          </SectionCard>
+
+          <SectionCard title="Activities & achievements" meta={plural(achievements.length + activities.length, "entry", "entries")}
+            open={s.isOpen("activities")} onToggle={() => s.toggle("activities")}>
+            {achievements.map((a, i) => (
+              <div key={i} className="grid grid-cols-1 sm:grid-cols-[4fr_1fr] gap-[10px] items-end">
+                <Field label="Competition or open source" value={a.text}
+                  onChange={(v) => set({ achievements: achievements.map((x, idx) => idx === i ? { ...x, text: v } : x) })} />
+                <Field label="Year" value={a.year ?? ""}
+                  onChange={(v) => set({ achievements: achievements.map((x, idx) => idx === i ? { ...x, year: v } : x) })} />
+                <button type="button" className={cx(removeBtn, "justify-self-start")} onClick={() => set({ achievements: achievements.filter((_, idx) => idx !== i) })}>Remove</button>
+              </div>
+            ))}
+            <AddButton onClick={() => set({ achievements: [...achievements, { text: "", kind: "competition" }] })}>Add achievement</AddButton>
+            {activities.map((a, i) => (
+              <RoleFields key={i} id={`cv-a-${i}`} role={a}
+                onChange={(patch) => set({ activities: activities.map((x, idx) => (idx === i ? { ...x, ...patch } : x)) })}
+                onRemove={() => set({ activities: activities.filter((_, idx) => idx !== i) })} />
+            ))}
+            <AddButton onClick={() => set({ activities: [...activities, { title: "", employer: "", bullets: [] }] })}>Add activity</AddButton>
+          </SectionCard>
+        </>
+      )}
 
       <SectionCard title="Education" meta={cv.education.map((e) => [e.degree, e.institution].filter(Boolean).join(", ")).join("; ") || "None"}
         open={s.isOpen("education")} onToggle={() => s.toggle("education")}>

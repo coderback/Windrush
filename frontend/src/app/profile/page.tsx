@@ -14,7 +14,7 @@ import { load, mutate, requestJson, useResource } from "@/lib/store";
 import { SUGGESTIONS_URL } from "@/lib/suggestions";
 import { MIN_STORIES, personaChecks, personaStrength, type SectionKey } from "@/lib/persona";
 import type {
-  BehavioralStory, Certification, Education, Persona, ProfileSuggestions, Project, SkillCategory, WorkExperience,
+  Achievement, BehavioralStory, Certification, CvKind, Education, Persona, ProfileSuggestions, Project, Research, SkillCategory, WorkExperience,
 } from "@/lib/types";
 
 type SaveState = "saved" | "pending" | "saving" | "error";
@@ -24,6 +24,8 @@ const SAVE_DELAY = 800;
 const EMPTY_ROLE: WorkExperience = { employer: "", title: "", start_date: "", end_date: "", is_current: false, tech_stack: [], achievements: [], metrics: "", summary: "" };
 const EMPTY_EDU: Education = { institution: "", degree: "", start_date: "", end_date: "", grade: "", is_currently_enrolled: false };
 const EMPTY_PROJECT: Project = { name: "", url: "", problem_solved: "", technologies: [], outcomes: "", summary: "", is_ongoing: false };
+const EMPTY_PAPER: Research = { title: "", status: "", finding: "", url: "", suits: [], project: "", not_in_documents: false };
+const EMPTY_ACHIEVEMENT: Achievement = { text: "", kind: "competition", year: "", suits: [], project: "", not_in_documents: false };
 const EMPTY_CERT: Certification = { name: "", issuing_organization: "", issue_date: "", expiration_date: "", credential_id: "", credential_url: "" };
 const EMPTY_STORY: BehavioralStory = { title: "", scenario: "", action: "", result: "", tags: [] };
 
@@ -41,6 +43,43 @@ function SectionCard({ title, intro, action, children }: { title: string; intro?
       </div>
       {children}
     </Card>
+  );
+}
+
+const CV_KINDS: { key: CvKind; label: string }[] = [
+  { key: "software", label: "Software" }, { key: "ml", label: "AI, ML and data" }, { key: "research", label: "Research" },
+  { key: "quant", label: "Quant and trading" }, { key: "scheme", label: "Graduate schemes" },
+];
+const ACHIEVEMENT_KINDS = { competition: "Competition", open_source: "Open source", award: "Award" } as const;
+
+/** Where on CVs a paper or result goes: the kinds of job, the project that is the same work, and whether to use it at all. */
+function OnCvs({ value, projects, onChange }: {
+  value: Pick<Research, "suits" | "project" | "not_in_documents">; projects: Project[];
+  onChange: (patch: Partial<Pick<Research, "suits" | "project" | "not_in_documents">>) => void;
+}) {
+  const box = "flex items-center gap-2 text-[13.5px]";
+  const tick = { accentColor: "var(--accent)" };
+  return (
+    <>
+      <fieldset className="m-0 p-0 border-0 flex flex-col gap-2">
+        <legend className="p-0 mb-2 text-[13px] font-medium">Which jobs it goes on CVs for</legend>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {CV_KINDS.map(({ key, label }) => (
+            <label key={key} className={box}>
+              <input type="checkbox" checked={value.suits.includes(key)} className="w-4 h-4" style={tick}
+                onChange={(e) => onChange({ suits: e.target.checked ? [...value.suits, key] : value.suits.filter((k) => k !== key) })} />{label}
+            </label>
+          ))}
+        </div>
+        <span className="text-[12.5px] text-ink-3">Tick none to use it for any job. A ticked one comes first for that kind.</span>
+      </fieldset>
+      <SelectField label="The same work as one of your projects?" value={value.project} onChange={(v) => onChange({ project: v })}
+        options={[{ value: "", label: "No" }, ...projects.filter((p) => p.name).map((p) => ({ value: p.name, label: p.name }))]} />
+      <label className={box}>
+        <input type="checkbox" checked={!value.not_in_documents} onChange={(e) => onChange({ not_in_documents: !e.target.checked })}
+          className="w-4 h-4" style={tick} />Use on CVs
+      </label>
+    </>
   );
 }
 
@@ -213,9 +252,9 @@ export default function ProfilePage() {
   };
 
   /** Edit, add and remove entries of a repeating section (with undo for a removal). */
-  function listOps<K extends "history" | "education" | "projects" | "certifications" | "story_bank">(key: K, noun: string) {
-    const list = (persona?.[key] ?? []) as Persona[K];
-    type Item = Persona[K][number];
+  function listOps<K extends "history" | "education" | "projects" | "certifications" | "research" | "achievements" | "story_bank">(key: K, noun: string) {
+    type Item = NonNullable<Persona[K]>[number];
+    const list = (persona?.[key] ?? []) as Item[];
     return {
       list,
       edit: (i: number, patch: Partial<Item>) =>
@@ -279,6 +318,8 @@ export default function ProfilePage() {
   const roles = listOps("history", "a role");
   const edu = listOps("education", "an education entry");
   const projects = listOps("projects", "a project");
+  const papers = listOps("research", "a paper");
+  const results = listOps("achievements", "an achievement");
   const certs = listOps("certifications", "a certification");
   const stories = listOps("story_bank", "a story");
 
@@ -413,6 +454,10 @@ export default function ProfilePage() {
                       <input type="checkbox" checked={r.is_current} onChange={(e) => roles.edit(i, { is_current: e.target.checked, end_date: e.target.checked ? "" : r.end_date })}
                         className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />I work here now
                     </label>
+                    <label className="flex items-center gap-2 text-[13.5px]">
+                      <input type="checkbox" checked={!!r.is_activity} onChange={(e) => roles.edit(i, { is_activity: e.target.checked })}
+                        className="w-4 h-4" style={{ accentColor: "var(--accent)" }} />A society or volunteer role: list it under Activities, not Experience
+                    </label>
                     <AreaField label="Achievements, one per line" rows={4} value={r.achievements.join("\n")}
                       onChange={(v) => roles.edit(i, { achievements: v.split("\n") })} hint="Lead with results: what changed because of you." />
                     <ChipInput label="Technologies used" value={r.tech_stack} onChange={(v) => roles.edit(i, { tech_stack: v })} placeholder="e.g. Python, FastAPI" />
@@ -500,6 +545,53 @@ export default function ProfilePage() {
               );
             })}
           </SectionCard>
+        );
+      case "achievements":
+        return (
+          <>
+            <SectionCard title="Research" intro="Papers and write-ups, printed on CVs word for word. Every CV shows two: Windrush reads the ad and picks the best two for that job."
+              action={<AddButton onClick={() => papers.add({ ...EMPTY_PAPER })}>Add paper</AddButton>}>
+              {papers.list.length === 0 && <p className="m-0 text-[13.5px] text-ink-2">No papers yet. Working papers and competition write-ups count.</p>}
+              {papers.list.map((r, i) => (
+                <EntryCard key={i} title={r.title} subtitle={r.status} meta={r.not_in_documents ? "Not on CVs" : undefined}
+                  editing={papers.isEditing(i)} onEdit={() => papers.toggle(i)} onRemove={() => papers.remove(i)}
+                  form={
+                    <div className="flex flex-col gap-[14px]">
+                      <TextField label="Title" value={r.title} onChange={(v) => papers.edit(i, { title: v })} />
+                      <div className={grid2}>
+                        <TextField label="What it is" value={r.status} placeholder="e.g. SSRN working paper, 2026" onChange={(v) => papers.edit(i, { status: v })} />
+                        <TextField label="Link" type="url" value={r.url} onChange={(v) => papers.edit(i, { url: v })} />
+                      </div>
+                      <AreaField label="What it found, in one line" rows={2} value={r.finding} onChange={(v) => papers.edit(i, { finding: v })} />
+                      <OnCvs value={r} projects={projects.list} onChange={(patch) => papers.edit(i, patch)} />
+                    </div>
+                  }>
+                  {r.finding && <p className="m-0 text-[13.5px] leading-[1.5] text-ink-2">{r.finding}</p>}
+                </EntryCard>
+              ))}
+            </SectionCard>
+            <SectionCard title="Competitions & open source" intro="One line each, printed on CVs word for word. A CV shows up to three, above your society and volunteer roles."
+              action={<AddButton onClick={() => results.add({ ...EMPTY_ACHIEVEMENT })}>Add achievement</AddButton>}>
+              {results.list.length === 0 && <p className="m-0 text-[13.5px] text-ink-2">Nothing here yet. Give the placing and the size of the field.</p>}
+              {results.list.map((a, i) => (
+                <EntryCard key={i} title={a.text} subtitle={[ACHIEVEMENT_KINDS[a.kind], a.year].filter(Boolean).join(" · ")}
+                  meta={a.not_in_documents ? "Not on CVs" : undefined}
+                  editing={results.isEditing(i)} onEdit={() => results.toggle(i)} onRemove={() => results.remove(i)}
+                  form={
+                    <div className="flex flex-col gap-[14px]">
+                      <AreaField label="The line on your CV" rows={2} value={a.text} hint="e.g. Ranked 40th of 2,000 teams in a forecasting contest."
+                        onChange={(v) => results.edit(i, { text: v })} />
+                      <div className={grid2}>
+                        <SelectField label="Kind" value={a.kind} onChange={(v) => results.edit(i, { kind: v as Achievement["kind"] })}
+                          options={Object.entries(ACHIEVEMENT_KINDS).map(([value, label]) => ({ value, label }))} />
+                        <TextField label="Year" value={a.year} placeholder="e.g. 2026" onChange={(v) => results.edit(i, { year: v })} />
+                      </div>
+                      <OnCvs value={a} projects={projects.list} onChange={(patch) => results.edit(i, patch)} />
+                    </div>
+                  } />
+              ))}
+            </SectionCard>
+          </>
         );
       case "certs":
         return (

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app import agent, doc_check, tracker
+from app import agent, doc_check, project_picks, tracker
 from tests.test_documents import GRADUATE, needs_weasyprint
 
 AD = {
@@ -14,6 +14,10 @@ AD = {
     "description": "You'll build Python and FastAPI services on PostgreSQL, deployed with Docker and Kubernetes. "
                    "Experience with Redis or Kafka is a plus. Our team of 40 engineers ships daily.",
 }
+
+
+# A CV has a summary only when the job calls for one (cv_layout.wants_summary).
+SUMMARY_AD = {**AD, "description": AD["description"] + " Your CV should open with a personal profile."}
 
 
 def _cv(**changes) -> dict:
@@ -179,6 +183,8 @@ def replies(monkeypatch):
         prompts: list[str] = []
 
     async def fake_llm(system, user, max_tokens=2048):
+        if system == project_picks.SYSTEM:       # which projects: test_project_picks
+            return "{}"
         Q.prompts.append(system + "\n" + user)
         return Q.queue.pop(0) if Q.queue else "{}"
 
@@ -187,6 +193,12 @@ def replies(monkeypatch):
     monkeypatch.setattr(agent, "_llm", fake_llm)
     monkeypatch.setattr(agent, "_research_company", no_research)
     return Q
+
+
+# Three projects, as every CV has: a revision that doesn't return the same ones is turned away.
+_PROJECTS = [{"name": "Pantry Planner", "description": "A meal planner matching 12,000 recipes.", "tech": ["FastAPI"]},
+             {"name": "Rail Delay Forecaster", "description": "Predicts delays at commuter stations.", "tech": []},
+             {"name": "Chess Engine · Personal project", "description": "A chess engine in Java.", "tech": ["Java"]}]
 
 
 def _model_cv(bullet: str) -> dict:
@@ -202,7 +214,7 @@ def _model_cv(bullet: str) -> dict:
         "experience": [{"title": "Software Engineering Intern", "employer": "Brightwave Analytics",
                         "start_date": "06/2024", "end_date": "09/2024", "bullets": [bullet]}],
         "education": [], "certifications": [],
-        "projects": [{"name": "Pantry Planner", "description": "A meal planner matching 12,000 recipes.", "tech": ["FastAPI"]}],
+        "projects": copy.deepcopy(_PROJECTS),
     }
 
 
@@ -210,8 +222,7 @@ def _text_reply(bullet: str) -> str:
     return json.dumps({"summary": "Computer Science graduate who builds Python and FastAPI services.",
                        "experience": [{"title": "Software Engineering Intern", "employer": "Brightwave Analytics",
                                        "bullets": [bullet]}],
-                       "projects": [{"name": "Pantry Planner", "description": "A meal planner matching 12,000 recipes.",
-                                     "tech": ["FastAPI"]}]})
+                       "projects": _PROJECTS})
 
 
 def _generate_cv() -> dict:
@@ -520,7 +531,7 @@ def _critique_reply(summary: str, bullet: str = GOOD_BULLET, issues=("Summary mi
 
 def _generate(kind: str):
     tool = "generate_tailored_cv" if kind == "cv" else "generate_cover_letter"
-    return asyncio.run(agent.execute_tool(tool, {"job": AD, "persona": GRADUATE}))
+    return asyncio.run(agent.execute_tool(tool, {"job": SUMMARY_AD, "persona": GRADUATE}))
 
 
 def test_a_critique_rewrite_that_holds_up_is_kept(critique):

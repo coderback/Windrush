@@ -72,6 +72,9 @@ body.cv {
   break-after: avoid;
 }
 .cv-entry { margin-top: 3pt; break-inside: avoid; }
+/* Degrees are short lines with a date at the far side. Closer together than this, some parsers that read by position on
+   the page file the dates under the next heading. */
+body.cv .cv-schools .cv-entry + .cv-entry { margin-top: 6pt; }
 .cv-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12pt; }
 .cv-entry-title { font-weight: 700; }
 .cv-dates { flex-shrink: 0; margin-right: 44pt; font-size: 9pt; color: #595959; white-space: nowrap; }
@@ -90,6 +93,7 @@ body.cv {
 body.cv.tight { line-height: 1.12; }
 body.cv.tight .cv-section h2 { margin-top: 4pt; }
 body.cv.tight .cv-entry { margin-top: 2pt; }
+body.cv.tight .cv-schools .cv-entry + .cv-entry { margin-top: 4.5pt; }
 body.cv.small { font-size: 10pt; }
 body.cv.small .cv-section h2 { font-size: 12pt; }
 body.cv.small .cv-name { font-size: 22pt; }

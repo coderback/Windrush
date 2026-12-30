@@ -4,7 +4,7 @@ import type { Persona } from "./types";
    complete, needs attention, or optional; the strength is the weight of complete required sections. */
 
 export type SectionKey =
-  | "identity" | "login" | "links" | "skills" | "work" | "education" | "projects" | "certs"
+  | "identity" | "login" | "links" | "skills" | "work" | "education" | "projects" | "achievements" | "certs"
   | "stories" | "screening" | "answers" | "prefs" | "equality" | "directives" | "suggestions";
 
 export type SectionState = "complete" | "attention" | "optional";
@@ -60,6 +60,7 @@ export function personaChecks(p: Persona): SectionCheck[] {
     check("work", "Work history", (p.history || []).length > 0, "Add your work history", 15),
     check("education", "Education", (p.education || []).length > 0, "Add your education", 10),
     check("projects", "Projects", (p.projects || []).length > 0, "Add a project", 10),
+    optional("achievements", "Research & achievements"),
     optional("certs", "Certifications"),
     check("stories", "STAR stories", stories >= MIN_STORIES,
       stories === 0

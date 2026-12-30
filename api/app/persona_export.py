@@ -159,6 +159,21 @@ def persona_to_markdown(persona: dict) -> str:
                 lines.append(f"- *Tech:* {_join(p['technologies'])}")
             lines.append("")
 
+    # ── Research, competitions and open source ────────────────────────────────
+    papers = [r for r in persona.get("research") or [] if (r.get("title") or "").strip()]
+    if papers:
+        lines += ["## Research", ""]
+        for r in papers:
+            lines.append(f"### {r['title']}" + "".join(f"  \n{r[k]}" for k in ("status", "url") if r.get(k)))
+            if r.get("finding"):
+                lines += ["", r["finding"]]
+            lines.append("")
+    results = [a for a in persona.get("achievements") or [] if (a.get("text") or "").strip()]
+    if results:
+        lines += ["## Competitions & Open Source", ""]
+        lines += [f"- {a['text']}" + (f" ({a['year']})" if a.get("year") else "") for a in results]
+        lines.append("")
+
     # ── Certifications ────────────────────────────────────────────────────────
     certs = persona.get("certifications", []) or []
     cert_lines = []
