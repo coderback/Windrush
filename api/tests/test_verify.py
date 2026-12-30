@@ -83,6 +83,43 @@ def test_an_answer_cant_contradict_the_profile(question, answer, polarity, uk, c
     assert bool(verify.contradiction(question, answer, polarity, PERSONA, uk)) is caught
 
 
+@pytest.mark.parametrize("question, answer, company, settled", [
+    ("Have you previously been employed at Lumenpay for any length of time?",
+     "I have not previously been employed at Lumenpay", "Lumenpay", True),                          # Affirm's
+    ("Are you currently an employee at Lumenpay?", "No", "Lumenpay", True),
+    ("Have you worked at Quillstone before?", "No", "Quillstone.io, Inc.", True),
+    ("Have you ever worked for Voleny?", "No", "The Voleny Group", True),
+    ("Have you previously been employed at Lumenpay for any length of time?",
+     "I have been employed at Lumenpay as an intern", "Lumenpay", False),                             # a yes
+    ("Have you previously been employed at Lumenpay?", "Yes", "Lumenpay", False),
+    ("Have you worked at Brightwave Analytics before?", "No", "Brightwave Analytics", False),         # in their history
+    ("Have you worked at Pantry Planner before?", "No", "Pantry Planner", False),                     # one of their projects
+    ("Have you worked for Lumenpay Group or any of its subsidiaries?", "No", "Lumenpay", False),
+    ("Do you have family members employed at Lumenpay?", "No", "Lumenpay", False),
+    ("Have you worked at Lumenpay before? If so, what are the dates?", "No", "Lumenpay", False),
+    ("Have you worked for Orrin or Lumenpay before?", "No", "Lumenpay", False),                       # another employer too
+    ("Have you worked for us before?", "No", "Lumenpay", False),                                      # not named
+    ("Have you worked at another fintech before?", "No", "Lumenpay", False),
+])
+def test_a_no_to_working_at_an_employer_their_profile_never_names_needs_no_second_reading(question, answer, company, settled):
+    assert verify.never_worked_there(question, answer, PERSONA, company) is settled
+
+
+PAST_Q = "Have you previously been employed at {} for any length of time?"
+NEVER_HERE = {"id": "b", "question": "Have you previously worked at, or are you currently employed by, this company?",
+              "question_key": "x", "answer": "No, I have not previously been employed at this company", "kind": "fact", "company": ""}
+
+
+@pytest.mark.parametrize("company, kept", [("Lumenpay", True), ("Brightwave Analytics", False)])
+def test_a_saved_no_to_an_employer_the_profile_never_names_isnt_doubted_by_the_second_reading(model, company, kept):
+    q = PAST_Q.format(company)
+    options = [f"I have not previously been employed at {company}", f"I have been employed at {company} as an intern"]
+    fake = model(read={q: fact("saved_1", answer=options[0])}, verdicts={1: "unsupported"})
+    got = alone([{"question": q, "options": options}], bank=[NEVER_HERE], job={**JOB, "company": company})[0]
+    assert (got["source"], got["answer"]) == (("saved", options[0]) if kept else ("needs_you", ""))
+    assert ("second_opinion" in [label for label, _ in fake.seen]) is not kept
+
+
 NEEDS = {**PERSONA, "core_info": {**PERSONA["core_info"], "require_sponsorship": True}}
 
 
